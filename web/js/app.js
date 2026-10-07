@@ -6,17 +6,43 @@
 let currentView = "dashboard";
 let currentTaskFilter = "all";
 
+// ====== HELPERS ======
+// Lucide CDN'den yüklenemezse (ağ, eklenti, CDN kesintisi) "lucide is not defined"
+// hatası tüm sayfayı durduruyordu. Artık ikonlar olmadan da sayfa çalışır.
+function renderIcons() {
+    if (window.lucide && typeof window.lucide.createIcons === "function") {
+        try {
+            window.lucide.createIcons();
+        } catch (e) {
+            console.warn("İkonlar çizilemedi:", e);
+        }
+    }
+}
+
+// Kullanıcı girdisi / API verisi innerHTML'e basılmadan önce kaçışlanır (XSS önlemi).
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 // ====== INIT ======
 document.addEventListener("DOMContentLoaded", async () => {
-    lucide.createIcons();
-    await loadDashboard();
-    await loadFlowDefault();
+    renderIcons();
+    try {
+        await loadDashboard();
+    } catch (e) {
+        console.error("Başlangıç verisi yüklenemedi:", e);
+    }
 });
 
 // ====== VIEW SWITCHING ======
 function switchView(view) {
     currentView = view;
-    const views = ["dashboard", "flow", "tasks"];
+    const views = ["dashboard", "tasks", "requirements"];
     views.forEach((v) => {
         const el = document.getElementById(`view-${v}`);
         if (el) el.classList.toggle("hidden", v !== view);
@@ -33,9 +59,9 @@ function switchView(view) {
     // Load data for the view
     if (view === "dashboard") loadDashboard();
     if (view === "tasks") loadTasks();
-    if (view === "flow") loadFlowDefault();
+    if (view === "requirements") loadRequirementsFrame();
 
-    lucide.createIcons();
+    renderIcons();
 }
 
 function toggleMobileMenu() {
@@ -80,7 +106,7 @@ function renderAgentCards(agents) {
                 .map(
                     ([skill, val]) =>
                         `<div class="flex items-center gap-2">
-                            <span class="text-[10px] text-gray-500 w-16 truncate">${skill}</span>
+                            <span class="text-[10px] text-gray-500 w-16 truncate">${escapeHtml(skill)}</span>
                             <div class="flex-1 h-1.5 rounded-full bg-surface-600 overflow-hidden">
                                 <div class="h-full rounded-full ${c.bg.replace('/15', '/60')}" style="width:${val}%"></div>
                             </div>
@@ -97,8 +123,8 @@ function renderAgentCards(agents) {
                                 <i data-lucide="${agent.icon}" class="w-5 h-5 ${c.text}"></i>
                             </div>
                             <div>
-                                <h3 class="text-sm font-semibold">${agent.role}</h3>
-                                <p class="text-[10px] text-gray-500">${agent.model_name}</p>
+                                <h3 class="text-sm font-semibold">${escapeHtml(agent.role)}</h3>
+                                <p class="text-[10px] text-gray-500">${escapeHtml(agent.model_name)}</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2">
@@ -109,14 +135,14 @@ function renderAgentCards(agents) {
                     <div class="space-y-1.5 mb-4">${skillBars}</div>
                     <div class="flex items-center justify-between text-[10px] text-gray-600 pt-3 border-t border-surface-600/40">
                         <span>Son sinyal: ${hbText}</span>
-                        ${agent.current_task ? `<span class="text-amber-400 font-medium">Görev: ${agent.current_task}</span>` : ""}
+                        ${agent.current_task ? `<span class="text-amber-400 font-medium">Görev: ${escapeHtml(agent.current_task)}</span>` : ""}
                     </div>
                 </div>
             `;
         })
         .join("");
 
-    lucide.createIcons();
+    renderIcons();
 }
 
 function renderActivities(activities) {
@@ -141,7 +167,7 @@ function renderActivities(activities) {
                         <i data-lucide="${ic.icon}" class="w-3.5 h-3.5 ${ic.color}"></i>
                     </div>
                     <div class="flex-1 min-w-0">
-                        <p class="text-sm text-gray-300">${act.message}</p>
+                        <p class="text-sm text-gray-300">${escapeHtml(act.message)}</p>
                         <p class="text-[10px] text-gray-600 mt-0.5">${timeAgo(new Date(act.time))}</p>
                     </div>
                 </div>
@@ -149,140 +175,25 @@ function renderActivities(activities) {
         })
         .join("");
 
-    lucide.createIcons();
+    renderIcons();
 }
 
-// ====== SYSTEM FLOW ======
-async function loadFlowDefault() {
-    const flow = await ApiService.getFlowData();
-    renderFlow(flow);
+// ====== REQUIREMENTS (S1-04) ======
+// requirements.html'i index içinde gösterir. Sayfa ilk kez açılınca yüklenir.
+function loadRequirementsFrame() {
+    const frame = document.getElementById("requirements-frame");
+    if (frame && !frame.getAttribute("src")) frame.src = frame.dataset.src;
 }
 
-async function sendRequirement() {
-    const input = document.getElementById("requirement-input");
-    const val = input.value.trim();
-    if (!val) return;
-
-    const btn = document.getElementById("btn-send-requirement");
-    btn.disabled = true;
-    btn.innerHTML = '<i data-lucide="loader" class="w-4 h-4 animate-spin"></i>İşleniyor...';
-    lucide.createIcons();
-
-    const flow = await ApiService.sendRequirement(val);
-    renderFlow(flow);
-
-    btn.disabled = false;
-    btn.innerHTML = '<i data-lucide="send" class="w-4 h-4"></i>Gönder';
-    lucide.createIcons();
-    input.value = "";
-}
-
-function renderFlow(flow) {
-    const container = document.getElementById("flow-container");
-
-    const statusBadge = (status) => {
-        const map = {
-            done: { label: "Tamamlandı", cls: "bg-emerald-500/15 text-emerald-400" },
-            in_progress: { label: "Devam Ediyor", cls: "bg-amber-500/15 text-amber-400" },
-            pending: { label: "Bekliyor", cls: "bg-gray-500/15 text-gray-400" },
-            failed: { label: "Başarısız", cls: "bg-rose-500/15 text-rose-400" },
-        };
-        const s = map[status] || map.pending;
-        return `<span class="text-[10px] font-medium px-2 py-0.5 rounded-full ${s.cls}">${s.label}</span>`;
-    };
-
-    const typeIcon = (type) => {
-        const m = { frontend: "layout", backend: "server", database: "database", testing: "test-tubes", integration: "git-merge" };
-        return m[type] || "circle";
-    };
-
-    const subtaskCards = flow.subtasks
-        .map(
-            (st, i) => `
-        <div class="glass-card rounded-xl p-4 animate-slide-up" style="animation-delay:${0.3 + i * 0.1}s">
-            <div class="flex items-start justify-between mb-2">
-                <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-lg bg-surface-600 flex items-center justify-center">
-                        <i data-lucide="${typeIcon(st.type)}" class="w-4 h-4 text-gray-300"></i>
-                    </div>
-                    <div>
-                        <span class="text-xs font-mono text-gray-500">${st.id}</span>
-                        <p class="text-sm font-medium">${st.desc}</p>
-                    </div>
-                </div>
-                ${statusBadge(st.status)}
-            </div>
-            <div class="flex items-center gap-2 mt-3 text-[11px] text-gray-500">
-                <i data-lucide="user" class="w-3 h-3"></i>
-                <span>${st.agent}</span>
-                <span class="mx-1">·</span>
-                <span class="capitalize">${st.type}</span>
-            </div>
-        </div>`
-        )
-        .join("");
-
-    container.innerHTML = `
-        <!-- Step 1: Gereksinim -->
-        <div class="glass-card rounded-xl p-5 animate-slide-up border-l-4 border-accent-purple" style="animation-delay:0.05s">
-            <div class="flex items-center gap-3 mb-2">
-                <div class="w-10 h-10 rounded-full bg-accent-purple/15 flex items-center justify-center">
-                    <i data-lucide="message-square-text" class="w-5 h-5 text-accent-purple"></i>
-                </div>
-                <div>
-                    <span class="text-[10px] uppercase tracking-widest text-gray-500 font-medium">Adım 1 — Gereksinim</span>
-                    <h3 class="text-sm font-semibold">${flow.requirement}</h3>
-                </div>
-            </div>
-        </div>
-
-        <!-- Connector -->
-        <div class="flex justify-center">
-            <svg width="2" height="32" class="overflow-visible">
-                <line x1="1" y1="0" x2="1" y2="32" stroke="#8b5cf6" stroke-width="2" class="flow-line" />
-            </svg>
-        </div>
-
-        <!-- Step 2: Master Agent Analysis -->
-        <div class="glass-card rounded-xl p-5 animate-slide-up border-l-4 border-accent-blue" style="animation-delay:0.15s">
-            <div class="flex items-center gap-3 mb-2">
-                <div class="w-10 h-10 rounded-full bg-accent-blue/15 flex items-center justify-center">
-                    <i data-lucide="brain" class="w-5 h-5 text-accent-blue"></i>
-                </div>
-                <div>
-                    <span class="text-[10px] uppercase tracking-widest text-gray-500 font-medium">Adım 2 — Master Agent Analizi</span>
-                    <h3 class="text-sm font-semibold">Görev Ayrıştırma</h3>
-                </div>
-            </div>
-            <p class="text-xs text-gray-400 mt-2 ml-[52px]">${flow.master_analysis}</p>
-        </div>
-
-        <!-- Connector -->
-        <div class="flex justify-center">
-            <svg width="2" height="32" class="overflow-visible">
-                <line x1="1" y1="0" x2="1" y2="32" stroke="#3b82f6" stroke-width="2" class="flow-line" />
-            </svg>
-        </div>
-
-        <!-- Step 3: Subtasks -->
-        <div class="animate-slide-up" style="animation-delay:0.25s">
-            <div class="flex items-center gap-3 mb-4">
-                <div class="w-10 h-10 rounded-full bg-accent-cyan/15 flex items-center justify-center">
-                    <i data-lucide="network" class="w-5 h-5 text-accent-cyan"></i>
-                </div>
-                <div>
-                    <span class="text-[10px] uppercase tracking-widest text-gray-500 font-medium">Adım 3 — Alt Görevler</span>
-                    <h3 class="text-sm font-semibold">${flow.subtasks.length} görev oluşturuldu</h3>
-                </div>
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 ml-0 sm:ml-[52px]">
-                ${subtaskCards}
-            </div>
-        </div>
-    `;
-
-    lucide.createIcons();
-}
+// Gömülü sayfa yüksekliğini bildirir; iframe'in kendi kaydırma çubuğu olmaz.
+window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "requirements:height") return;
+    const frame = document.getElementById("requirements-frame");
+    if (frame && event.source === frame.contentWindow) {
+        frame.style.height = Math.max(400, Math.ceil(data.height)) + "px";
+    }
+});
 
 // ====== TASKS ======
 async function loadTasks() {
@@ -326,7 +237,7 @@ function renderTasks(tasks) {
             integration: { label: "Integration", cls: "text-rose-400" },
         };
         const t = m[type] || { label: type, cls: "text-gray-400" };
-        return `<span class="${t.cls} font-medium">${t.label}</span>`;
+        return `<span class="${t.cls} font-medium">${escapeHtml(t.label)}</span>`;
     };
 
     tbody.innerHTML = tasks
@@ -335,13 +246,13 @@ function renderTasks(tasks) {
         <tr class="border-b border-surface-600/30 hover:bg-surface-700/30 transition-colors">
             <td class="py-3.5 px-4 sm:px-5">
                 <div>
-                    <span class="text-xs font-mono text-gray-500">${task.task_id}</span>
-                    <p class="text-sm">${task.description}</p>
+                    <span class="text-xs font-mono text-gray-500">${escapeHtml(task.task_id)}</span>
+                    <p class="text-sm">${escapeHtml(task.description)}</p>
                 </div>
             </td>
             <td class="py-3.5 px-4 sm:px-5 hidden sm:table-cell text-xs">${typeLabel(task.task_type)}</td>
             <td class="py-3.5 px-4 sm:px-5">${statusBadge(task.status)}</td>
-            <td class="py-3.5 px-4 sm:px-5 hidden md:table-cell text-xs text-gray-400">${task.assigned_agent || "—"}</td>
+            <td class="py-3.5 px-4 sm:px-5 hidden md:table-cell text-xs text-gray-400">${escapeHtml(task.assigned_agent || "—")}</td>
             <td class="py-3.5 px-4 sm:px-5 hidden lg:table-cell text-xs text-gray-500">${timeAgo(new Date(task.created_at))}</td>
         </tr>`
         )
@@ -355,7 +266,7 @@ function renderTasks(tasks) {
                     Bu filtrede görev bulunamadı.
                 </td>
             </tr>`;
-        lucide.createIcons();
+        renderIcons();
     }
 }
 
@@ -375,5 +286,4 @@ function timeAgo(date) {
 async function refreshData() {
     if (currentView === "dashboard") await loadDashboard();
     else if (currentView === "tasks") await loadTasks();
-    else if (currentView === "flow") await loadFlowDefault();
 }

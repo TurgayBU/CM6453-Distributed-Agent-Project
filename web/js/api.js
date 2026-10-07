@@ -64,38 +64,4 @@ const ApiService = {
         return res.json();
     },
 
-    /**
-     * Yeni gereksinim gönder
-     * @param {string} requirement
-     * @returns {Promise<Object>}
-     */
-    async sendRequirement(requirement) {
-        if (USE_MOCK) {
-            return new Promise((resolve) =>
-                setTimeout(() => resolve({ ...MOCK_FLOW_EXAMPLE, requirement }), 800)
-            );
-        }
-        const res = await fetch(`${API_BASE_URL}/requirements`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ requirement }),
-        });
-        if (!res.ok) throw new Error(`Requirement send failed: ${res.status}`);
-        return res.json();
-    },
-
-    /**
-     * Sistem akışı verisini getir
-     * @returns {Promise<Object>}
-     */
-    async getFlowData() {
-        if (USE_MOCK) {
-            return new Promise((resolve) =>
-                setTimeout(() => resolve({ ...MOCK_FLOW_EXAMPLE }), 400)
-            );
-        }
-        const res = await fetch(`${API_BASE_URL}/flow`);
-        if (!res.ok) throw new Error(`Flow fetch failed: ${res.status}`);
-        return res.json();
-    },
 };

@@ -24,10 +24,12 @@ Tarayıcıda açın: **http://localhost:8080**
 ```
 web/
 ├── index.html          # Ana sayfa (HTML + Tailwind CSS v4)
+├── requirements.html   # Gereksinim formu (index'te 'Gereksinim' sekmesi)
 ├── js/
 │   ├── mock-data.js    # Sahte veri katmanı
 │   ├── api.js          # API servis katmanı (mock/gerçek geçişi)
-│   └── app.js          # Uygulama mantığı ve render fonksiyonları
+│   ├── app.js          # Uygulama mantığı ve render fonksiyonları
+│   └── requirements.js # Gereksinim formu → requirements-service
 └── README.md           # Bu dosya
 ```
 
@@ -36,7 +38,7 @@ web/
 | Özellik | Açıklama |
 |---------|----------|
 | **Dashboard** | KPI kartları, ajan durum kartları, son aktiviteler |
-| **Sistem Akışı** | Gereksinim → Master Agent → Alt Görevler akış görselleştirmesi |
+| **Gereksinim** | Proje gereksinimi formu (S1-04); `requirements.html` sekme içinde açılır, prompt'ları `requirements-service` üretir |
 | **Görev Yönetimi** | Filtrelenebilir görev tablosu (Bekleyen / Devam Eden / Tamamlanan / Başarısız) |
 | **Responsive** | Masaüstü, tablet ve mobil uyumlu |
 | **Mock Veri** | API hazır olmadan sahte veriyle tam çalışır |
@@ -58,8 +60,6 @@ const API_BASE_URL = "http://localhost:8000/api"; // Backend URL'iniz
 | GET | `/api/agents` | Tüm ajanları listeler |
 | GET | `/api/tasks?status=...` | Görevleri getirir (opsiyonel filtre) |
 | GET | `/api/activities` | Son aktiviteleri getirir |
-| POST | `/api/requirements` | Yeni gereksinim gönderir |
-| GET | `/api/flow` | Sistem akış verisini getirir |
 
 ## 🛠 Teknolojiler
 

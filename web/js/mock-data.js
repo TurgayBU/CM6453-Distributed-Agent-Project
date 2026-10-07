@@ -191,14 +191,3 @@ const MOCK_ACTIVITIES = [
     { time: Date.now() - 600000, type: "requirement", agent: "master-agent", message: "Yeni gereksinim alındı ve alt görevlere ayrıştırıldı" },
 ];
 
-const MOCK_FLOW_EXAMPLE = {
-    requirement: "Kullanıcı yönetim sistemi geliştir",
-    master_analysis: "Gereksinim 5 alt göreve ayrıştırıldı. Frontend, Backend, Database, Testing ve Integration ajanlarına dağıtılacak.",
-    subtasks: [
-        { id: "T-101", type: "database", desc: "Kullanıcı tablosu oluştur (id, email, password_hash, role, created_at)", agent: "database-agent", status: "done" },
-        { id: "T-102", type: "backend", desc: "Auth API endpoint'leri: /register, /login, /logout, /me", agent: "backend-agent", status: "in_progress" },
-        { id: "T-103", type: "frontend", desc: "Login/Register formu ve kullanıcı profili sayfası", agent: "frontend-agent", status: "pending" },
-        { id: "T-104", type: "testing", desc: "Auth akışı için entegrasyon testleri", agent: "testing-agent", status: "pending" },
-        { id: "T-105", type: "integration", desc: "Tüm modülleri birleştir ve deploy et", agent: "integration-agent", status: "pending" },
-    ],
-};
