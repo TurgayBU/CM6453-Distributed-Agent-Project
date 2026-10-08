@@ -66,3 +66,9 @@ Ollama olmadan, sahte LLM ile çalışır:
 ```
 python -m pytest tests/test_task_breakdown.py tests/test_dispatcher.py -v
 ```
+
+
+### Veritabanı kaydı (M-08)
+- `db_writer.py`: `save_run(conn, requirement_text, tasks, routes)` sonuçları `requirements`, `tasks` ve `task_routing` tablolarına yazar. Hata olursa `rollback` yapar.
+- Şema: `worker-agents/database-agent/db/schema.sql` (S1-08)
+- Test: `python -m pytest tests/test_db_writer.py -v` (bellekte geçici SQLite, Ollama gerekmez)
