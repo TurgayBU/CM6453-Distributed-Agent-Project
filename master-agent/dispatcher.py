@@ -5,14 +5,7 @@ from pathlib import Path
 # shared/ klasörünü import edebilmek için repo kökünü yola ekle
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.models import Task  # noqa: E402
-
-# Kategori -> hedef ajan. Sprint 2'de yetenek profiline göre seçime dönüşecek.
-AGENT_MAP = {
-    "frontend": "frontend-agent",
-    "backend": "backend-agent",
-    "database": "database-agent",
-    "testing": "testing-agent",
-}
+from agent_selector import select_agent  # noqa: E402
 
 
 def mock_send(target_agent, payload):
@@ -30,9 +23,9 @@ def build_payload(task):
 
 
 def dispatch(tasks, send=mock_send):
-    """break_down() çıktısını alır, her alt görevi hedef ajana eşler,
-    payload hazırlar, gönderir. Her görev için bir yönlendirme kaydı döndürür.
-    DB kaydı (M-08) bu kayıtlar üzerinden yapılacak."""
+    """break_down() çıktısını alır, her alt görevi yetenek puanına göre
+    hedef ajana eşler, payload hazırlar, gönderir. Her görev için bir
+    yönlendirme kaydı döndürür."""
     routes = []
     for t in tasks:
         category = t["category"]
@@ -42,7 +35,7 @@ def dispatch(tasks, send=mock_send):
             description=f'{t.get("title", "")}: {t.get("description", "")}',
             requirements={},
         )
-        task.assigned_agent = AGENT_MAP[category]
+        task.assigned_agent = select_agent(category)["name"]
         payload = build_payload(task)
 
         error = None
