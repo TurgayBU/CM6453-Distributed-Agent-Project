@@ -8,6 +8,7 @@ def save_capabilities(
     reasoning_score,
     context_score,
     model_name=None,
+    evaluated_at=None,
 ):
     """Save or update evaluated capabilities for an existing agent."""
 
@@ -31,7 +32,8 @@ def save_capabilities(
     if agent is None:
         raise ValueError(f"Agent not found: {agent_name}")
 
-    evaluated_at = datetime.now(timezone.utc).isoformat()
+    if evaluated_at is None:
+        evaluated_at = datetime.now(timezone.utc).isoformat()
 
     with conn:
         conn.execute(

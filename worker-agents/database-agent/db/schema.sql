@@ -13,7 +13,14 @@ CREATE TABLE IF NOT EXISTS agents (
     agent_name TEXT NOT NULL UNIQUE,
 
     category TEXT NOT NULL
-        CHECK (category IN ('frontend', 'backend', 'database', 'testing')),
+    CHECK (category IN (
+        'frontend',
+        'backend',
+        'database',
+        'testing',
+        'master',
+        'scrum_master'
+    )),
 
     status TEXT NOT NULL DEFAULT 'offline'
         CHECK (status IN ('offline', 'online', 'busy')),
