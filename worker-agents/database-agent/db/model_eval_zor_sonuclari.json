@@ -1,0 +1,47 @@
+[
+  {
+    "model": "gemma3:4b",
+    "coding": 76,
+    "reasoning": 73,
+    "context": 73,
+    "ortalama_sure_sn": 10.8,
+    "token_per_sn": 27.6,
+    "tarih": "2026-10-10 18:49"
+  },
+  {
+    "model": "qwen2.5-coder:7b",
+    "coding": 79,
+    "reasoning": 73,
+    "context": 73,
+    "ortalama_sure_sn": 18.6,
+    "token_per_sn": 14.0,
+    "tarih": "2026-10-10 18:54"
+  },
+  {
+    "model": "llama3.2:3b",
+    "coding": 57,
+    "reasoning": 77,
+    "context": 60,
+    "ortalama_sure_sn": 6.5,
+    "token_per_sn": 38.8,
+    "tarih": "2026-10-10 19:03"
+  },
+  {
+    "model": "qwen3.5:4b (no-think)",
+    "coding": 57,
+    "reasoning": 83,
+    "context": 80,
+    "ortalama_sure_sn": 23.4,
+    "token_per_sn": 19.1,
+    "tarih": "2026-10-10 19:30"
+  },
+  {
+    "model": "qwen2.5:7b",
+    "coding": 72,
+    "reasoning": 77,
+    "context": 73,
+    "ortalama_sure_sn": 13.3,
+    "token_per_sn": 17.4,
+    "tarih": "2026-10-11 16:29"
+  }
+]
