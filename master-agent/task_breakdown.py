@@ -1,8 +1,11 @@
 import json
+import math
 
 from prompts import build_prompt
 
 CATEGORIES = ("frontend", "backend", "database", "testing")
+CAPABILITIES = ("coding", "reasoning", "context")
+WEIGHT_TOLERANCE = 0.02
 
 
 def _temizle(raw):
@@ -16,7 +19,7 @@ def _temizle(raw):
 
 
 def _dogrula(tasks):
-    """Her görevde gerekli alanlar var mı, 4 kategori de tam mı?"""
+    """Her görevde gerekli alanlar var mı, 4 kategori tam mı ve yetenek ağırlıkları geçerli mi?"""
     if not isinstance(tasks, list):
         return False
     bulunan = set()
@@ -27,6 +30,33 @@ def _dogrula(tasks):
             return False
         if not t.get("title"):
             return False
+
+        # Yetenek ağırlıkları kontrolü
+        weights = t.get("weights")
+        if weights is None and "capabilities" in t:
+            weights = t.get("capabilities")
+        if weights is None and "capability_weights" in t:
+            weights = t.get("capability_weights")
+
+        if not isinstance(weights, dict) or not weights:
+            return False
+
+        # Bilinmeyen yetenek adı ve sayı kontrolü
+        for cap, val in weights.items():
+            if not isinstance(cap, str) or cap not in CAPABILITIES:
+                return False
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                return False
+            if math.isnan(val) or math.isinf(val):
+                return False
+            if val < 0.0 or val > 1.0:
+                return False
+
+        # Toplam 1 kontrolü (küçük tolerans ile)
+        total = sum(weights.values())
+        if abs(total - 1.0) > WEIGHT_TOLERANCE:
+            return False
+
         bulunan.add(t["category"])
     return bulunan == set(CATEGORIES)
 
