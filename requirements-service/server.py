@@ -55,8 +55,8 @@ CATEGORY_META = {
 
 DEFAULT_SEED_AGENTS = [
     ("agent_mahmut", "master", "online", "qwen3.5:4b (no-think)", 57, 83, 80),
-    ("agent_merve", "frontend", "online", "gemma3:4b", 76, 73, 73),
-    ("agent_melisa", "backend", "online", "qwen2.5-coder:7b", 79, 73, 73),
+    ("agent_melisa", "frontend", "online", "qwen2.5-coder:7b", 79, 73, 73),
+    ("agent_merve", "backend", "online", "gemma3:4b", 76, 73, 73),
     ("agent_esra", "database", "busy", "qwen2.5-coder:7b", 79, 73, 73),
     ("agent_okan", "testing", "offline", "gemma3:4b", 76, 73, 73),
     ("agent_turgay", "scrum_master", "online", "qwen2.5:7b", 72, 77, 73),
@@ -343,7 +343,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 "task_id": "T-001",
                 "task_type": "frontend",
                 "description": "Agent durum izleme arayüzünü bağla (S2-07)",
-                "assigned_agent": "agent_merve",
+                "assigned_agent": "agent_melisa",
                 "status": "in_progress",
                 "created_at": datetime.now(timezone.utc).isoformat(),
             },
@@ -359,7 +359,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 "task_id": "T-003",
                 "task_type": "backend",
                 "description": "Agent status izleme backend altyapısı (S2-06)",
-                "assigned_agent": "agent_melisa",
+                "assigned_agent": "agent_merve",
                 "status": "done",
                 "created_at": datetime.now(timezone.utc).isoformat(),
             },
@@ -387,17 +387,17 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             },
             {
                 "type": "task_start",
-                "message": "S2-07: Frontend agent durum izleme canlı API bağlantısı sağlandı.",
+                "message": "S2-07: Frontend agent durum izleme canlı API bağlantısı sağlandı (agent_melisa).",
                 "time": now,
             },
             {
                 "type": "agent_online",
-                "message": "agent_merve (Frontend Agent) çevrimiçi duruma geçti.",
+                "message": "agent_melisa (Frontend Agent) çevrimiçi duruma geçti.",
                 "time": now,
             },
             {
                 "type": "agent_online",
-                "message": "agent_melisa (Backend Agent) çevrimiçi duruma geçti.",
+                "message": "agent_merve (Backend Agent) çevrimiçi duruma geçti.",
                 "time": now,
             },
             {
