@@ -87,3 +87,49 @@ class MasterAgent:
         DB hatasında DB'nin hatası fırlatılır; her iki durumda state "error" olur.
         """
         try:
+            if not isinstance(text, str):
+                raise InvalidRequirementError("Gereksinim metin (str) olmalıdır.")
+            cleaned = self._clean(text)
+            if not cleaned:
+                raise InvalidRequirementError("Gereksinim boş olamaz.")
+            min_len = _get_setting(
+                self.config, "MIN_REQUIREMENT_LENGTH", DEFAULT_MIN_REQUIREMENT_LENGTH
+            )
+            if len(cleaned) < min_len:
+                raise InvalidRequirementError(
+                    f"Gereksinim çok kısa ({len(cleaned)} karakter); "
+                    f"en az {min_len} karakter olmalı."
+                )
+            requirement_id = str(self.db.save_requirement(cleaned))
+        except Exception as exc:
+            logger.error("Gereksinim alınamadı: %s", exc)
+            self._set_state("error")
+            raise
+        logger.info("Gereksinim kaydedildi (id=%s)", requirement_id)
+        self._set_state("planning")
+        return requirement_id
+
+    def break_down(self, requirement: str) -> list:
+        """S1-06: LLM ile gereksinimi alt görevlere böler."""
+        try:
+            return _break_down(self.llm, requirement)
+        except Exception as exc:
+            logger.error("Görev bölme başarısız: %s", exc)
+            self._set_state("error")
+            raise
+
+    def dispatch(self, tasks: list) -> list:
+        """S1-06: hedef ajanı belirler, payload hazırlar, (sahte) gönderim yapar.
+
+        Çıktı: yönlendirme kayıtları listesi (DB'ye yazmak için kullanılır).
+        State "dispatching" -> "done" (hata olursa "error") olur.
+        """
+        self._set_state("dispatching")
+        try:
+            routes = _dispatch(tasks)
+        except Exception as exc:
+            logger.error("Gönderim başarısız: %s", exc)
+            self._set_state("error")
+            raise
+        self._set_state("done")
+        return routes
