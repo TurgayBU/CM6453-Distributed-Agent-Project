@@ -1,11 +1,15 @@
 """
 Master Agent çekirdeği (S1-05).
 
-Bu modül yalnızca iskeleti sağlar: bağımlılık enjeksiyonu, state yönetimi ve
-`receive_requirement`. `break_down` / `dispatch` mantığı S1-06 kartındadır.
+Bu modül iskeleti sağlar: bağımlılık enjeksiyonu, state yönetimi ve
+`receive_requirement`. `break_down` / `dispatch` mantığı S1-06 kartındadır
+ve task_breakdown.py ile dispatcher.py dosyalarına bağlanmıştır.
 """
 import logging
 from typing import Any, Protocol
+
+from task_breakdown import break_down as _break_down
+from dispatcher import dispatch as _dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -83,42 +87,3 @@ class MasterAgent:
         DB hatasında DB'nin hatası fırlatılır; her iki durumda state "error" olur.
         """
         try:
-            if not isinstance(text, str):
-                raise InvalidRequirementError("Gereksinim metin (str) olmalıdır.")
-            cleaned = self._clean(text)
-            if not cleaned:
-                raise InvalidRequirementError("Gereksinim boş olamaz.")
-            min_len = _get_setting(
-                self.config, "MIN_REQUIREMENT_LENGTH", DEFAULT_MIN_REQUIREMENT_LENGTH
-            )
-            if len(cleaned) < min_len:
-                raise InvalidRequirementError(
-                    f"Gereksinim çok kısa ({len(cleaned)} karakter); "
-                    f"en az {min_len} karakter olmalı."
-                )
-            requirement_id = str(self.db.save_requirement(cleaned))
-        except Exception as exc:
-            logger.error("Gereksinim alınamadı: %s", exc)
-            self._set_state("error")
-            raise
-        logger.info("Gereksinim kaydedildi (id=%s)", requirement_id)
-        self._set_state("planning")
-        return requirement_id
-
-    def break_down(self, requirement: str) -> list:
-        """S1-06 kartı: LLM ile gereksinimi alt görevlere böler.
-
-        Girdi: temizlenmiş gereksinim metni (str).
-        Çıktı: görev dict listesi. Her dict'te `category` (CATEGORIES içinden),
-        `title`, `description` ve `priority` alanları bulunmalıdır; dört kategori
-        de en az bir kez yer almalıdır.
-        """
-        raise NotImplementedError("S1-06 kartında uygulanacak")
-
-    def dispatch(self, tasks: list) -> None:
-        """S1-06 kartı: hedef ajanı belirler, payload'ı DB'ye yazar, sahte gönderim yapar.
-
-        Girdi: `break_down` çıktısı (her görevde geçerli `category` zorunlu).
-        Çıktı: yok; state "dispatching" -> "done" (hata olursa "error") olmalıdır.
-        """
-        raise NotImplementedError("S1-06 kartında uygulanacak")
