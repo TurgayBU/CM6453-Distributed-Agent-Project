@@ -1,14 +1,18 @@
 /**
- * App — Ana uygulama mantığı
+ * App — Ana uygulama mantığı (Sprint 2 - S2-07)
+ * ---------------------------------------------
+ * Ajan durum izleme (frontend) canlı API entegrasyonu.
+ * Anlık durum takibi, 5s periyodik yenileme ve dinamik kontroller.
  */
 
 // ====== STATE ======
 let currentView = "dashboard";
 let currentTaskFilter = "all";
+let autoRefreshTimer = null;
+let isAutoRefreshActive = true;
+const AUTO_REFRESH_INTERVAL_MS = 5000;
 
 // ====== HELPERS ======
-// Lucide CDN'den yüklenemezse (ağ, eklenti, CDN kesintisi) "lucide is not defined"
-// hatası tüm sayfayı durduruyordu. Artık ikonlar olmadan da sayfa çalışır.
 function renderIcons() {
     if (window.lucide && typeof window.lucide.createIcons === "function") {
         try {
@@ -19,7 +23,6 @@ function renderIcons() {
     }
 }
 
-// Kullanıcı girdisi / API verisi innerHTML'e basılmadan önce kaçışlanır (XSS önlemi).
 function escapeHtml(value) {
     return String(value ?? "")
         .replace(/&/g, "&amp;")
@@ -29,14 +32,101 @@ function escapeHtml(value) {
         .replace(/'/g, "&#39;");
 }
 
+function timeAgo(date) {
+    if (!date || isNaN(date.getTime())) return "Bilinmiyor";
+    const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
+    if (seconds < 5) return "az önce";
+    if (seconds < 60) return `${seconds} sn önce`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes} dk önce`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours} saat önce`;
+    const days = Math.floor(hours / 24);
+    return `${days} gün önce`;
+}
+
+// ====== CONNECTION BADGE ======
+function updateConnectionBadge(info) {
+    const badge = document.getElementById("connection-badge");
+    if (!badge) return;
+
+    if (info.isMock) {
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/30 cursor-pointer hover:bg-amber-500/20 transition-all";
+        badge.title = "Şu anda Mock modundasınız. Gerçek API'ye geçmek için tıklayın.";
+        badge.innerHTML = `
+            <span class="relative flex h-2 w-2">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
+            </span>
+            <span class="text-xs text-amber-300 font-medium">Mock Modu</span>
+        `;
+    } else if (info.isConnected) {
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 cursor-pointer hover:bg-emerald-500/20 transition-all";
+        badge.title = "Gerçek Agent API ve SQLite DB'ye bağlı. Mock moduna geçmek için tıklayın.";
+        badge.innerHTML = `
+            <span class="relative flex h-2 w-2">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
+            </span>
+            <span class="text-xs text-emerald-300 font-medium">Canlı API (8000)</span>
+        `;
+    } else {
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-500/10 border border-rose-500/30 cursor-pointer hover:bg-rose-500/20 transition-all";
+        badge.title = `API çevrimdışı (${info.lastError || "bağlantı yok"}). Yeniden denemek için tıklayın.`;
+        badge.innerHTML = `
+            <span class="relative flex h-2 w-2">
+                <span class="relative inline-flex rounded-full h-2 w-2 bg-rose-400"></span>
+            </span>
+            <span class="text-xs text-rose-300 font-medium">API Çevrimdışı (Mock)</span>
+        `;
+    }
+}
+
+function toggleApiMockMode() {
+    const currentMock = ApiService.isMockMode();
+    ApiService.setMockMode(!currentMock);
+    refreshData();
+}
+
+// ====== AUTO REFRESH (ANLIK İZLEME) ======
+function startAutoRefresh() {
+    if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+    autoRefreshTimer = setInterval(async () => {
+        if (!isAutoRefreshActive) return;
+        if (currentView === "dashboard") {
+            await loadDashboard(true);
+        }
+    }, AUTO_REFRESH_INTERVAL_MS);
+}
+
+function toggleAutoRefresh() {
+    isAutoRefreshActive = !isAutoRefreshActive;
+    const btn = document.getElementById("btn-auto-refresh");
+    const label = document.getElementById("auto-refresh-text");
+    if (!btn || !label) return;
+
+    if (isAutoRefreshActive) {
+        btn.className = "flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg hover:bg-emerald-500/20 transition-colors";
+        label.textContent = "Canlı İzleme (5s)";
+        loadDashboard(true);
+    } else {
+        btn.className = "flex items-center gap-1.5 text-xs text-gray-400 bg-surface-700/60 border border-surface-600/40 px-3 py-1.5 rounded-lg hover:text-white transition-colors";
+        label.textContent = "İzleme Duraklatıldı";
+    }
+}
+
 // ====== INIT ======
 document.addEventListener("DOMContentLoaded", async () => {
+    ApiService.onConnectionChange(updateConnectionBadge);
     renderIcons();
+
     try {
         await loadDashboard();
     } catch (e) {
         console.error("Başlangıç verisi yüklenemedi:", e);
     }
+
+    startAutoRefresh();
 });
 
 // ====== VIEW SWITCHING ======
@@ -70,23 +160,72 @@ function toggleMobileMenu() {
 }
 
 // ====== DASHBOARD ======
-async function loadDashboard() {
-    const agents = await ApiService.getAgents();
-    const tasks = await ApiService.getTasks();
-    const activities = await ApiService.getActivities();
+async function loadDashboard(isSilent = false) {
+    const refreshIcon = document.getElementById("refresh-icon");
+    if (!isSilent && refreshIcon) {
+        refreshIcon.classList.add("animate-spin");
+    }
 
-    // Update KPIs
-    document.getElementById("kpi-total-agents").textContent = agents.length;
-    document.getElementById("kpi-online").textContent = agents.filter((a) => a.status === "online" || a.status === "busy").length;
-    document.getElementById("kpi-tasks").textContent = tasks.filter((t) => t.status === "in_progress" || t.status === "pending").length;
-    document.getElementById("kpi-completed").textContent = tasks.filter((t) => t.status === "done").length;
+    try {
+        const agents = await ApiService.getAgents();
+        const tasks = await ApiService.getTasks();
+        const activities = await ApiService.getActivities();
 
-    renderAgentCards(agents);
-    renderActivities(activities);
+        // Update KPIs
+        const total = agents.length;
+        const onlineCount = agents.filter((a) => a.status === "online").length;
+        const busyCount = agents.filter((a) => a.status === "busy").length;
+        const offlineCount = agents.filter((a) => a.status === "offline").length;
+
+        const totalEl = document.getElementById("kpi-total-agents");
+        const onlineEl = document.getElementById("kpi-online");
+        const busyEl = document.getElementById("kpi-tasks");
+        const offlineEl = document.getElementById("kpi-completed");
+
+        if (totalEl) totalEl.textContent = total;
+        if (onlineEl) onlineEl.textContent = `${onlineCount + busyCount}`;
+        if (busyEl) busyEl.textContent = `${busyCount}`;
+        if (offlineEl) offlineEl.textContent = `${offlineCount}`;
+
+        // Header badges
+        const countBadge = document.getElementById("agent-count-badge");
+        if (countBadge) {
+            countBadge.textContent = `${onlineCount + busyCount}/${total} Çevrimiçi`;
+        }
+
+        const timeBadge = document.getElementById("last-update-time");
+        if (timeBadge) {
+            const now = new Date();
+            const timeStr = now.toTimeString().split(" ")[0];
+            timeBadge.textContent = `Son kontrol: ${timeStr}`;
+        }
+
+        renderAgentCards(agents);
+        renderActivities(activities);
+    } catch (err) {
+        console.error("Dashboard yüklenirken hata:", err);
+    } finally {
+        if (!isSilent && refreshIcon) {
+            setTimeout(() => refreshIcon.classList.remove("animate-spin"), 400);
+        }
+    }
 }
+
+// Ajan rollerini ve görsel temalarını belirle
+const CATEGORY_MAP = {
+    master: { role: "Master Agent", icon: "crown", color: "purple" },
+    scrum_master: { role: "Scrum Master", icon: "clipboard-list", color: "purple" },
+    frontend: { role: "Frontend Agent", icon: "layout", color: "blue" },
+    backend: { role: "Backend Agent", icon: "server", color: "cyan" },
+    database: { role: "Database Agent", icon: "database", color: "emerald" },
+    testing: { role: "Testing Agent", icon: "test-tubes", color: "amber" },
+    integration: { role: "Integration Agent", icon: "git-merge", color: "rose" },
+};
 
 function renderAgentCards(agents) {
     const grid = document.getElementById("agents-grid");
+    if (!grid) return;
+
     const colorMap = {
         purple: { bg: "bg-purple-500/15", text: "text-purple-400", border: "border-purple-500/20" },
         blue: { bg: "bg-blue-500/15", text: "text-blue-400", border: "border-blue-500/20" },
@@ -98,44 +237,111 @@ function renderAgentCards(agents) {
 
     grid.innerHTML = agents
         .map((agent, idx) => {
-            const c = colorMap[agent.color] || colorMap.purple;
+            const cat = agent.category || "backend";
+            const meta = CATEGORY_MAP[cat] || { role: agent.agent_name, icon: "bot", color: "purple" };
+            const c = colorMap[agent.color || meta.color] || colorMap.purple;
             const statusClass = `status-${agent.status}`;
-            const statusLabel = { online: "Çevrimiçi", busy: "Meşgul", offline: "Çevrimdışı" }[agent.status];
-            const hbText = agent.last_heartbeat ? timeAgo(new Date(agent.last_heartbeat)) : "Hiç";
-            const skillBars = Object.entries(agent.skills)
-                .map(
-                    ([skill, val]) =>
-                        `<div class="flex items-center gap-2">
-                            <span class="text-[10px] text-gray-500 w-16 truncate">${escapeHtml(skill)}</span>
+            const statusLabel = { online: "Çevrimiçi", busy: "Meşgul", offline: "Çevrimdışı" }[agent.status] || agent.status;
+            
+            // Son sinyal / kalp atışı
+            let hbText = "Hiç";
+            if (agent.last_heartbeat) {
+                hbText = timeAgo(new Date(agent.last_heartbeat));
+            } else if (agent.evaluated_at) {
+                hbText = timeAgo(new Date(agent.evaluated_at));
+            }
+
+            // Yetenek skorları (hem mock hem DB formatı)
+            let skillsObj = agent.skills;
+            if (!skillsObj || typeof skillsObj !== "object" || Object.keys(skillsObj).length === 0) {
+                skillsObj = {};
+                if (agent.coding_score != null) skillsObj["coding"] = agent.coding_score;
+                if (agent.reasoning_score != null) skillsObj["reasoning"] = agent.reasoning_score;
+                if (agent.context_score != null) skillsObj["context"] = agent.context_score;
+            }
+
+            const skillBars = Object.entries(skillsObj)
+                .map(([skill, val]) => {
+                    const skillName = {
+                        coding: "Coding",
+                        reasoning: "Reasoning",
+                        context: "Context",
+                        planning: "Planning",
+                        ui_design: "UI Design",
+                        api_design: "API Design",
+                        testing: "Testing",
+                        automation: "Automation",
+                    }[skill] || skill;
+
+                    return `
+                        <div class="flex items-center gap-2">
+                            <span class="text-[10px] text-gray-400 w-16 truncate">${escapeHtml(skillName)}</span>
                             <div class="flex-1 h-1.5 rounded-full bg-surface-600 overflow-hidden">
-                                <div class="h-full rounded-full ${c.bg.replace('/15', '/60')}" style="width:${val}%"></div>
+                                <div class="h-full rounded-full ${c.bg.replace('/15', '/80')}" style="width:${Math.min(100, Math.max(0, val))}%"></div>
                             </div>
-                            <span class="text-[10px] text-gray-500 w-6 text-right">${val}</span>
-                        </div>`
-                )
+                            <span class="text-[10px] text-gray-400 w-6 text-right font-mono">${val}</span>
+                        </div>
+                    `;
+                })
                 .join("");
 
+            const agentIdentifier = agent.agent_name || agent.agent_id || agent.role;
+            const displayTitle = agent.role && agent.role !== agent.agent_name
+                ? agent.role
+                : (meta.role || agentIdentifier);
+            const displaySubtitle = agent.agent_name && agent.agent_name !== displayTitle
+                ? `${agent.agent_name} · ${agent.model_name || "llama3.2"}`
+                : (agent.model_name || "llama3.2");
+
             return `
-                <div class="glass-card rounded-xl p-5 animate-slide-up transition-all duration-300 hover:scale-[1.02]" style="animation-delay:${0.05 + idx * 0.05}s">
+                <div class="glass-card rounded-xl p-5 animate-slide-up transition-all duration-300 hover:scale-[1.01]" style="animation-delay:${0.03 + idx * 0.04}s">
                     <div class="flex items-start justify-between mb-4">
                         <div class="flex items-center gap-3">
                             <div class="w-10 h-10 rounded-lg ${c.bg} flex items-center justify-center">
-                                <i data-lucide="${agent.icon}" class="w-5 h-5 ${c.text}"></i>
+                                <i data-lucide="${agent.icon || meta.icon}" class="w-5 h-5 ${c.text}"></i>
                             </div>
                             <div>
-                                <h3 class="text-sm font-semibold">${escapeHtml(agent.role)}</h3>
-                                <p class="text-[10px] text-gray-500">${escapeHtml(agent.model_name)}</p>
+                                <h3 class="text-sm font-semibold">${escapeHtml(displayTitle)}</h3>
+                                <p class="text-[10px] text-gray-400 font-mono">${escapeHtml(displaySubtitle)}</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2">
                             <div class="w-2.5 h-2.5 rounded-full ${statusClass}"></div>
-                            <span class="text-[11px] text-gray-400">${statusLabel}</span>
+                            <span class="text-[11px] font-medium ${agent.status === 'online' ? 'text-emerald-400' : (agent.status === 'busy' ? 'text-amber-400' : 'text-gray-400')}">${statusLabel}</span>
                         </div>
                     </div>
+
+                    <!-- Skorlar & Yetenekler -->
                     <div class="space-y-1.5 mb-4">${skillBars}</div>
-                    <div class="flex items-center justify-between text-[10px] text-gray-600 pt-3 border-t border-surface-600/40">
-                        <span>Son sinyal: ${hbText}</span>
-                        ${agent.current_task ? `<span class="text-amber-400 font-medium">Görev: ${escapeHtml(agent.current_task)}</span>` : ""}
+
+                    <!-- Alt Bilgi & Hızlı Durum Yönetimi -->
+                    <div class="pt-3 border-t border-surface-600/40 flex flex-col gap-2">
+                        <div class="flex items-center justify-between text-[10px] text-gray-500">
+                            <span>Son sinyal: <strong class="text-gray-400 font-normal">${escapeHtml(hbText)}</strong></span>
+                            ${agent.current_task ? `<span class="text-amber-400 font-medium bg-amber-400/10 px-1.5 py-0.5 rounded">Görev: ${escapeHtml(agent.current_task)}</span>` : ""}
+                        </div>
+
+                        <!-- Anlık Durum Değiştirici (Gerçek API Bağlantı Testi) -->
+                        <div class="flex items-center justify-between pt-1">
+                            <span class="text-[9px] text-gray-500 uppercase tracking-wider font-semibold">Durumu Değiştir</span>
+                            <div class="inline-flex rounded-md p-0.5 bg-surface-700 border border-surface-600/50">
+                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'online')"
+                                        title="Çevrimiçi yap"
+                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'online' ? 'bg-emerald-500/25 text-emerald-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
+                                    Online
+                                </button>
+                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'busy')"
+                                        title="Meşgul yap"
+                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'busy' ? 'bg-amber-500/25 text-amber-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
+                                    Meşgul
+                                </button>
+                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'offline')"
+                                        title="Çevrimdışı yap"
+                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'offline' ? 'bg-gray-600/40 text-gray-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
+                                    Offline
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             `;
@@ -145,8 +351,23 @@ function renderAgentCards(agents) {
     renderIcons();
 }
 
+/**
+ * Ajanın durumunu anlık değiştirir ve API üzerinden kaydeder
+ */
+async function changeAgentStatus(agentName, newStatus) {
+    try {
+        await ApiService.updateAgentStatus(agentName, newStatus);
+        await loadDashboard(true);
+    } catch (err) {
+        console.error("Durum güncellenemedi:", err);
+        alert(`Hata: ${err.message}`);
+    }
+}
+
 function renderActivities(activities) {
     const feed = document.getElementById("activity-feed");
+    if (!feed) return;
+
     const iconMap = {
         heartbeat: { icon: "heart-pulse", color: "text-emerald-400" },
         task_start: { icon: "play", color: "text-blue-400" },
@@ -179,13 +400,11 @@ function renderActivities(activities) {
 }
 
 // ====== REQUIREMENTS (S1-04) ======
-// requirements.html'i index içinde gösterir. Sayfa ilk kez açılınca yüklenir.
 function loadRequirementsFrame() {
     const frame = document.getElementById("requirements-frame");
     if (frame && !frame.getAttribute("src")) frame.src = frame.dataset.src;
 }
 
-// Gömülü sayfa yüksekliğini bildirir; iframe'in kendi kaydırma çubuğu olmaz.
 window.addEventListener("message", (event) => {
     const data = event.data;
     if (!data || data.type !== "requirements:height") return;
@@ -216,6 +435,7 @@ function filterTasks(filter) {
 
 function renderTasks(tasks) {
     const tbody = document.getElementById("tasks-tbody");
+    if (!tbody) return;
 
     const statusBadge = (status) => {
         const map = {
@@ -247,10 +467,10 @@ function renderTasks(tasks) {
             <td class="py-3.5 px-4 sm:px-5">
                 <div>
                     <span class="text-xs font-mono text-gray-500">${escapeHtml(task.task_id)}</span>
-                    <p class="text-sm">${escapeHtml(task.description)}</p>
+                    <p class="text-sm">${escapeHtml(task.description || task.title || "")}</p>
                 </div>
             </td>
-            <td class="py-3.5 px-4 sm:px-5 hidden sm:table-cell text-xs">${typeLabel(task.task_type)}</td>
+            <td class="py-3.5 px-4 sm:px-5 hidden sm:table-cell text-xs">${typeLabel(task.task_type || task.category)}</td>
             <td class="py-3.5 px-4 sm:px-5">${statusBadge(task.status)}</td>
             <td class="py-3.5 px-4 sm:px-5 hidden md:table-cell text-xs text-gray-400">${escapeHtml(task.assigned_agent || "—")}</td>
             <td class="py-3.5 px-4 sm:px-5 hidden lg:table-cell text-xs text-gray-500">${timeAgo(new Date(task.created_at))}</td>
@@ -270,20 +490,9 @@ function renderTasks(tasks) {
     }
 }
 
-// ====== UTILITIES ======
-function timeAgo(date) {
-    const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
-    if (seconds < 5) return "az önce";
-    if (seconds < 60) return `${seconds} sn önce`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes} dk önce`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours} saat önce`;
-    const days = Math.floor(hours / 24);
-    return `${days} gün önce`;
-}
-
+// ====== REFRESH ======
 async function refreshData() {
     if (currentView === "dashboard") await loadDashboard();
     else if (currentView === "tasks") await loadTasks();
 }
+
