@@ -10,7 +10,7 @@ let currentView = "dashboard";
 let currentTaskFilter = "all";
 let autoRefreshTimer = null;
 let isAutoRefreshActive = true;
-const AUTO_REFRESH_INTERVAL_MS = 5000;
+const AUTO_REFRESH_INTERVAL_MS = 2000;
 
 // ====== HELPERS ======
 function renderIcons() {
@@ -107,7 +107,7 @@ function toggleAutoRefresh() {
 
     if (isAutoRefreshActive) {
         btn.className = "flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg hover:bg-emerald-500/20 transition-colors";
-        label.textContent = "Canlı İzleme (5s)";
+        label.textContent = "Canlı İzleme (2s)";
         loadDashboard(true);
     } else {
         btn.className = "flex items-center gap-1.5 text-xs text-gray-400 bg-surface-700/60 border border-surface-600/40 px-3 py-1.5 rounded-lg hover:text-white transition-colors";
@@ -200,8 +200,11 @@ async function loadDashboard(isSilent = false) {
             timeBadge.textContent = `Son kontrol: ${timeStr}`;
         }
 
+        window.LAST_AGENTS = agents;
         renderAgentCards(agents);
-        renderActivities(activities);
+        if (typeof renderSystemStrip === "function") renderSystemStrip(agents);
+        // start.py ile çalışırken akışı control.js gerçek protokol mesajlarıyla doldurur
+        if (window.SYSTEM_MANAGED !== true) renderActivities(activities);
     } catch (err) {
         console.error("Dashboard yüklenirken hata:", err);
     } finally {
@@ -286,6 +289,29 @@ function renderAgentCards(agents) {
                 .join("");
 
             const agentIdentifier = agent.agent_name || agent.agent_id || agent.role;
+            const manualStatusRow = () => `
+                        <!-- Anlık Durum Değiştirici (Gerçek API Bağlantı Testi) -->
+                        <div class="flex items-center justify-between pt-1">
+                            <span class="text-[9px] text-gray-500 uppercase tracking-wider font-semibold">Durumu Değiştir</span>
+                            <div class="inline-flex rounded-md p-0.5 bg-surface-700 border border-surface-600/50">
+                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'online')"
+                                        title="Çevrimiçi yap"
+                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'online' ? 'bg-emerald-500/25 text-emerald-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
+                                    Online
+                                </button>
+                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'busy')"
+                                        title="Meşgul yap"
+                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'busy' ? 'bg-amber-500/25 text-amber-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
+                                    Meşgul
+                                </button>
+                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'offline')"
+                                        title="Çevrimdışı yap"
+                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'offline' ? 'bg-gray-600/40 text-gray-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
+                                    Offline
+                                </button>
+                            </div>
+                        </div>
+            `;
             const displayTitle = agent.role && agent.role !== agent.agent_name
                 ? agent.role
                 : (meta.role || agentIdentifier);
@@ -318,30 +344,10 @@ function renderAgentCards(agents) {
                     <div class="pt-3 border-t border-surface-600/40 flex flex-col gap-2">
                         <div class="flex items-center justify-between text-[10px] text-gray-500">
                             <span>Son sinyal: <strong class="text-gray-400 font-normal">${escapeHtml(hbText)}</strong></span>
-                            ${agent.current_task ? `<span class="text-amber-400 font-medium bg-amber-400/10 px-1.5 py-0.5 rounded">Görev: ${escapeHtml(agent.current_task)}</span>` : ""}
+                            ${agent.current_task ? `<span class="text-amber-400 font-medium bg-amber-400/10 px-1.5 py-0.5 rounded font-mono" title="${escapeHtml(agent.current_task)}">Görev: ${escapeHtml(String(agent.current_task).slice(0, 8))}…</span>` : ""}
                         </div>
 
-                        <!-- Anlık Durum Değiştirici (Gerçek API Bağlantı Testi) -->
-                        <div class="flex items-center justify-between pt-1">
-                            <span class="text-[9px] text-gray-500 uppercase tracking-wider font-semibold">Durumu Değiştir</span>
-                            <div class="inline-flex rounded-md p-0.5 bg-surface-700 border border-surface-600/50">
-                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'online')"
-                                        title="Çevrimiçi yap"
-                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'online' ? 'bg-emerald-500/25 text-emerald-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
-                                    Online
-                                </button>
-                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'busy')"
-                                        title="Meşgul yap"
-                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'busy' ? 'bg-amber-500/25 text-amber-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
-                                    Meşgul
-                                </button>
-                                <button onclick="changeAgentStatus('${escapeHtml(agentIdentifier)}', 'offline')"
-                                        title="Çevrimdışı yap"
-                                        class="px-2 py-0.5 text-[9px] rounded font-medium transition-all ${agent.status === 'offline' ? 'bg-gray-600/40 text-gray-300 shadow-xs' : 'text-gray-400 hover:text-white'}">
-                                    Offline
-                                </button>
-                            </div>
-                        </div>
+                        ${agentControlRow(agent, agentIdentifier, manualStatusRow)}
                     </div>
                 </div>
             `;
@@ -349,6 +355,34 @@ function renderAgentCards(agents) {
         .join("");
 
     renderIcons();
+}
+
+/**
+ * Kartın alt satırı:
+ * - start.py ile çalışırken: bu bilgisayardaki ajan için Aç/Kapat + kuyruk bilgisi,
+ *   uzak ajan için adresi, Master için açıklama (durum gerçek heartbeat'ten gelir)
+ * - Panel tek başına açıldıysa: eski manuel durum butonları
+ */
+function agentControlRow(agent, agentIdentifier, manualStatusRow) {
+    if (agent.managed === undefined) return manualStatusRow();
+    if (agent.category === "master") {
+        return `<div class="flex items-center justify-between pt-1 text-[10px] text-gray-500">
+            <span>Bu panel Master Agent'ı çalıştırıyor</span></div>`;
+    }
+    if (!agent.managed) {
+        return `<div class="flex items-center justify-between pt-1 text-[10px] text-gray-500">
+            <span>Uzak ajan</span><span class="font-mono">${escapeHtml(agent.endpoint || "adres yok")}</span></div>`;
+    }
+    const name = escapeHtml(agentIdentifier);
+    const queue = agent.queue ?? 0;
+    const btn = (on, label, active, cls) => `
+        <button onclick="togglePower('${name}', ${on})" class="px-2.5 py-0.5 text-[10px] rounded font-medium transition-all ${active ? cls : "text-gray-400 hover:text-white"}">${label}</button>`;
+    return `<div class="flex items-center justify-between pt-1">
+        <span class="text-[10px] text-gray-500">Kuyruk: <strong class="text-gray-300 font-medium">${queue} görev</strong> · <span class="font-mono">${escapeHtml(agent.endpoint || "")}</span></span>
+        <div class="inline-flex rounded-md p-0.5 bg-surface-700 border border-surface-600/50" role="group" aria-label="Ajanı aç veya kapat">
+            ${btn(true, "Açık", agent.running, "bg-emerald-500/25 text-emerald-300")}
+            ${btn(false, "Kapalı", !agent.running, "bg-gray-600/40 text-gray-300")}
+        </div></div>`;
 }
 
 /**

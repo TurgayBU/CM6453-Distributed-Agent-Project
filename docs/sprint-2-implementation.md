@@ -101,7 +101,9 @@ Hepsini birleştiren dosya: `master-agent/distribution.py` → `distribute()`.
 
 ## Demo: sunumda canlı çalıştırma
 
-Proje kökünde, sırayla:
+**En kolay yol:** proje kökünde `python3 start.py`. Veritabanı, 4 ajan ve panel tek komutla açılır; görev verme, ajanı açıp kapatma ve mesaj akışı panelden yapılır.
+
+Parçaları ayrı ayrı çalıştırmak isterseniz, proje kökünde sırayla:
 
 ```bash
 # 1) Veritabanı (bir kez)

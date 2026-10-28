@@ -150,6 +150,57 @@
         <!-- ====== DASHBOARD VIEW ====== -->
         <section id="view-dashboard">
 
+            <!-- Sistem durumu (start.py ile başlatıldığında dolar) -->
+            <div id="system-strip" class="flex flex-wrap items-center gap-2 mb-5 text-xs"></div>
+
+            <!-- Görev ver + Mesaj akışı -->
+            <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-8">
+                <div class="lg:col-span-3 glass-card rounded-xl p-5 sm:p-6">
+                    <div class="flex items-center justify-between mb-4">
+                        <h2 class="text-lg font-semibold flex items-center gap-2">
+                            <i data-lucide="send" class="w-5 h-5 text-accent-purple"></i>
+                            Görev Ver
+                        </h2>
+                        <button id="btn-reset" onclick="resetDemo()" class="flex items-center gap-1.5 text-xs text-gray-400 hover:text-white px-3 py-1.5 rounded-lg bg-surface-700 hover:bg-surface-600 transition-colors" title="Ajan kuyruklarını ve görev geçmişini temizler">
+                            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>Demo'yu sıfırla
+                        </button>
+                    </div>
+                    <div id="run-disabled-note" class="hidden mb-4 text-sm text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-4 py-3">
+                        Panel tek başına açılmış. Görev vermek için proje klasöründe <code class="font-mono">python3 start.py</code> çalıştırın.
+                    </div>
+                    <label for="requirement-input" class="block text-xs text-gray-400 mb-1.5">Gereksinim</label>
+                    <textarea id="requirement-input" rows="3" class="w-full rounded-lg bg-surface-800 border border-surface-600 focus:border-accent-purple focus:outline-none px-3 py-2.5 text-sm text-gray-100 placeholder-gray-500 resize-y">Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin, kütüphaneci iadeleri takip etsin</textarea>
+                    <p id="run-error" class="hidden mt-1.5 text-xs text-rose-400"></p>
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-3">
+                        <div class="flex flex-wrap items-center gap-3 text-xs text-gray-300" role="radiogroup" aria-label="Görev bölme için LLM">
+                            <label class="flex items-center gap-1.5 cursor-pointer">
+                                <input type="radio" name="llm-mode" value="mock" checked class="accent-violet-500"> Sahte LLM
+                                <span class="text-gray-500">(Ollama gerekmez)</span>
+                            </label>
+                            <label id="llm-ollama-label" class="flex items-center gap-1.5 cursor-pointer">
+                                <input type="radio" name="llm-mode" value="ollama" class="accent-violet-500"> <span id="llm-ollama-text">Ollama</span>
+                            </label>
+                        </div>
+                        <button id="btn-run" onclick="runRequirement()" class="flex items-center justify-center gap-2 text-sm font-semibold text-white px-5 py-2.5 rounded-lg bg-gradient-to-r from-accent-purple to-accent-blue hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed">
+                            <i data-lucide="play" class="w-4 h-4"></i><span id="btn-run-text">Görevleri dağıt</span>
+                        </button>
+                    </div>
+                    <div id="run-result" class="mt-5"></div>
+                </div>
+
+                <div class="lg:col-span-2 glass-card rounded-xl p-5 sm:p-6 flex flex-col">
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-lg font-semibold flex items-center gap-2">
+                            <i data-lucide="activity" class="w-5 h-5 text-accent-cyan"></i>
+                            Mesaj Akışı
+                        </h2>
+                        <span id="feed-mode" class="text-[11px] text-gray-500">canlı</span>
+                    </div>
+                    <p class="text-[11px] text-gray-500 mb-3">Master ile ajanlar arasındaki her protokol mesajı burada görünür.</p>
+                    <div id="activity-feed" class="space-y-1.5 overflow-y-auto pr-1 flex-1" style="max-height: 520px;"></div>
+                </div>
+            </div>
+
             <!-- KPI Cards -->
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-8">
                 <div class="glass-card rounded-xl p-4 sm:p-5 animate-slide-up transition-all duration-300" style="animation-delay:0.05s">
@@ -208,7 +259,7 @@
                         <span id="last-update-time" class="text-[11px] text-gray-500 hidden sm:inline"></span>
                         <button id="btn-auto-refresh" onclick="toggleAutoRefresh()" title="Anlık izlemeyi durdur veya başlat" class="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg hover:bg-emerald-500/20 transition-colors">
                             <i data-lucide="radio" class="w-3.5 h-3.5 animate-pulse"></i>
-                            <span id="auto-refresh-text">Canlı İzleme (5s)</span>
+                            <span id="auto-refresh-text">Canlı İzleme (2s)</span>
                         </button>
                         <button id="btn-refresh" onclick="refreshData()" class="flex items-center gap-1.5 text-xs text-gray-400 hover:text-white transition-colors px-3 py-1.5 rounded-lg bg-surface-700 hover:bg-surface-600">
                             <i id="refresh-icon" data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
@@ -221,16 +272,6 @@
                 </div>
             </div>
 
-            <!-- Recent Activity -->
-            <div class="glass-card rounded-xl p-5 sm:p-6 animate-slide-up" style="animation-delay:0.3s">
-                <h2 class="text-lg font-semibold mb-4 flex items-center gap-2">
-                    <i data-lucide="activity" class="w-5 h-5 text-accent-cyan"></i>
-                    Son Aktiviteler
-                </h2>
-                <div id="activity-feed" class="space-y-3 max-h-72 overflow-y-auto pr-2">
-                    <!-- Activity items injected by JS -->
-                </div>
-            </div>
         </section>
 
         <!-- ====== TASKS VIEW ====== -->
@@ -283,7 +324,7 @@
     <footer class="border-t border-surface-600/30 mt-12">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3">
             <p class="text-xs text-gray-600">© 2026 CM6453 — Distributed Agent System</p>
-            <p class="text-xs text-gray-600">Sprint 1 · Frontend Geliştiricisi (S1-03)</p>
+            <p class="text-xs text-gray-600">Sprint 2 · Tek komutla başlatma: <code class="font-mono">python3 start.py</code></p>
         </div>
     </footer>
 
@@ -291,5 +332,6 @@
     <script src="js/mock-data.js"></script>
     <script src="js/api.js"></script>
     <script src="js/app.js"></script>
+    <script src="js/control.js"></script>
 </body>
 </html>
