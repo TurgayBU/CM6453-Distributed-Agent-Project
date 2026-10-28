@@ -271,3 +271,54 @@ The Database Agent Sprint 1 implementation includes:
 ## Future Work
 
 In later sprints, the database can be extended to support additional agent functionality, task execution results, logs, error tracking, and performance metrics.
+## Sprint 2 Additions (S2-01)
+
+### Agent capability profiles
+
+The `agents` table now stores each agent's model and measured capability scores:
+
+| Column | Meaning |
+| --- | --- |
+| `model_name` | Ollama model the agent runs |
+| `coding_score`, `reasoning_score`, `context_score` | 0–100, from `model_eval/model_eval_zor.py` |
+| `evaluated_at` | When the scores were measured |
+| `status` | `online` / `busy` / `offline`, kept up to date by the Master Agent (S2-06) |
+
+`category` also accepts `master` and `scrum_master` roles.
+
+### Files added in Sprint 2
+
+| File | Purpose |
+| --- | --- |
+| `capability_repository.py` | `save_capabilities`, `get_capabilities`, `list_capabilities` |
+| `migrate_capabilities.py` | Adds the capability columns to an existing Sprint 1 database |
+| `migrate_agent_roles.py` | Extends `category` with `master` / `scrum_master` without losing data |
+| `seed_agents.py` | Creates the agent rows in an empty database (safe to re-run) |
+| `import_model_scores.py` | Writes the measured scores from `model_eval_zor_sonuclari.json` to the agents |
+
+### Setting up a database from scratch
+
+```bash
+cd worker-agents/database-agent/db
+python3 init_db.py              # tables
+python3 seed_agents.py          # agent_melisa, agent_merve, agent_esra, agent_okan, agent_mahmut
+python3 import_model_scores.py  # measured scores and models
+```
+
+An existing Sprint 1 database can be upgraded with `migrate_capabilities.py` and `migrate_agent_roles.py` instead of recreating it.
+
+### How the Master Agent uses it (S2-05)
+
+- `master-agent/agent_registry.py` reads the worker agents and their scores as selection candidates.
+- `master-agent/db_writer.py` writes every run to `requirements`, `tasks` (with the task's capability weights in `requirements_json`) and `task_routing` (target agent, payload, `sent` / `failed`, error message).
+- `master-agent/agent_status.py` updates `status` from each agent's heartbeat.
+
+Tests: `pytest tests/test_agent_capabilities.py tests/test_capability_migration.py tests/test_agent_role_migration.py tests/test_model_score_import.py tests/test_distribution.py -v`
+
+### Running the Database Agent (S2-08)
+
+This folder also hosts the database worker agent (`agent_esra`, model `qwen2.5-coder:7b`, measured scores coding 79 · reasoning 73 · context 73). On its machine, from the repository root:
+
+```bash
+python3 worker-agents/common/agent_server.py --name agent_esra --category database --port 8103 --model qwen2.5-coder:7b --master-url http://master:8000
+```

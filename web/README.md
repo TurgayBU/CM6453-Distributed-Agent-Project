@@ -1,23 +1,23 @@
-# Web Dashboard — Frontend (S1-03)
+# Web Dashboard — Frontend (S1-03, S2-07)
 
 Dağıtık Ajan Sisteminin **durum paneli**. Ajanların anlık durumunu, görev akışını ve sistem mimarisini görselleştirir.
 
 ## 🚀 Hızlı Başlangıç
 
+Panel, gerçek ajan verilerini `requirements-service/server.py` üzerindeki API'den alır. Bu yüzden önerilen yol, sunucuyu repo kökünden başlatmaktır:
+
 ```bash
-# Herhangi bir yerel sunucu ile çalıştırın:
-# Seçenek 1: Python
-cd web
-python3 -m http.server 8080
-
-# Seçenek 2: Node.js (http-server)
-npx -y http-server ./web -p 8080
-
-# Seçenek 3: VS Code Live Server eklentisi
-# index.html dosyasına sağ tıklayın → "Open with Live Server"
+python3 requirements-service/server.py              # http://localhost:8000/index.html
+python3 requirements-service/server.py --host 0.0.0.0   # ekip Tailscale üzerinden açacaksa
 ```
 
-Tarayıcıda açın: **http://localhost:8080**
+Sunucu yokken sayfa yalnızca mock veriyle açılır:
+
+```bash
+cd web && python3 -m http.server 8080              # http://localhost:8080
+```
+
+Ajanları ve görevleri panelde canlı görmek için veritabanı kurulmuş ve ajanlar çalışıyor olmalı; adımlar için [`docs/sprint-2-implementation.md`](../docs/sprint-2-implementation.md).
 
 ## 📁 Dosya Yapısı
 
