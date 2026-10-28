@@ -24,3 +24,21 @@ TASK_TIMEOUT = 900  # 15 minutes
 # Task queue names
 TASK_QUEUE = "task_queue"
 RESULT_QUEUE = "result_queue"
+
+# Database (S2-05: dağıtım sonuçları buraya yazılır)
+from pathlib import Path as _Path
+
+DB_PATH = _Path(__file__).resolve().parent.parent / "worker-agents" / "database-agent" / "db" / "agents.db"
+
+# Worker agent adresleri (S2-05 / S2-08)
+# Anahtar = agents tablosundaki agent_name, değer = ajanın agent_server.py adresi.
+# Tek bilgisayarda demo için localhost; ekipte her ajan kendi bilgisayarında
+# çalışacaksa localhost yerine o kişinin Tailscale IP'si yazılır
+# (ör. "http://100.64.12.34:8101").
+AGENT_ENDPOINTS = {
+    "agent_melisa": "http://localhost:8101",  # frontend
+    "agent_merve": "http://localhost:8102",   # backend
+    "agent_esra": "http://localhost:8103",    # database
+    "agent_okan": "http://localhost:8104",    # testing
+}
+DISPATCH_TIMEOUT = 10  # seconds, ajana görev gönderme zaman aşımı

@@ -89,6 +89,29 @@ def get_weights(task_type: str, config: Any = None) -> dict[str, float]:
     }
 
 
+SKILLS = ("coding", "reasoning", "context")
+
+
+def normalize_weights(weights: Any) -> Optional[dict[str, float]]:
+    """S2-03 ağırlıklarını doğrular; geçersiz/boşsa None döner (varsayılana düşülür)."""
+    if not isinstance(weights, dict) or not weights:
+        return None
+    result = {}
+    for k in SKILLS:
+        v = weights.get(k, 0.0)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            return None
+        result[k] = float(v)
+    if any(k not in SKILLS for k in weights) or sum(result.values()) <= 0:
+        return None
+    return result
+
+
+def dominant_skill(weights: dict[str, float]) -> str:
+    """En yüksek ağırlıklı yetenek (eşitlikte SKILLS sırası)."""
+    return max(SKILLS, key=lambda k: (weights.get(k, 0.0), -SKILLS.index(k)))
+
+
 def _extract_agent_info(agent: Any) -> Optional[dict]:
     """Ajan nesnesi (dict veya AgentProfile) geçerli ve online ise ayrıştırır; değilse None döner."""
     if agent is None:
@@ -152,8 +175,14 @@ def select_agent(
     profiles: Optional[list] = None,
     config: Any = None,
     needs: Any = None,
+    weights: Optional[dict] = None,
 ) -> SelectionResult:
     """Görev kategorisi ve yetenek tipine göre en uygun ajanı seçer.
+
+    `weights` verilirse (S2-03'ün break_down çıktısındaki görev bazlı yetenek
+    ağırlıkları, ör. {"coding": 0.7, "reasoning": 0.2, "context": 0.1}) puanlama
+    doğrudan bu ağırlıklarla yapılır; verilmezse `task_type` baskın yetenek
+    kabul edilip config/varsayılan ağırlıklar (0.70 / 0.15 / 0.15) kullanılır.
     
     Akış: ele -> puanla -> sırala -> seç.
     Uygun aday bulunamazsa istisna fırlatmaz; agent_id=None döner.
@@ -162,7 +191,12 @@ def select_agent(
     if candidate_list is None:
         candidate_list = AGENT_PROFILES
 
-    weights = get_weights(task_type, config=config)
+    task_weights = normalize_weights(weights)
+    if task_weights is not None:
+        weights = task_weights
+        task_type = dominant_skill(task_weights)
+    else:
+        weights = get_weights(task_type, config=config)
 
     # 1. Eleme
     valid_candidates = []

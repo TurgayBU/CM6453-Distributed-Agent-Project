@@ -192,3 +192,12 @@ print(result.reason)    # 'Ajan A seçildi (skor: 90.0, görev tipi: coding, kat
 ```bash
 pytest tests/test_agent_selector.py tests/test_dispatcher.py -v
 ```
+
+## Gerçek Görev Dağıtımı (S2-05)
+
+- `distribution.py` → `distribute(conn, requirement, tasks, send, endpoints)`: ajan durumlarını `/heartbeat` ile yeniler, adayları DB'den okur (`agent_registry.py`), her görev için ajan seçer (S2-03 ağırlıklarıyla), görevi HTTP ile gönderir (`agent_client.py`), sonucu `requirements` / `tasks` / `task_routing` tablolarına yazar ve görevi alan ajanı `busy` yapar.
+- `agent_client.HttpAgentClient`: görevi `shared/protocol.py`'deki `TASK_ASSIGN` mesajına çevirip ajanın `POST /task` adresine yollar; ajan reddederse veya ulaşılamazsa `DispatchError` (sebep `task_routing.error_message`'a yazılır).
+- Ajan adresleri: `shared/config.py` → `AGENT_ENDPOINTS` (demo için localhost, ekipte Tailscale IP'leri).
+- Çalıştırma: `python master-agent/main.py --mock --dispatch http "gereksinim"`
+- Ayrıntılı anlatım ve demo adımları: [`docs/sprint-2-implementation.md`](../docs/sprint-2-implementation.md)
+- Test: `pytest tests/test_distribution.py tests/test_agent_client.py -v`

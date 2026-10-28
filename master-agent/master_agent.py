@@ -48,11 +48,20 @@ def _get_setting(config: Any, name: str, default: Any = None) -> Any:
 class MasterAgent:
     """Gereksinimi alır, alt görevlere böler ve hedef ajanlara yönlendirir."""
 
-    def __init__(self, llm_client: Any, db: DatabaseInterface, config: Any) -> None:
-        """Bağımlılıklar dışarıdan enjekte edilir (testte sahte nesne verilebilir)."""
+    def __init__(self, llm_client: Any, db: DatabaseInterface, config: Any,
+                 send: Any = None, agents: Any = None) -> None:
+        """Bağımlılıklar dışarıdan enjekte edilir (testte sahte nesne verilebilir).
+
+        send   : gerçek gönderim fonksiyonu (S2-05: agent_client.HttpAgentClient);
+                 verilmezse dispatcher.mock_send kullanılır.
+        agents : aday ajan listesi ya da listeyi döndüren fonksiyon
+                 (S2-05: DB'den agent_registry.load_worker_agents).
+        """
         self.llm = llm_client
         self.db = db
         self.config = config
+        self.send = send
+        self.agents = agents
         self.state = "idle"  # idle | planning | dispatching | done | error
 
     @property
@@ -119,14 +128,21 @@ class MasterAgent:
             raise
 
     def dispatch(self, tasks: list) -> list:
-        """S1-06: hedef ajanı belirler, payload hazırlar, (sahte) gönderim yapar.
+        """S1-06 / S2-05: hedef ajanı belirler, payload hazırlar ve gönderir
+        (send verilmediyse sahte gönderim).
 
         Çıktı: yönlendirme kayıtları listesi (DB'ye yazmak için kullanılır).
         State "dispatching" -> "done" (hata olursa "error") olur.
         """
         self._set_state("dispatching")
         try:
-            routes = _dispatch(tasks)
+            kwargs = {"config": self.config}
+            if self.send is not None:
+                kwargs["send"] = self.send
+            agents = self.agents() if callable(self.agents) else self.agents
+            if agents is not None:
+                kwargs["agents"] = agents
+            routes = _dispatch(tasks, **kwargs)
         except Exception as exc:
             logger.error("Gönderim başarısız: %s", exc)
             self._set_state("error")
