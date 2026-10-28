@@ -385,7 +385,8 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 if has_tasks:
                     query = """
                         SELECT t.task_id, t.category AS task_type, t.title, t.description,
-                               t.status, t.created_at,
+                               t.status,
+                               strftime('%Y-%m-%dT%H:%M:%SZ', t.created_at) AS created_at,  -- SQLite UTC tutar
                                CASE WHEN tr.dispatch_status = 'sent' THEN a.agent_name END AS assigned_agent,
                                tr.error_message AS error
                         FROM tasks t

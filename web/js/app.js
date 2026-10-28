@@ -115,10 +115,34 @@ function toggleAutoRefresh() {
     }
 }
 
+// ====== TEMA (açık varsayılan, koyu isteğe bağlı) ======
+function applyTheme(dark) {
+    document.documentElement.classList.toggle("dark", dark);
+    // Gereksinim sayfası (iframe) aynı adreste; temasını da eşitle
+    const frame = document.getElementById("requirements-frame");
+    try {
+        frame?.contentDocument?.documentElement.classList.toggle("dark", dark);
+    } catch (e) { /* farklı origin ise yok say */ }
+    const btn = document.getElementById("theme-toggle");
+    if (btn) {
+        btn.innerHTML = `<i data-lucide="${dark ? "sun" : "moon"}" class="w-4 h-4"></i>`;
+        btn.title = dark ? "Açık temaya geç" : "Koyu temaya geç";
+    }
+    renderIcons();
+}
+
+function toggleTheme() {
+    const dark = !document.documentElement.classList.contains("dark");
+    try {
+        localStorage.setItem("cm-theme", dark ? "dark" : "light");
+    } catch (e) { /* tarayıcı depolamayı engelliyorsa sadece bu oturumda geçerli */ }
+    applyTheme(dark);
+}
+
 // ====== INIT ======
 document.addEventListener("DOMContentLoaded", async () => {
     ApiService.onConnectionChange(updateConnectionBadge);
-    renderIcons();
+    applyTheme(document.documentElement.classList.contains("dark"));
 
     try {
         await loadDashboard();

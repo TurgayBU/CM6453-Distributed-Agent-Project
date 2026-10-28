@@ -151,6 +151,30 @@ function prependEvents(events) {
 }
 
 // ====== GÖREV VER ======
+const HOW_IT_WORKS = [
+    ["split", "Böl", "Master Agent gereksinimi frontend, backend, database ve testing görevlerine ayırır; her göreve coding / reasoning / context ağırlığı verir."],
+    ["scale", "Seç", "Her görev için o kategorideki müsait ajanlar puanlanır: ajanın ölçülmüş skoru × görevin ağırlığı. En yüksek puanlı ajan seçilir."],
+    ["send", "Gönder", "Görev TASK_ASSIGN mesajıyla ajana gider; ajan TASK_ACK ile kabul eder ya da sebebiyle reddeder."],
+    ["database", "Kaydet", "Sonuç veritabanına yazılır, ajan meşgul olur. Hepsini sağdaki mesaj akışında ve aşağıdaki ajan kartlarında görürsün."],
+];
+
+function renderHowItWorks() {
+    const el = document.getElementById("run-result");
+    if (!el) return;
+    el.innerHTML = `
+        <p class="text-[11px] uppercase tracking-wider text-gray-500 mb-3">Görevleri dağıt'a basınca ne olur?</p>
+        <ol class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            ${HOW_IT_WORKS.map(([icon, title, text], i) => `
+                <li class="flex gap-3 rounded-lg bg-surface-700/60 border border-surface-600/60 p-3">
+                    <span class="w-7 h-7 rounded-full bg-accent-purple/15 text-purple-400 flex items-center justify-center shrink-0">
+                        <i data-lucide="${icon}" class="w-3.5 h-3.5"></i></span>
+                    <div><p class="text-sm font-semibold">${i + 1}. ${title}</p>
+                        <p class="text-xs text-gray-500 mt-0.5 leading-relaxed">${text}</p></div>
+                </li>`).join("")}
+        </ol>`;
+    renderIcons();
+}
+
 function setRunEnabled(enabled) {
     const btn = document.getElementById("btn-run");
     if (btn) btn.disabled = !enabled;
@@ -195,7 +219,7 @@ async function runRequirement() {
         });
         renderRunResult(result);
     } catch (e) {
-        document.getElementById("run-result").innerHTML = "";
+        renderHowItWorks();
         showRunError(e.message);
     } finally {
         runInProgress = false;
@@ -279,7 +303,7 @@ function friendlyError(error) {
 async function resetDemo() {
     try {
         await controlFetch("/reset", { method: "POST" });
-        document.getElementById("run-result").innerHTML = "";
+        renderHowItWorks();
         showRunError("");
     } catch (e) {
         showRunError(e.message);
@@ -303,6 +327,7 @@ async function togglePower(agentName, on) {
 
 // ====== BAŞLAT ======
 document.addEventListener("DOMContentLoaded", () => {
+    renderHowItWorks();
     loadSystem();
     setInterval(loadSystem, SYSTEM_POLL_MS);
     setInterval(pollEvents, EVENT_POLL_MS);
