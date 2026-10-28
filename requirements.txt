@@ -1,0 +1,11 @@
+# CM6453 Distributed Agent Project — Python bağımlılıkları
+# Python 3.10 veya üstü gerekir.
+#
+# Kurulum (proje kökünde, sanal ortam aktifken):
+#     pip install -r requirements.txt
+#
+# Geri kalan her şey (http.server, sqlite3, json, threading...) Python'un
+# kendi kütüphanesidir. Ollama ayrı kurulur: https://ollama.com
+
+requests>=2.31   # Ollama API, ajanlara görev gönderme, heartbeat
+pytest>=8.0      # testler
