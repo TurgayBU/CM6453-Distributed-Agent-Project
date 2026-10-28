@@ -38,28 +38,39 @@ web/
 | Özellik | Açıklama |
 |---------|----------|
 | **Dashboard** | KPI kartları, ajan durum kartları, son aktiviteler |
+| **Ajan Durum İzleme (S2-07)** | Gerçek API ve SQLite entegrasyonu, 5 sn anlık otomatik yenileme (polling), canlı durum rozeti ve etkileşimli durum değiştirici |
 | **Gereksinim** | Proje gereksinimi formu (S1-04); `requirements.html` sekme içinde açılır, prompt'ları `requirements-service` üretir |
 | **Görev Yönetimi** | Filtrelenebilir görev tablosu (Bekleyen / Devam Eden / Tamamlanan / Başarısız) |
 | **Responsive** | Masaüstü, tablet ve mobil uyumlu |
-| **Mock Veri** | API hazır olmadan sahte veriyle tam çalışır |
+| **Akıllı Fallback** | Backend çevrimdışı olduğunda otomatik mock moda geçer, sayfa asla kırılmaz |
 
-## 🔄 Mock → Gerçek API Geçişi
+## 🔄 Canlı API ve Ajan Durum İzleme (S2-07)
 
-`js/api.js` dosyasında:
+Arayüz doğrudan `requirements-service/server.py` üzerindeki REST API'ye ve SQLite veritabanına bağlıdır (`USE_MOCK = false` varsayılandır).
 
-```javascript
-// Sahte veri modundan gerçek API'ye geçmek için:
-const USE_MOCK = false;                          // true → false
-const API_BASE_URL = "http://localhost:8000/api"; // Backend URL'iniz
+```bash
+# Backend servisini ve web arayüzünü başlatın:
+python3 requirements-service/server.py --port 8000
 ```
 
-### Beklenen API Endpoint'leri
+Tarayıcıda açın: **http://localhost:8000**
+
+### Desteklenen API Endpoint'leri
 
 | Method | Endpoint | Açıklama |
 |--------|----------|----------|
-| GET | `/api/agents` | Tüm ajanları listeler |
+| GET | `/api/agents` | Tüm ajanları, model yetenek puanlarını (coding, reasoning, context) ve anlık durumlarını döndürür |
+| POST | `/api/agents/refresh` | Ajan durumlarını anlık kontrol eder ve güncel listeyi döndürür |
+| POST | `/api/agents/status` | Belirli bir ajanın durumunu (`online`, `busy`, `offline`) SQLite'ta günceller |
 | GET | `/api/tasks?status=...` | Görevleri getirir (opsiyonel filtre) |
-| GET | `/api/activities` | Son aktiviteleri getirir |
+| GET | `/api/activities` | Son aktiviteleri ve durum değişimlerini getirir |
+| GET | `/api/health` | Servis sağlık durumu |
+
+### ⚡ Canlı İzleme Özellikleri
+
+- **Anlık Takip (5s)**: Ajan durumları her 5 saniyede bir arka planda otomatik güncellenir.
+- **Canlı / Mock Rozeti**: Header üzerindeki bağlantı rozetine tıklayarak Canlı API ile Mock modu arasında geçiş yapılabilir.
+- **Kart Üzerinden Durum Yönetimi**: Her ajan kartında yer alan `Online / Meşgul / Offline` butonlarıyla ajanın durumu anında değiştirilebilir ve veritabanına yazılır.
 
 ## 🛠 Teknolojiler
 
@@ -74,3 +85,4 @@ const API_BASE_URL = "http://localhost:8000/api"; // Backend URL'iniz
 - **Masaüstü (1024px+)**: 3 sütunlu ajan grid, tam tablo
 - **Tablet (640-1024px)**: 2 sütunlu grid, daraltılmış tablo
 - **Mobil (<640px)**: Tek sütun, hamburger menü, kompakt kartlar
+
