@@ -8,18 +8,21 @@ class DBWriteError(Exception):
 
 def _agent_id(conn, agent_name, category):
     """Ajanı ada göre bul, yoksa kategoriye göre bul, o da yoksa ekle."""
+    if agent_name:
+        row = conn.execute(
+            "SELECT id FROM agents WHERE agent_name = ?", (agent_name,)
+        ).fetchone()
+        if row is not None:
+            return row[0]
     row = conn.execute(
-        "SELECT id FROM agents WHERE agent_name = ?", (agent_name,)
+        "SELECT id FROM agents WHERE category = ? ORDER BY id LIMIT 1",
+        (category,),
     ).fetchone()
     if row is None:
-        row = conn.execute(
-            "SELECT id FROM agents WHERE category = ? ORDER BY id LIMIT 1",
-            (category,),
-        ).fetchone()
-    if row is None:
+        name_to_insert = agent_name or f"unassigned-{category}"
         cur = conn.execute(
             "INSERT INTO agents (agent_name, category) VALUES (?, ?)",
-            (agent_name, category),
+            (name_to_insert, category),
         )
         return cur.lastrowid
     return row[0]
