@@ -179,13 +179,19 @@ class ControlCenter:
 
     def agent_runtime(self, name: str) -> dict:
         local = self.local.get(name)
-        return {
+        info = {
             "managed": local is not None,
             "running": local.running if local else None,
             "queue": local.queue_size() if local else None,
             "endpoint": self.endpoints.get(name),
             "last_heartbeat": self.last_seen.get(name),
         }
+        if local is not None:
+            # Elindeki görev ajanın gerçek kuyruğundan gelir; DB'deki eski kayıtlar
+            # (önceki çalıştırmalardan kalan in_progress görevler) yanıltmasın.
+            tasks = local.agent.list_tasks() if local.agent else []
+            info["current_task"] = tasks[0]["task_id"] if tasks else None
+        return info
 
     def clear_queues(self) -> int:
         cleared = 0

@@ -169,3 +169,17 @@ def test_start_py_olmadan_kontrol_uclari_503(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_gorev_rozeti_db_degil_ajanin_kuyrugundan_gelir(db_path):
+    port = _bos_port()
+    cc = ControlCenter(db_path, endpoints={"agent_esra": f"http://localhost:{port}"})
+    try:
+        cc.start_local_agents()
+        cc.poll_once()
+        cc.run("Online kütüphane sistemi geliştir")
+        assert cc.agent_runtime("agent_esra")["current_task"] is not None
+        cc.clear_queues()  # yeniden başlatma gibi: kuyruk boş, DB'de görev hâlâ in_progress
+        assert cc.agent_runtime("agent_esra")["current_task"] is None
+    finally:
+        cc.shutdown()
