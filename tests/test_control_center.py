@@ -1,0 +1,185 @@
+"""start.py'nin kullandığı kontrol merkezi ve panel API'si testleri.
+
+Gerçek worker ajan sunucuları ve geçici bir SQLite dosyası kullanır; Ollama gerekmez.
+"""
+import json
+import socket
+import sqlite3
+import sys
+import threading
+from contextlib import ExitStack
+from pathlib import Path
+
+import pytest
+import requests
+
+from agent_helpers import running_agent
+from control_center import ControlCenter
+
+ROOT = Path(__file__).resolve().parent.parent
+DB_DIR = ROOT / "worker-agents" / "database-agent" / "db"
+sys.path.insert(0, str(DB_DIR))
+sys.path.insert(0, str(ROOT / "requirements-service"))
+from seed_agents import seed_agents  # noqa: E402
+import server as panel  # noqa: E402
+
+CATEGORIES = {"agent_melisa": "frontend", "agent_merve": "backend",
+              "agent_esra": "database", "agent_okan": "testing"}
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = tmp_path / "agents.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript((DB_DIR / "schema.sql").read_text(encoding="utf-8"))
+        seed_agents(conn)
+        conn.execute("UPDATE agents SET coding_score=75, reasoning_score=75, context_score=75")
+    return path
+
+
+@pytest.fixture
+def system(db_path):
+    """4 gerçek ajan + bunları izleyen kontrol merkezi."""
+    with ExitStack() as stack:
+        agents = {n: stack.enter_context(running_agent(n, c)) for n, c in CATEGORIES.items()}
+        cc = ControlCenter(db_path, endpoints={n: url for n, (_, url) in agents.items()})
+        cc.poll_once()
+        yield cc, agents
+        cc.shutdown()
+
+
+def kinds(cc):
+    return [e["kind"] for e in cc.events.since(0)]
+
+
+def test_yoklama_durumlari_db_ye_yazar_ve_master_cevrimici(system, db_path):
+    cc, _ = system
+    with sqlite3.connect(db_path) as conn:
+        durum = dict(conn.execute("SELECT agent_name, status FROM agents"))
+    assert all(durum[n] == "online" for n in CATEGORIES)
+    assert durum["agent_mahmut"] == "online"  # Master bu sürecin kendisi
+    assert kinds(cc).count("status") == 4  # her ajan için bir "çevrimiçi" olayı
+
+
+def test_run_gorevleri_dagitir_ve_protokol_mesajlarini_kaydeder(system):
+    cc, agents = system
+    sonuc = cc.run("Online kütüphane sistemi geliştir", mode="mock")
+    assert sonuc["sent"] == 4 and sonuc["failed"] == 0
+    assert {r["agent"] for r in sonuc["routes"]} == set(CATEGORIES)
+    assert all(r["weights"] for r in sonuc["routes"])
+    olaylar = kinds(cc)
+    assert olaylar.count("assign") == 4 and olaylar.count("ack") == 4
+    assert all(len(a.list_tasks()) == 1 for a, _ in agents.values())
+
+
+def test_kisa_gereksinim_reddedilir(system):
+    cc, _ = system
+    with pytest.raises(ValueError, match="10 karakter"):
+        cc.run("kısa")
+
+
+def test_reset_kuyruk_ve_gecmisi_temizler(system, db_path):
+    cc, agents = system
+    cc.run("Online kütüphane sistemi geliştir")
+    for agent, _ in agents.values():  # test ajanları cc.local'de değil, elle temizle
+        agent.clear()
+    cc.reset()
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+    assert all(cc.status[n] == "online" for n in CATEGORIES)
+
+
+def test_uzak_ajan_acilip_kapatilamaz(system):
+    cc, _ = system
+    with pytest.raises(KeyError):
+        cc.set_power("agent_melisa", False)
+
+
+def _bos_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_yerel_ajan_kapatilinca_gorev_failed_olur(db_path):
+    port = _bos_port()
+    cc = ControlCenter(db_path, endpoints={"agent_esra": f"http://localhost:{port}"})
+    try:
+        assert cc.start_local_agents() == ["agent_esra"]
+        cc.poll_once()
+        assert cc.status["agent_esra"] == "online"
+        cc.set_power("agent_esra", False)
+        assert cc.status["agent_esra"] == "offline"
+        sonuc = cc.run("Online kütüphane sistemi geliştir")
+        db = [r for r in sonuc["routes"] if r["category"] == "database"][0]
+        assert db["status"] == "failed" and db["agent"] is None
+        cc.set_power("agent_esra", True)
+        assert cc.status["agent_esra"] == "online"
+    finally:
+        cc.shutdown()
+
+
+@pytest.fixture
+def panel_url(system, db_path):
+    cc, _ = system
+    srv = panel.make_server("127.0.0.1", 0, db_path=db_path, control=cc)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}/api"
+    srv.shutdown()
+    srv.server_close()
+    panel.RequirementHandler.control = None
+
+
+def test_panel_api_run_events_ve_ajanlar(panel_url):
+    s = requests.Session()
+    s.trust_env = False
+    assert s.get(f"{panel_url}/system", timeout=10).json()["managed"] is True
+    r = s.post(f"{panel_url}/run", json={"requirement": "Online kütüphane sistemi", "llm": "mock"},
+               timeout=10)
+    assert r.status_code == 200 and r.json()["sent"] == 4
+    olaylar = s.get(f"{panel_url}/events?after=0", timeout=5).json()
+    assert any(e["kind"] == "assign" for e in olaylar)
+    son = olaylar[-1]["id"]
+    assert s.get(f"{panel_url}/events?after={son}", timeout=5).json() == []
+    ajanlar = {a["agent_name"]: a for a in s.get(f"{panel_url}/agents", timeout=5).json()}
+    assert ajanlar["agent_melisa"]["endpoint"].startswith("http://127.0.0.1")
+    gorevler = s.get(f"{panel_url}/tasks", timeout=5).json()
+    assert {g["assigned_agent"] for g in gorevler} == set(CATEGORIES)
+
+
+def test_panel_api_hatali_istekler(panel_url):
+    s = requests.Session()
+    s.trust_env = False
+    r = s.post(f"{panel_url}/run", json={"requirement": "kısa"}, timeout=5)
+    assert r.status_code == 400 and "10 karakter" in r.json()["error"]
+    r = s.post(f"{panel_url}/agents/power", json={"agent_name": "agent_yok", "on": True}, timeout=5)
+    assert r.status_code == 400
+
+
+def test_start_py_olmadan_kontrol_uclari_503(tmp_path):
+    srv = panel.make_server("127.0.0.1", 0, db_path=tmp_path / "a.db")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        s = requests.Session()
+        s.trust_env = False
+        base = f"http://127.0.0.1:{srv.server_port}/api"
+        assert s.get(f"{base}/system", timeout=5).json() == {"managed": False}
+        r = s.post(f"{base}/run", data=json.dumps({"requirement": "x" * 20}), timeout=5)
+        assert r.status_code == 503 and "start.py" in r.json()["error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_gorev_rozeti_db_degil_ajanin_kuyrugundan_gelir(db_path):
+    port = _bos_port()
+    cc = ControlCenter(db_path, endpoints={"agent_esra": f"http://localhost:{port}"})
+    try:
+        cc.start_local_agents()
+        cc.poll_once()
+        cc.run("Online kütüphane sistemi geliştir")
+        assert cc.agent_runtime("agent_esra")["current_task"] is not None
+        cc.clear_queues()  # yeniden başlatma gibi: kuyruk boş, DB'de görev hâlâ in_progress
+        assert cc.agent_runtime("agent_esra")["current_task"] is None
+    finally:
+        cc.shutdown()

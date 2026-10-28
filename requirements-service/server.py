@@ -191,6 +191,11 @@ def update_agent_status(agent_name: str, status: str, db_path: Path = DEFAULT_DB
 class RequirementHandler(SimpleHTTPRequestHandler):
     output_dir: Path = DEFAULT_OUTPUT_DIR
     db_path: Path = DEFAULT_DB_PATH
+    # start.py ile çalıştırıldığında ControlCenter nesnesi; tek başına çalışırken None
+    control = None
+
+    def log_message(self, fmt, *args):  # panel her 2 sn'de istek atıyor, terminali doldurmasın
+        pass
 
     # ---------- yardımcılar ----------
     def _send_json(self, status: int, payload) -> None:
@@ -236,9 +241,24 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
 
+        if path == "/api/system":
+            return self._send_json(HTTPStatus.OK, self._system_info())
+
+        if path == "/api/events":
+            if self.control is None:
+                return self._send_json(HTTPStatus.OK, [])
+            after = 0
+            for part in query.split("&"):
+                if part.startswith("after=") and part[6:].isdigit():
+                    after = int(part[6:])
+            return self._send_json(HTTPStatus.OK, self.control.events.since(after))
+
         if path == "/api/agents":
             try:
                 agents = fetch_agents_list(self.db_path)
+                if self.control is not None:
+                    for agent in agents:
+                        agent.update(self.control.agent_runtime(agent["agent_name"]))
                 return self._send_json(HTTPStatus.OK, agents)
             except Exception as e:
                 return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
@@ -285,6 +305,9 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
 
+        if path in ("/api/run", "/api/reset", "/api/agents/power"):
+            return self._control_post(path)
+
         if path in ("/api/agents/status", "/api/agents/update"):
             try:
                 data = self._read_json()
@@ -317,6 +340,41 @@ class RequirementHandler(SimpleHTTPRequestHandler):
 
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Bilinmeyen endpoint"})
 
+    # ---------- kontrol merkezi (start.py) ----------
+    def _system_info(self) -> dict:
+        if self.control is None:
+            return {"managed": False}
+        info = {"managed": True, "endpoints": self.control.endpoints,
+                "local_agents": sorted(self.control.local)}
+        try:
+            info["llm"] = self.control.llm_status()
+        except Exception as exc:
+            info["llm"] = {"ollama": False, "error": str(exc)}
+        return info
+
+    def _control_post(self, path: str):
+        if self.control is None:
+            return self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {
+                "error": "Sistem tek dosyadan başlatılmadı. 'python3 start.py' ile başlatın."})
+        try:
+            if path == "/api/run":
+                data = self._read_json()
+                result = self.control.run(data.get("requirement", ""), data.get("llm", "mock"))
+                return self._send_json(HTTPStatus.OK, result)
+            if path == "/api/reset":
+                return self._send_json(HTTPStatus.OK, self.control.reset())
+            data = self._read_json()
+            result = self.control.set_power(data.get("agent_name", ""), bool(data.get("on")))
+            return self._send_json(HTTPStatus.OK, result)
+        except ValidationError as exc:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Geçersiz girdi", "fields": exc.errors})
+        except (ValueError, KeyError) as exc:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc).strip("'\"")})
+        except RuntimeError as exc:
+            return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+        except Exception as exc:
+            return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
     def _list_tasks(self, status_filter: str | None = None) -> list[dict]:
         """Veritabanındaki veya prompt hattındaki görevleri listeler."""
         try:
@@ -325,14 +383,23 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                     "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tasks'"
                 ).fetchone()[0]
                 if has_tasks:
-                    query = "SELECT task_id, category AS task_type, title, description, status, created_at FROM tasks"
+                    query = """
+                        SELECT t.task_id, t.category AS task_type, t.title, t.description,
+                               t.status,
+                               strftime('%Y-%m-%dT%H:%M:%SZ', t.created_at) AS created_at,  -- SQLite UTC tutar
+                               CASE WHEN tr.dispatch_status = 'sent' THEN a.agent_name END AS assigned_agent,
+                               tr.error_message AS error
+                        FROM tasks t
+                        LEFT JOIN task_routing tr ON tr.task_id = t.id
+                        LEFT JOIN agents a ON a.id = tr.agent_id
+                    """
                     params = ()
                     if status_filter and status_filter != "all":
-                        query += " WHERE status = ?"
+                        query += " WHERE t.status = ?"
                         params = (status_filter,)
-                    query += " ORDER BY created_at DESC"
+                    query += " ORDER BY t.id DESC"
                     rows = conn.execute(query, params).fetchall()
-                    if rows:
+                    if rows or self.control is not None:
                         return [dict(r) for r in rows]
         except Exception:
             pass
@@ -427,10 +494,12 @@ def make_server(
     port: int = 8000,
     output_dir: Path = DEFAULT_OUTPUT_DIR,
     db_path: Path = DEFAULT_DB_PATH,
+    control=None,
 ) -> ThreadingHTTPServer:
     handler = partial(RequirementHandler, directory=str(WEB_DIR))
     RequirementHandler.output_dir = Path(output_dir)
     RequirementHandler.db_path = Path(db_path)
+    RequirementHandler.control = control
     return ThreadingHTTPServer((host, port), handler)
 
 

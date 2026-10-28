@@ -62,5 +62,7 @@ class HttpAgentClient:
             raise DispatchError(f"{target_agent} görevi reddetti: {ack.get('reason') or 'sebep yok'}")
         return True
 
-    # dispatcher'a doğrudan `send=client` olarak verilebilsin
-    __call__ = send
+    # dispatcher'a doğrudan `send=client` olarak verilebilsin.
+    # (`__call__ = send` alt sınıfların send'ini atlardı; bu yüzden metot olarak yazıldı.)
+    def __call__(self, target_agent: str, payload: dict) -> bool:
+        return self.send(target_agent, payload)

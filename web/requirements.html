@@ -1,11 +1,13 @@
 <!DOCTYPE html>
-<html lang="tr" class="dark">
+<html lang="tr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Gereksinim Yükleme — Distributed Agent System</title>
     <meta name="description" content="CM6453 S1-04: Proje gereksinimini girin, ajanlar için sıralı prompt'lar üretilsin.">
 
+    <!-- Tema seçimi sayfa çizilmeden uygulanır (beyaz/siyah yanıp sönmesin) -->
+    <script>try { if (localStorage.getItem("cm-theme") === "dark") document.documentElement.classList.add("dark"); } catch (e) {}</script>
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,19 +16,107 @@
 
     <style type="text/tailwindcss">
         @theme {
-            --color-surface-900: #0a0a0f;
-            --color-surface-800: #12121a;
-            --color-surface-700: #1a1a26;
-            --color-surface-600: #24243a;
+            --color-surface-900: var(--sf-900);
+            --color-surface-800: var(--sf-800);
+            --color-surface-700: var(--sf-700);
+            --color-surface-600: var(--sf-600);
+            --color-white: var(--fg-strong);
+            --color-gray-100: var(--g-100);
+            --color-gray-200: var(--g-200);
+            --color-gray-300: var(--g-300);
+            --color-gray-400: var(--g-400);
+            --color-gray-500: var(--g-500);
+            --color-gray-600: var(--g-600);
+            --color-emerald-300: var(--emerald-300);
+            --color-emerald-400: var(--emerald-400);
+            --color-amber-300: var(--amber-300);
+            --color-amber-400: var(--amber-400);
+            --color-rose-300: var(--rose-300);
+            --color-rose-400: var(--rose-400);
+            --color-blue-400: var(--blue-400);
+            --color-purple-300: var(--purple-300);
+            --color-purple-400: var(--purple-400);
+            --color-cyan-400: var(--cyan-400);
             --color-accent-purple: #8b5cf6;
             --color-accent-blue: #3b82f6;
             --color-accent-cyan: #06b6d4;
             --font-sans: 'Inter', sans-serif;
             --font-mono: 'JetBrains Mono', ui-monospace, monospace;
         }
+
+        /* Tema: açık (varsayılan) ve koyu. Renkler CSS değişkeninden gelir, <html class="dark"> koyu temayı açar. */
+        :root {
+            --sf-900: #f4f6fb;
+            --sf-800: #ffffff;
+            --sf-700: #eef1f7;
+            --sf-600: #e2e6ef;
+            --fg-strong: #0f172a;
+            --g-100: #111827;
+            --g-200: #1f2937;
+            --g-300: #374151;
+            --g-400: #4b5563;
+            --g-500: #6b7280;
+            --g-600: #9ca3af;
+            --emerald-300: #047857;
+            --emerald-400: #059669;
+            --amber-300: #b45309;
+            --amber-400: #d97706;
+            --rose-300: #be123c;
+            --rose-400: #e11d48;
+            --blue-400: #2563eb;
+            --purple-300: #6d28d9;
+            --purple-400: #7c3aed;
+            --cyan-400: #0891b2;
+            --card-bg: #ffffff;
+            --card-border: #e2e6ef;
+            --card-border-hover: #c7cde0;
+            --card-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+            --card-shadow-hover: 0 8px 24px rgba(16, 24, 40, 0.08);
+            --field-bg: #ffffff;
+            --field-fg: #111827;
+            --label-fg: #374151;
+            --scroll-track: #eef1f7;
+            --scroll-thumb: #c7cde0;
+            color-scheme: light;
+        }
+        html.dark {
+            --sf-900: #0f111a;
+            --sf-800: #161926;
+            --sf-700: #1e2233;
+            --sf-600: #2a2f45;
+            --fg-strong: #ffffff;
+            --g-100: #f3f4f6;
+            --g-200: #e5e7eb;
+            --g-300: #d1d5db;
+            --g-400: #9ca3af;
+            --g-500: #6b7280;
+            --g-600: #4b5563;
+            --emerald-300: #6ee7b7;
+            --emerald-400: #34d399;
+            --amber-300: #fcd34d;
+            --amber-400: #fbbf24;
+            --rose-300: #fda4af;
+            --rose-400: #fb7185;
+            --blue-400: #60a5fa;
+            --purple-300: #d8b4fe;
+            --purple-400: #c084fc;
+            --cyan-400: #22d3ee;
+            --card-bg: linear-gradient(135deg, rgba(30, 34, 51, 0.85), rgba(22, 25, 38, 0.92));
+            --card-border: rgba(139, 92, 246, 0.16);
+            --card-border-hover: rgba(139, 92, 246, 0.35);
+            --card-shadow: none;
+            --card-shadow-hover: 0 8px 32px rgba(139, 92, 246, 0.10);
+            --field-bg: rgba(30, 34, 51, 0.7);
+            --field-fg: #ffffff;
+            --label-fg: #d1d5db;
+            --scroll-track: #0f111a;
+            --scroll-thumb: #2a2f45;
+            color-scheme: dark;
+        }
         .glass-card {
-            background: linear-gradient(135deg, rgba(26, 26, 38, 0.8), rgba(18, 18, 26, 0.9));
-            border: 1px solid rgba(139, 92, 246, 0.1);
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            box-shadow: var(--card-shadow);
         }
         .gradient-text {
             background: linear-gradient(135deg, #8b5cf6, #3b82f6, #06b6d4);
@@ -36,15 +126,15 @@
         /* Düz CSS: @apply'daki tek bir hatalı sınıf tüm stili bozabildiği için kullanılmadı */
         .field {
             width: 100%; box-sizing: border-box;
-            background: rgba(26, 26, 38, 0.6); color: #fff;
-            border: 1px solid #24243a; border-radius: 0.5rem;
+            background: var(--field-bg); color: var(--field-fg);
+            border: 1px solid var(--sf-600); border-radius: 0.5rem;
             padding: 0.625rem 1rem; font-size: 0.875rem;
             transition: border-color .15s, box-shadow .15s;
         }
         .field::placeholder { color: #6b7280; }
         .field:focus { outline: none; border-color: #8b5cf6; box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.5); }
         .field-invalid, .field-invalid:focus { border-color: #f43f5e; }
-        .label { display: block; font-size: 0.875rem; font-weight: 500; color: #d1d5db; margin-bottom: 0.375rem; }
+        .label { display: block; font-size: 0.875rem; font-weight: 500; color: var(--label-fg); margin-bottom: 0.375rem; }
         .stage-dot {
             width: 2.25rem; height: 2.25rem; border-radius: 9999px; flex-shrink: 0;
             display: flex; align-items: center; justify-content: center;
@@ -59,7 +149,7 @@
         <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
             <div class="flex items-center gap-3">
                 <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-accent-purple to-accent-blue flex items-center justify-center">
-                    <i data-lucide="file-text" class="w-5 h-5 text-white"></i>
+                    <i data-lucide="file-text" class="w-5 h-5 text-[#fff]"></i>
                 </div>
                 <div>
                     <h1 class="text-lg font-bold gradient-text">Gereksinim Yükleme</h1>
@@ -152,7 +242,7 @@
 
             <div class="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-3">
                 <button type="reset" class="px-5 py-2.5 rounded-lg text-sm text-gray-400 hover:text-white hover:bg-surface-700 transition-colors">Temizle</button>
-                <button id="submit-btn" type="submit" class="px-6 py-2.5 bg-gradient-to-r from-accent-purple to-accent-blue rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-wait transition-opacity flex items-center justify-center gap-2">
+                <button id="submit-btn" type="submit" class="px-6 py-2.5 bg-gradient-to-r from-accent-purple to-accent-blue rounded-lg text-sm font-semibold text-[#fff] hover:opacity-90 disabled:opacity-50 disabled:cursor-wait transition-opacity flex items-center justify-center gap-2">
                     <i data-lucide="sparkles" class="w-4 h-4"></i><span>Prompt'ları üret</span>
                 </button>
             </div>

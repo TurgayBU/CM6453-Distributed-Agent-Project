@@ -41,19 +41,33 @@ CM6453-Distributed-Agent-Project/
 python3 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# Testler (Ollama gerekmez)
-python3 -m pytest -q
-
-# Uçtan uca demo
-cd worker-agents/database-agent/db
-python3 init_db.py && python3 seed_agents.py && python3 import_model_scores.py
-cd ../../..
-python3 worker-agents/run_local_agents.py              # terminal 1: 4 ajan
-python3 requirements-service/server.py                 # terminal 2: http://localhost:8000/index.html
-python3 master-agent/main.py --mock --dispatch http "Online kütüphane sistemi"   # terminal 3
+python3 start.py
 ```
 
-`--mock` Ollama olmadan sabit 4 görev üretir; gerçek LLM için kaldırın (`config.MASTER_MODEL` yüklü olmalı).
+`start.py` her şeyi tek komutla ayağa kaldırır ve tarayıcıda paneli açar (http://localhost:8000):
+
+1. Veritabanı yoksa kurar (tablolar, ajanlar, ölçülmüş model puanları)
+2. Bu bilgisayardaki 4 worker ajanı başlatır
+3. Ajanları 2 saniyede bir yoklar (heartbeat)
+
+Sonrası panelden yapılır, terminali takip etmek gerekmez:
+
+- **Görev Ver:** gereksinimi yaz, "Görevleri dağıt"a bas. Her alt görevin hangi ajana gittiğini, ajanın skorunu ve kabul/ret sonucunu görürsün.
+- **Mesaj Akışı:** Master ile ajanlar arasındaki her mesaj (`TASK_ASSIGN`, `TASK_ACK`, `HEARTBEAT`) canlı akar.
+- **Ajan kartları:** her ajanı **Açık / Kapalı** yapabilirsin; kapalı ajana görev gitmediğini görürsün.
+- **Demo'yu sıfırla:** ajan kuyruklarını ve görev geçmişini temizler.
+- **Sahte LLM / Ollama:** sahte LLM Ollama olmadan sabit 4 görev üretir; Ollama açıksa gerçek LLM seçilebilir (`config.MASTER_MODEL`).
+
+| Seçenek | Ne yapar |
+|---------|----------|
+| `--fresh` | Veritabanını silip sıfırdan kurar |
+| `--port 8080` | Paneli başka portta açar |
+| `--host 0.0.0.0` | Paneli ekipteki diğer bilgisayarlara (Tailscale) açar |
+| `--no-browser` | Tarayıcıyı otomatik açmaz |
+
+Ajan adresleri `shared/config.py` → `AGENT_ENDPOINTS`'ten okunur. `localhost` olanlar bu bilgisayarda başlatılır; Tailscale ismi verilenler (ör. `http://agent-melisa:8101`) uzak ajan olarak sadece izlenir.
+
+Testler (Ollama gerekmez): `python3 -m pytest -q`
 
 ## 📐 Mimari
 
