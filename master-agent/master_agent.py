@@ -1,11 +1,15 @@
 """
 Master Agent çekirdeği (S1-05).
 
-Bu modül yalnızca iskeleti sağlar: bağımlılık enjeksiyonu, state yönetimi ve
-`receive_requirement`. `break_down` / `dispatch` mantığı S1-06 kartındadır.
+Bu modül iskeleti sağlar: bağımlılık enjeksiyonu, state yönetimi ve
+`receive_requirement`. `break_down` / `dispatch` mantığı S1-06 kartındadır
+ve task_breakdown.py ile dispatcher.py dosyalarına bağlanmıştır.
 """
 import logging
 from typing import Any, Protocol
+
+from task_breakdown import break_down as _break_down
+from dispatcher import dispatch as _dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -106,19 +110,26 @@ class MasterAgent:
         return requirement_id
 
     def break_down(self, requirement: str) -> list:
-        """S1-06 kartı: LLM ile gereksinimi alt görevlere böler.
+        """S1-06: LLM ile gereksinimi alt görevlere böler."""
+        try:
+            return _break_down(self.llm, requirement)
+        except Exception as exc:
+            logger.error("Görev bölme başarısız: %s", exc)
+            self._set_state("error")
+            raise
 
-        Girdi: temizlenmiş gereksinim metni (str).
-        Çıktı: görev dict listesi. Her dict'te `category` (CATEGORIES içinden),
-        `title`, `description` ve `priority` alanları bulunmalıdır; dört kategori
-        de en az bir kez yer almalıdır.
+    def dispatch(self, tasks: list) -> list:
+        """S1-06: hedef ajanı belirler, payload hazırlar, (sahte) gönderim yapar.
+
+        Çıktı: yönlendirme kayıtları listesi (DB'ye yazmak için kullanılır).
+        State "dispatching" -> "done" (hata olursa "error") olur.
         """
-        raise NotImplementedError("S1-06 kartında uygulanacak")
-
-    def dispatch(self, tasks: list) -> None:
-        """S1-06 kartı: hedef ajanı belirler, payload'ı DB'ye yazar, sahte gönderim yapar.
-
-        Girdi: `break_down` çıktısı (her görevde geçerli `category` zorunlu).
-        Çıktı: yok; state "dispatching" -> "done" (hata olursa "error") olmalıdır.
-        """
-        raise NotImplementedError("S1-06 kartında uygulanacak")
+        self._set_state("dispatching")
+        try:
+            routes = _dispatch(tasks)
+        except Exception as exc:
+            logger.error("Gönderim başarısız: %s", exc)
+            self._set_state("error")
+            raise
+        self._set_state("done")
+        return routes
