@@ -2,11 +2,25 @@ import requests
 
 
 def check_agent(base_url, timeout=3):
+    """Ajanın GET /heartbeat adresini yoklar (S2-06).
+
+    S2-08 ile ajanlar HEARTBEAT mesajında kendi durumlarını ("online" / "busy")
+    bildirir; mesaj okunabiliyorsa o durum kullanılır, okunamıyorsa 200 yanıtı
+    "online" sayılır. Yanıt yoksa veya hata varsa "offline".
+    """
     try:
         r = requests.get(f"{base_url}/heartbeat", timeout=timeout)
-        return "online" if r.status_code == 200 else "offline"
     except requests.RequestException:
         return "offline"
+    if r.status_code != 200:
+        return "offline"
+    try:
+        data = r.json()
+    except ValueError:
+        return "online"
+    if isinstance(data, dict) and data.get("status") in ("online", "busy"):
+        return data["status"]
+    return "online"
 
 
 def update_status(conn, agent_name, status):

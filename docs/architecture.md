@@ -5,39 +5,58 @@
 ```mermaid
 flowchart TD
     U[User] -->|requirement| M[Master Agent]
-    M -->|task decomposition| Q[Task Queue - Redis]
-    Q -->|task retrieval| W[Worker Agents]
-    W <-->|communication| C[Center]
+    M -->|break_down: tasks + capability weights| M
+    M -->|select agent by measured scores| M
+    M -->|POST /task: TASK_ASSIGN| W[Worker Agents]
+    W -->|TASK_ACK: accepted / rejected| M
+    M -->|GET /heartbeat| W
+    M --> DB[(SQLite: requirements, tasks, task_routing, agents)]
+    DB --> UI[Dashboard: requirements-service + web]
 ```
+
+Each worker agent runs on its team member's own machine. The machines are connected over a Tailscale network and reached by their device names (MagicDNS), e.g. `http://agent-melisa:8101`.
 
 ## Components
 
-### Master Agent
+### Master Agent (`master-agent/`)
 
-- Analyzes the user requirement
-- Breaks it down into subtasks
-- Evaluates agent skills
-- Assigns tasks to appropriate agents
+- Receives and validates the user requirement (`master_agent.py`)
+- Breaks it down into frontend / backend / database / testing tasks and assigns capability weights (`task_breakdown.py`)
+- Reads candidate agents and their measured scores from the database (`agent_registry.py`)
+- Selects the best online agent for each task (`agent_selector.py`)
+- Sends each task over HTTP and records the result (`agent_client.py`, `distribution.py`, `db_writer.py`)
+- Tracks agent availability (`agent_status.py`)
 
-### Worker Agents
+### Worker Agents (`worker-agents/`)
 
 - Frontend Agent: Web interface
 - Backend Agent: API and business logic
 - Database Agent: Database operations
 - Testing Agent: Test automation
-- Integration Agent: Code integration
+- Integration Agent: Code integration (Sprint 4)
+
+Every worker runs `worker-agents/common/agent_server.py`. In Sprint 2 the agent validates and queues tasks; executing them with its LLM is Sprint 3.
+
+### Database (`worker-agents/database-agent/db/`)
+
+SQLite with four tables: `requirements`, `agents` (status + capability scores), `tasks`, `task_routing`.
 
 ### Task Queue
 
-- Redis-based
-- Agents retrieve tasks when available
-- Re-queued after timeout
+The original design used a central Redis queue. In Sprint 2 it was replaced by direct HTTP calls from the Master Agent, with a small queue on each agent (`max_queue`, default 5). A busy agent reports `busy` in its heartbeat and is skipped by the selector.
 
-## Communication Protocol
+## Communication Protocol (`shared/protocol.py`)
 
-- HTTP REST API
-- Over Tailscale virtual network
-- Status tracking via heartbeat mechanism
+All messages are JSON objects with `type` and `protocol_version`.
+
+| Message | Direction | Transport |
+| --- | --- | --- |
+| `TASK_ASSIGN` | Master → Agent | `POST /task` body |
+| `TASK_ACK` | Agent → Master | response to `/task` (202 accepted, 409 rejected) |
+| `HEARTBEAT` | Agent → Master | response to `GET /heartbeat` (`online` / `busy`) |
+| `TASK_RESULT` | Agent → Master | Sprint 3 |
+
+Agents started with `--master-url` additionally push their status to the dashboard (`POST /api/agents/status`) every `HEARTBEAT_INTERVAL` seconds.
 
 ## Sprint Plan
 

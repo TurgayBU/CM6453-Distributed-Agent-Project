@@ -50,3 +50,11 @@ def test_busy_ve_online(conn):
     assert durum(conn) == "busy"
     mark_online(conn, "frontend-agent")
     assert durum(conn) == "online"
+
+def test_heartbeat_busy_durumu_okunur(conn):
+    """S2-08: ajan HEARTBEAT mesajında busy bildirirse DB'ye busy yazılır."""
+    yanit = MagicMock(status_code=200)
+    yanit.json.return_value = {"type": "HEARTBEAT", "agent_name": "frontend-agent", "status": "busy"}
+    with patch("agent_status.requests.get", return_value=yanit):
+        refresh_all(conn, {"frontend-agent": "http://x"})
+    assert durum(conn) == "busy"

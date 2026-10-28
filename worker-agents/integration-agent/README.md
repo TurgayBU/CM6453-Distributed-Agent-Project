@@ -2,17 +2,11 @@
 
 The agent responsible for code integration and conflict resolution.
 
-## Responsible
+## Status
 
-- ...
+Planned for **Sprint 4 (Integration + Testing)**. It has no database record, model or running server yet; the other agents' work in Sprint 3 produces the code it will merge.
 
-## Skills
-
-- coding: 85
-- reasoning: 90
-- context: 85
-
-## Tasks
+## Planned tasks
 
 - Merge code from different agents
 - Resolve merge conflicts

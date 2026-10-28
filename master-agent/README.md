@@ -142,10 +142,62 @@ Ollama ve gerçek DB gerektirmez. Gerçek Ollama isteyen testler `@pytest.mark.i
 - The `/heartbeat` endpoint name is an assumption and will be aligned with S2-08.
 - Test: `python -m pytest tests/test_agent_status.py -v` (fake HTTP responses and in-memory SQLite, no real agent needed).
 
-### Agent status monitoring (S2-06)
-- `agent_status.py`: checks whether each worker agent is reachable and writes the result to `agents.status` (`online` / `offline` / `busy`).
-- `check_agent(base_url)`: sends a GET request to `/heartbeat`; a 200 response means `online`, no response or an error means `offline`.
-- `refresh_all(conn, urls)`: checks all agents and updates the database.
-- `mark_busy` / `mark_online`: set the status while a task is being processed.
-- The `/heartbeat` endpoint name is an assumption and will be aligned with S2-08.
-- Test: `python -m pytest tests/test_agent_status.py -v` (fake HTTP responses and in-memory SQLite, no real agent needed).
+## Agent Selection Algoritması (S2-04)
+
+### Ne işe yarar?
+`agent_selector.py`, alt görevlerin kategorisine ve yetenek türüne (baskın yetenek: `coding`, `reasoning` veya `context`) göre en uygun worker ajanı seçer:
+- **Akış:** `Ele -> Puanla -> Sırala -> Seç`.
+- **Eleme:** Rolü/kategorisi görevle uyuşmayan, durumu `online` olmayan (`busy`, `offline`, hata vb.) ve yetenek skorları eksik veya geçersiz (None, <0, >100) olan ajanlar güvenli şekilde elenir.
+- **Puanlama:** Görev tipine göre ağırlıklı toplam hesaplanır. Varsayılan ağırlıklar: baskın yetenek **0.70**, diğer iki yetenek **0.15**'erdir. Ağırlıklar `shared/config` üzerinden (`AGENT_SELECTION_WEIGHTS` veya `SKILL_WEIGHTS`) yapılandırılabilir; yoksa varsayılana düşülür.
+- **Deterministik Eşitlik:** Ajanların puanı eşit olduğunda `agent_id` alfabetik sırası kullanılarak deterministik seçim yapılır.
+- **İstisnasız Sonuç:** Uygun ajan bulunamadığında program çökmez; `agent_id=None` ve açıklayıcı `reason` döner. `dispatcher.py` bu durumu yakalayarak `task_routing` tablosuna `dispatch_status='failed'` ve `error_message` olarak işler.
+
+### Çalıştırma Örneği
+```python
+from agent_selector import select_agent
+
+# Örnek aktif ajan profilleri
+agents = [
+    {"agent_id": "Ajan A", "category": "backend", "status": "online", "skills": {"coding": 90, "reasoning": 85, "context": 95}},
+    {"agent_id": "Ajan B", "category": "backend", "status": "online", "skills": {"coding": 75, "reasoning": 95, "context": 70}},
+    {"agent_id": "Ajan C", "category": "backend", "status": "online", "skills": {"coding": 95, "reasoning": 70, "context": 80}},
+]
+
+# Coding görevi için seçim
+result = select_agent(category="backend", task_type="coding", agents=agents)
+print(result.agent_id)  # 'Ajan A' (Skor: 90.0 vs C: 89.0)
+print(result.score)     # 90.0
+print(result.reason)    # 'Ajan A seçildi (skor: 90.0, görev tipi: coding, kategori: backend).'
+```
+
+### Girdi / Çıktı
+- **Girdi:**
+  - `category` (str): `"frontend"`, `"backend"`, `"database"`, `"testing"`
+  - `task_type` (str): `"coding"`, `"reasoning"`, `"context"`
+  - `agents` (list): `AgentProfile` veya dict nesneleri listesi
+  - `config` (opsiyonel): Ağırlık ayarlarını içeren config
+- **Çıktı (`SelectionResult`):**
+  - `agent_id`: Seçilen ajanın adı/kimliği (`str` veya `None`)
+  - `score`: Hesaplanan ağırlıklı skor (`float`)
+  - `reason`: Seçim veya elenme gerekçesi (`str`)
+  - `candidates`: Sıralanmış aday listesi (`list[dict]`)
+
+### Diğer Bileşenlerle Bağlantı
+- **S2-01 (DB Geliştiricisi):** `agents` tablosundaki model skorları ve `task_routing` yönlendirme kayıtları.
+- **S2-03 (Görev Bölme):** Alt görevlerin baskın yetenek türü (`coding`, `reasoning`, `context`) `select_agent`'a girdi olarak aktarılır.
+- **S2-05 (Dispatcher & Kuyruk):** `dispatcher.py`, `select_agent` çıktısını alarak hedef worker ajana payload yönlendirir veya aday yoksa hata kaydeder.
+- **S2-06 (Agent Durum Takibi):** Yalnızca aktif (`status="online"`) durumdaki ajanlar seçilebilir olarak değerlendirilir.
+
+### Testler
+```bash
+pytest tests/test_agent_selector.py tests/test_dispatcher.py -v
+```
+
+## Gerçek Görev Dağıtımı (S2-05)
+
+- `distribution.py` → `distribute(conn, requirement, tasks, send, endpoints)`: ajan durumlarını `/heartbeat` ile yeniler, adayları DB'den okur (`agent_registry.py`), her görev için ajan seçer (S2-03 ağırlıklarıyla), görevi HTTP ile gönderir (`agent_client.py`), sonucu `requirements` / `tasks` / `task_routing` tablolarına yazar ve görevi alan ajanı `busy` yapar.
+- `agent_client.HttpAgentClient`: görevi `shared/protocol.py`'deki `TASK_ASSIGN` mesajına çevirip ajanın `POST /task` adresine yollar; ajan reddederse veya ulaşılamazsa `DispatchError` (sebep `task_routing.error_message`'a yazılır).
+- Ajan adresleri: `shared/config.py` → `AGENT_ENDPOINTS` (demo için localhost, ekipte Tailscale IP'leri).
+- Çalıştırma: `python master-agent/main.py --mock --dispatch http "gereksinim"`
+- Ayrıntılı anlatım ve demo adımları: [`docs/sprint-2-implementation.md`](../docs/sprint-2-implementation.md)
+- Test: `pytest tests/test_distribution.py tests/test_agent_client.py -v`

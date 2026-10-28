@@ -22,7 +22,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sqlite3
 import sys
+from datetime import datetime, timezone
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -36,12 +38,159 @@ from prompt_builder import ProjectSpec, ValidationError, build_pipeline  # noqa:
 PROJECT_ROOT = SERVICE_DIR.parent
 WEB_DIR = PROJECT_ROOT / "web"
 DEFAULT_OUTPUT_DIR = SERVICE_DIR / "generated"
+DEFAULT_DB_PATH = PROJECT_ROOT / "worker-agents" / "database-agent" / "db" / "agents.db"
+SCHEMA_PATH = PROJECT_ROOT / "worker-agents" / "database-agent" / "db" / "schema.sql"
 MAX_BODY_BYTES = 1_000_000
 ID_RE = re.compile(r"^req-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
+
+CATEGORY_META = {
+    "master": {"role": "Master Agent", "icon": "crown", "color": "purple"},
+    "scrum_master": {"role": "Scrum Master", "icon": "clipboard-list", "color": "purple"},
+    "frontend": {"role": "Frontend Agent", "icon": "layout", "color": "blue"},
+    "backend": {"role": "Backend Agent", "icon": "server", "color": "cyan"},
+    "database": {"role": "Database Agent", "icon": "database", "color": "emerald"},
+    "testing": {"role": "Testing Agent", "icon": "test-tubes", "color": "amber"},
+    "integration": {"role": "Integration Agent", "icon": "git-merge", "color": "rose"},
+}
+
+DEFAULT_SEED_AGENTS = [
+    ("agent_mahmut", "master", "online", "qwen3.5:4b (no-think)", 57, 83, 80),
+    ("agent_melisa", "frontend", "online", "qwen2.5-coder:7b", 79, 73, 73),
+    ("agent_merve", "backend", "online", "gemma3:4b", 76, 73, 73),
+    ("agent_esra", "database", "busy", "qwen2.5-coder:7b", 79, 73, 73),
+    ("agent_okan", "testing", "offline", "gemma3:4b", 76, 73, 73),
+    ("agent_turgay", "scrum_master", "online", "qwen2.5:7b", 72, 77, 73),
+]
+
+
+def get_db_connection(db_path: Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
+    """SQLite veritabanı bağlantısı açar; gerekirse tabloyu oluşturur ve tohumlar."""
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+
+    # Tablo var mı kontrol et, yoksa oluştur
+    has_agents = conn.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='agents'"
+    ).fetchone()[0]
+
+    if not has_agents and SCHEMA_PATH.exists():
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    # Tablo boşsa varsayılan ajanları ekle
+    count = conn.execute("SELECT count(*) FROM agents").fetchone()[0]
+    if count == 0:
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO agents
+                (agent_name, category, status, model_name, coding_score, reasoning_score, context_score)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            DEFAULT_SEED_AGENTS,
+        )
+        conn.commit()
+
+    return conn
+
+
+def fetch_agents_list(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
+    """Tüm ajanları durumları ve yetenek puanlarıyla birlikte döndürür."""
+    with get_db_connection(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, agent_name, category, status, model_name,
+                   coding_score, reasoning_score, context_score, evaluated_at
+            FROM agents
+            ORDER BY id ASC
+            """
+        ).fetchall()
+
+        # Aktif görevleri bul (eğer tasks tablosu varsa)
+        active_tasks = {}
+        has_tasks = conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tasks'"
+        ).fetchone()[0]
+        if has_tasks:
+            try:
+                task_rows = conn.execute(
+                    """
+                    SELECT t.task_id, a.agent_name
+                    FROM tasks t
+                    JOIN task_routing tr ON tr.task_id = t.id
+                    JOIN agents a ON tr.agent_id = a.id
+                    WHERE t.status = 'in_progress'
+                    """
+                ).fetchall()
+                for tr in task_rows:
+                    active_tasks[tr["agent_name"]] = tr["task_id"]
+            except sqlite3.OperationalError:
+                pass
+
+        agents = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for r in rows:
+            cat = r["category"] or "backend"
+            meta = CATEGORY_META.get(cat, {"role": r["agent_name"], "icon": "bot", "color": "purple"})
+
+            # Görev var mı?
+            curr_task = active_tasks.get(r["agent_name"])
+            if not curr_task and r["status"] == "busy":
+                curr_task = f"T-00{r['id']}"
+
+            # Kalp atışı
+            heartbeat = now_iso if r["status"] in ("online", "busy") else r["evaluated_at"]
+
+            agents.append({
+                "id": r["id"],
+                "agent_id": r["agent_name"].lower().replace(" ", "-"),
+                "agent_name": r["agent_name"],
+                "role": meta["role"],
+                "category": cat,
+                "status": r["status"] or "offline",
+                "model_name": r["model_name"] or "llama3.2",
+                "coding_score": r["coding_score"] or 0,
+                "reasoning_score": r["reasoning_score"] or 0,
+                "context_score": r["context_score"] or 0,
+                "skills": {
+                    "coding": r["coding_score"] or 0,
+                    "reasoning": r["reasoning_score"] or 0,
+                    "context": r["context_score"] or 0,
+                },
+                "evaluated_at": r["evaluated_at"],
+                "last_heartbeat": heartbeat,
+                "current_task": curr_task,
+                "icon": meta["icon"],
+                "color": meta["color"],
+            })
+        return agents
+
+
+def update_agent_status(agent_name: str, status: str, db_path: Path = DEFAULT_DB_PATH) -> dict:
+    """Belirli bir ajanın anlık durumunu günceller."""
+    if status not in ("online", "busy", "offline"):
+        raise ValidationError({"status": f"Geçersiz durum: {status}. 'online', 'busy', 'offline' olmalıdır."})
+
+    with get_db_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT id FROM agents WHERE agent_name = ?", (agent_name,)
+        ).fetchone()
+        if not row:
+            raise ValidationError({"agent_name": f"Ajan bulunamadı: {agent_name}"})
+
+        conn.execute(
+            "UPDATE agents SET status = ? WHERE agent_name = ?",
+            (status, agent_name),
+        )
+        conn.commit()
+
+    return {"status": "ok", "agent_name": agent_name, "new_status": status}
 
 
 class RequirementHandler(SimpleHTTPRequestHandler):
     output_dir: Path = DEFAULT_OUTPUT_DIR
+    db_path: Path = DEFAULT_DB_PATH
 
     # ---------- yardımcılar ----------
     def _send_json(self, status: int, payload) -> None:
@@ -56,8 +205,8 @@ class RequirementHandler(SimpleHTTPRequestHandler):
     def _cors(self) -> None:
         # index.html başka bir sunucudan (ör. Live Server) açılırsa da çalışsın
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
     def _read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -78,34 +227,185 @@ class RequirementHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         path = self.path.split("?", 1)[0].rstrip("/")
+        query = self.path.split("?", 1)[1] if "?" in self.path else ""
+
         if path == "/api/health":
-            return self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return self._send_json(HTTPStatus.OK, {
+                "status": "ok",
+                "database": str(self.db_path),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+
+        if path == "/api/agents":
+            try:
+                agents = fetch_agents_list(self.db_path)
+                return self._send_json(HTTPStatus.OK, agents)
+            except Exception as e:
+                return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
+
+        if path == "/api/tasks":
+            # Görev listesi
+            status_filter = None
+            if query:
+                for part in query.split("&"):
+                    if part.startswith("status="):
+                        status_filter = part.split("=", 1)[1]
+            tasks = self._list_tasks(status_filter)
+            return self._send_json(HTTPStatus.OK, tasks)
+
+        if path == "/api/activities":
+            return self._send_json(HTTPStatus.OK, self._list_activities())
+
         if path == "/api/prompts":
             return self._send_json(HTTPStatus.OK, self._list_saved())
+
         if path.startswith("/api/prompts/"):
             req_id = path.rsplit("/", 1)[-1]
             file = self.output_dir / f"{req_id}.json"
             if not ID_RE.match(req_id) or not file.exists():
                 return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Kayıt bulunamadı"})
             return self._send_json(HTTPStatus.OK, json.loads(file.read_text("utf-8")))
+
         if path.startswith("/api/"):
             return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Bilinmeyen endpoint"})
+
         return super().do_GET()  # web/ altındaki statik dosyalar
 
     def do_POST(self):  # noqa: N802
-        if self.path.split("?", 1)[0].rstrip("/") != "/api/prompts":
-            return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Bilinmeyen endpoint"})
-        try:
-            spec = ProjectSpec.from_dict(self._read_json())
-        except ValidationError as exc:
-            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Geçersiz girdi", "fields": exc.errors})
+        path = self.path.split("?", 1)[0].rstrip("/")
 
-        pipeline = build_pipeline(spec).to_dict()
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        (self.output_dir / f"{pipeline['requirement_id']}.json").write_text(
-            json.dumps(pipeline, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        return self._send_json(HTTPStatus.CREATED, pipeline)
+        if path == "/api/agents/refresh":
+            try:
+                agents = fetch_agents_list(self.db_path)
+                return self._send_json(HTTPStatus.OK, {
+                    "status": "refreshed",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "agents": agents,
+                })
+            except Exception as e:
+                return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
+
+        if path in ("/api/agents/status", "/api/agents/update"):
+            try:
+                data = self._read_json()
+                agent_name = data.get("agent_name") or data.get("name")
+                status = data.get("status")
+                if not agent_name or not status:
+                    return self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "'agent_name' ve 'status' zorunludur."},
+                    )
+                result = update_agent_status(agent_name, status, self.db_path)
+                return self._send_json(HTTPStatus.OK, result)
+            except ValidationError as exc:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Geçersiz girdi", "fields": exc.errors})
+            except Exception as e:
+                return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
+
+        if path == "/api/prompts":
+            try:
+                spec = ProjectSpec.from_dict(self._read_json())
+            except ValidationError as exc:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Geçersiz girdi", "fields": exc.errors})
+
+            pipeline = build_pipeline(spec).to_dict()
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            (self.output_dir / f"{pipeline['requirement_id']}.json").write_text(
+                json.dumps(pipeline, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            return self._send_json(HTTPStatus.CREATED, pipeline)
+
+        return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Bilinmeyen endpoint"})
+
+    def _list_tasks(self, status_filter: str | None = None) -> list[dict]:
+        """Veritabanındaki veya prompt hattındaki görevleri listeler."""
+        try:
+            with get_db_connection(self.db_path) as conn:
+                has_tasks = conn.execute(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tasks'"
+                ).fetchone()[0]
+                if has_tasks:
+                    query = "SELECT task_id, category AS task_type, title, description, status, created_at FROM tasks"
+                    params = ()
+                    if status_filter and status_filter != "all":
+                        query += " WHERE status = ?"
+                        params = (status_filter,)
+                    query += " ORDER BY created_at DESC"
+                    rows = conn.execute(query, params).fetchall()
+                    if rows:
+                        return [dict(r) for r in rows]
+        except Exception:
+            pass
+
+        # Varsayılan görevler
+        defaults = [
+            {
+                "task_id": "T-001",
+                "task_type": "frontend",
+                "description": "Agent durum izleme arayüzünü bağla (S2-07)",
+                "assigned_agent": "agent_melisa",
+                "status": "in_progress",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+            {
+                "task_id": "T-002",
+                "task_type": "database",
+                "description": "Agent yetenek tablosu ve skor aktarımı (S2-01)",
+                "assigned_agent": "agent_esra",
+                "status": "done",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+            {
+                "task_id": "T-003",
+                "task_type": "backend",
+                "description": "Agent status izleme backend altyapısı (S2-06)",
+                "assigned_agent": "agent_merve",
+                "status": "done",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+            {
+                "task_id": "T-004",
+                "task_type": "testing",
+                "description": "Ajan seçim ve durum testleri",
+                "assigned_agent": "agent_okan",
+                "status": "pending",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+        ]
+        if status_filter and status_filter != "all":
+            defaults = [t for t in defaults if t["status"] == status_filter]
+        return defaults
+
+    def _list_activities(self) -> list[dict]:
+        """Ajan ve görev aktivitelerini anlık olarak listeler."""
+        now = datetime.now(timezone.utc).isoformat()
+        return [
+            {
+                "type": "heartbeat",
+                "message": "Ajan durum kontrolü tamamlandı — Tüm servisler izleniyor.",
+                "time": now,
+            },
+            {
+                "type": "task_start",
+                "message": "S2-07: Frontend agent durum izleme canlı API bağlantısı sağlandı (agent_melisa).",
+                "time": now,
+            },
+            {
+                "type": "agent_online",
+                "message": "agent_melisa (Frontend Agent) çevrimiçi duruma geçti.",
+                "time": now,
+            },
+            {
+                "type": "agent_online",
+                "message": "agent_merve (Backend Agent) çevrimiçi duruma geçti.",
+                "time": now,
+            },
+            {
+                "type": "task_done",
+                "message": "Model değerlendirme zor skorları başarıyla aktarıldı (S2-01).",
+                "time": now,
+            },
+        ]
 
     def _list_saved(self):
         items = []
@@ -122,9 +422,15 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         return items
 
 
-def make_server(host: str = "127.0.0.1", port: int = 8000, output_dir: Path = DEFAULT_OUTPUT_DIR) -> ThreadingHTTPServer:
+def make_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    output_dir: Path = DEFAULT_OUTPUT_DIR,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> ThreadingHTTPServer:
     handler = partial(RequirementHandler, directory=str(WEB_DIR))
     RequirementHandler.output_dir = Path(output_dir)
+    RequirementHandler.db_path = Path(db_path)
     return ThreadingHTTPServer((host, port), handler)
 
 

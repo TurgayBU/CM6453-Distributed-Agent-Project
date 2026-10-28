@@ -108,8 +108,14 @@ def test_categories():
     assert len(CATEGORIES) == 4
 
 
-def test_break_down_and_dispatch_not_implemented(agent):
-    with pytest.raises(NotImplementedError):
-        agent.break_down("Online kütüphane sistemi geliştir")
-    with pytest.raises(NotImplementedError):
-        agent.dispatch([])
+def test_dispatch_send_ve_agents_enjekte_edilir(agent):
+    """S2-05: MasterAgent'a verilen send/agents dispatcher'a iletilir."""
+    gonderilen = []
+    agent.send = lambda ajan, payload: gonderilen.append(ajan) or True
+    agent.agents = lambda: [{"agent_id": "fe-1", "category": "frontend", "status": "online",
+                             "skills": {"coding": 80, "reasoning": 60, "context": 60}}]
+    routes = agent.dispatch([{"category": "frontend", "title": "Form", "description": "x",
+                              "weights": {"coding": 0.7, "reasoning": 0.2, "context": 0.1}}])
+    assert gonderilen == ["fe-1"]
+    assert routes[0]["send_status"] == "sent"
+    assert agent.state == "done"

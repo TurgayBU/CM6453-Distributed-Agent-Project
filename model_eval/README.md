@@ -1,0 +1,48 @@
+# Model Capability Evaluation (S2-02)
+
+Scores local Ollama models in three areas (0–100 each). The results feed the agent capability profiles in the database (S2-01) that the agent selector (S2-04) uses.
+
+Standalone: needs only Ollama running on `localhost:11434` and `pip install requests`. It does not import any project code.
+
+## Scripts
+
+| Script | What it measures |
+| --- | --- |
+| `model_eval.py` | First, easier version. Every strong model scored the same (ceiling effect), so it is kept only for reference. |
+| `model_eval_zor.py` | Harder version used for the official scores. Partial credit per check, trap answers. |
+
+What `model_eval_zor.py` tests:
+
+- **Coding:** 6 tasks (LRU cache, expression evaluator without `eval`, interval merging, dependency ordering with cycle detection, duration parsing, SQL query). The generated code is executed against 4–7 checks per task.
+- **Reasoning:** 2 dependency-aware task plans (10 rules each) and 2 agent assignment puzzles with a single correct answer.
+- **Context:** 15 questions on long notes where decisions change over time; earlier, rejected decisions count as wrong.
+
+## Usage
+
+Run one model at a time, from this folder:
+
+```bash
+python3 model_eval_zor.py qwen2.5-coder:7b
+python3 model_eval_zor.py gemma3:4b
+python3 model_eval_zor.py qwen3.5:4b --no-think   # turn off hidden "thinking" for reasoning models
+```
+
+- Results are appended to `model_eval_zor_sonuclari.json` (re-running a model replaces its entry).
+- Raw model answers are saved in `model_eval_zor_debug/` for inspection.
+- `--no-think` sends `"think": false` to Ollama; without it, models such as qwen3.5 and deepseek-r1 can be several times slower.
+
+## Getting the scores into the database
+
+Copy `model_eval_zor_sonuclari.json` to `worker-agents/database-agent/db/` and run `python3 import_model_scores.py` there. The agent → model mapping is in `AGENT_MODELS` in that script.
+
+## Results (Oct 10–11, 2026)
+
+| Model | Coding | Reasoning | Context |
+| --- | --- | --- | --- |
+| qwen2.5-coder:7b | 79 | 73 | 73 |
+| gemma3:4b | 76 | 73 | 73 |
+| qwen2.5:7b | 72 | 77 | 73 |
+| qwen3.5:4b (thinking off) | 57 | 83 | 80 |
+| llama3.2:3b | 57 | 77 | 60 |
+
+Speeds were measured on a fanless laptop during a long session; compare them relative to each other only.

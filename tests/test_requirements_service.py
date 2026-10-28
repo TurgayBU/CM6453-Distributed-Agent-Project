@@ -150,3 +150,54 @@ def test_static_page_is_served(server_url):
     with urllib.request.urlopen(f"{url}/requirements.html", timeout=5) as res:
         assert res.status == 200
         assert b"requirement-form" in res.read()
+
+
+def test_get_agents_returns_agent_list_with_statuses(server_url):
+    url, _ = server_url
+    status, agents = _request(f"{url}/api/agents")
+    assert status == 200
+    assert isinstance(agents, list)
+    assert len(agents) > 0
+
+    first = agents[0]
+    assert "agent_name" in first
+    assert "status" in first
+    assert first["status"] in ("online", "busy", "offline")
+    assert "skills" in first
+    assert "coding_score" in first
+
+
+def test_post_agents_refresh(server_url):
+    url, _ = server_url
+    status, res = _request(f"{url}/api/agents/refresh", {})
+    assert status == 200
+    assert res["status"] == "refreshed"
+    assert "agents" in res
+
+
+def test_update_agent_status(server_url):
+    url, _ = server_url
+    status, agents = _request(f"{url}/api/agents")
+    agent_name = agents[0]["agent_name"]
+
+    # Durumu busy yap
+    status, res = _request(f"{url}/api/agents/status", {"agent_name": agent_name, "status": "busy"})
+    assert status == 200
+    assert res["new_status"] == "busy"
+
+    # Kontrol et
+    _, updated_agents = _request(f"{url}/api/agents")
+    target = next(a for a in updated_agents if a["agent_name"] == agent_name)
+    assert target["status"] == "busy"
+
+    # Tekrar online yap
+    status, res = _request(f"{url}/api/agents/status", {"agent_name": agent_name, "status": "online"})
+    assert status == 200
+    assert res["new_status"] == "online"
+
+
+def test_invalid_agent_status_rejected(server_url):
+    url, _ = server_url
+    status, res = _request(f"{url}/api/agents/status", {"agent_name": "agent_merve", "status": "unknown"})
+    assert status == 400
+

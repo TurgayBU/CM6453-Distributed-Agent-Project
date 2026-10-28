@@ -1,14 +1,26 @@
 """
 Master Agent - Main entry point
-Responsible: ...
+
+Uçtan uca akış: gereksinim al -> alt görevlere böl -> ajan seç -> gönder.
 
 Kullanım:
+    python main.py --mock "gereksinim metni"
+        Ollama ve ajanlar olmadan: sahte LLM + sahte gönderim (demo/test).
+
     python main.py "gereksinim metni"
-    python main.py --mock "gereksinim metni"   # Ollama ve gerçek DB olmadan
+        Gerçek LLM (Ollama, config.MASTER_MODEL) ile görev bölme + sahte gönderim.
+
+    python main.py --dispatch http "gereksinim metni"
+        S2-05 gerçek dağıtım: ajan durumları /heartbeat ile yenilenir, adaylar
+        DB'den (config.DB_PATH) okunur, görevler config.AGENT_ENDPOINTS'teki
+        worker ajanlara HTTP ile gönderilir, sonuç DB'ye yazılır.
+        Önce: init_db.py -> seed_agents.py -> import_model_scores.py ve
+        worker-agents/run_local_agents.py (veya her ajan kendi agent_server.py'si).
 """
 import argparse
 import json
 import logging
+import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -25,16 +37,27 @@ EXIT_OK = 0
 EXIT_INVALID_REQUIREMENT = 2
 EXIT_RUNTIME_ERROR = 1
 
+MOCK_TASKS = {"tasks": [
+    {"category": "frontend", "title": "Arayüz", "description": "Kullanıcı ekranları", "priority": 1,
+     "weights": {"coding": 0.7, "reasoning": 0.2, "context": 0.1}},
+    {"category": "backend", "title": "API", "description": "İş mantığı ve servisler", "priority": 2,
+     "weights": {"coding": 0.4, "reasoning": 0.5, "context": 0.1}},
+    {"category": "database", "title": "Şema", "description": "Tablolar ve sorgular", "priority": 3,
+     "weights": {"coding": 0.2, "reasoning": 0.6, "context": 0.2}},
+    {"category": "testing", "title": "Testler", "description": "Birim ve entegrasyon testleri", "priority": 4,
+     "weights": {"coding": 0.3, "reasoning": 0.5, "context": 0.2}},
+]}
+
 
 class MockLLM:
-    """Ollama gerektirmeyen sahte LLM istemcisi."""
+    """Ollama gerektirmeyen sahte LLM istemcisi: her zaman geçerli 4 görev döndürür."""
 
     def generate(self, prompt: str) -> str:
-        return json.dumps({"tasks": []})
+        return json.dumps(MOCK_TASKS, ensure_ascii=False)
 
 
 class InMemoryDB:
-    """`DatabaseInterface` için bellek içi sahte DB (S1-08 gelene kadar)."""
+    """`DatabaseInterface` için bellek içi sahte DB."""
 
     def __init__(self) -> None:
         self.requirements: list[dict] = []
@@ -59,17 +82,50 @@ def build_agent(use_mock: bool) -> master_agent.MasterAgent:
             base_url=shared_config.OLLAMA_HOST,
             timeout=shared_config.OLLAMA_TIMEOUT,
         )
-    # Gerçek DB (S1-08) henüz yok: her iki modda da bellek içi DB kullanılır.
     return master_agent.MasterAgent(llm_client=llm, db=InMemoryDB(), config=shared_config)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Master Agent: gereksinimi al ve işle.")
+    parser = argparse.ArgumentParser(description="Master Agent: gereksinimi al, böl ve dağıt.")
     parser.add_argument("requirement", help="Gereksinim metni")
     parser.add_argument("--mock", action="store_true",
-                        help="Sahte LLM ve bellek içi DB kullan (Ollama gerekmez)")
+                        help="Sahte LLM kullan (Ollama gerekmez)")
+    parser.add_argument("--dispatch", choices=("mock", "http"), default="mock",
+                        help="mock: sahte gönderim; http: gerçek ajanlara gönder ve DB'ye yaz (S2-05)")
+    parser.add_argument("--db", default=str(shared_config.DB_PATH),
+                        help="--dispatch http için SQLite veritabanı yolu")
     parser.add_argument("-v", "--verbose", action="store_true", help="Logları göster (INFO)")
     return parser.parse_args(argv)
+
+
+def print_routes(routes: list) -> None:
+    print(f"{'Kategori':<10} {'Ajan':<14} {'Durum':<7} Başlık / Hata")
+    for r in routes:
+        task = r["task"]
+        extra = r["payload"].get("title", "") if r["send_status"] == "sent" else (r["error"] or "")
+        print(f"{task.task_type:<10} {str(r['target_agent']):<14} {r['send_status']:<7} {extra}")
+
+
+def _distribute_http(agent: master_agent.MasterAgent, requirement: str, tasks: list, db_path: str) -> list:
+    from agent_client import HttpAgentClient
+    from distribution import distribute
+
+    path = Path(db_path)
+    if not path.exists():
+        raise RuntimeError(
+            f"Veritabanı bulunamadı: {path}. Önce init_db.py, seed_agents.py ve "
+            "import_model_scores.py çalıştırın."
+        )
+    client = HttpAgentClient(shared_config.AGENT_ENDPOINTS, timeout=shared_config.DISPATCH_TIMEOUT)
+    agent.state = "dispatching"
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        result = distribute(conn, requirement, tasks, send=client,
+                            endpoints=shared_config.AGENT_ENDPOINTS, config=shared_config)
+    agent.state = "done"
+    print(f"DB requirement id: {result['requirement_id']}  "
+          f"(gönderilen: {result['sent']}, başarısız: {result['failed']})")
+    return result["routes"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -90,12 +146,21 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_RUNTIME_ERROR
 
     print(f"Requirement ID : {req_id}")
-    print(f"State          : {agent.state}")
+    requirement = " ".join(args.requirement.split())
 
     try:
-        agent.break_down(args.requirement)
-    except NotImplementedError:
-        print("Bilgi: S1-06 (break_down/dispatch) henüz hazır değil; gereksinim yalnızca kaydedildi.")
+        tasks = agent.break_down(requirement)
+        print(f"Alt görev sayısı: {len(tasks)}")
+        if args.dispatch == "http":
+            routes = _distribute_http(agent, requirement, tasks, args.db)
+        else:
+            routes = agent.dispatch(tasks)
+    except Exception as exc:
+        print(f"Hata: {exc}", file=sys.stderr)
+        return EXIT_RUNTIME_ERROR
+
+    print_routes(routes)
+    print(f"State          : {agent.state}")
     return EXIT_OK
 
 
