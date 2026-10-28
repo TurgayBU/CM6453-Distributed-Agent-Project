@@ -39,7 +39,7 @@ CM6453-Distributed-Agent-Project/
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install requests pytest
+pip install -r requirements.txt
 
 # Testler (Ollama gerekmez)
 python3 -m pytest -q
