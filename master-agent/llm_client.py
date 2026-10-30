@@ -18,16 +18,17 @@ class OllamaClient:
         except requests.RequestException:
             return False
 
-    def generate(self, prompt):
+    def generate(self, prompt, json_mode=True):
+        """json_mode=True: Ollama'dan JSON cevap istenir (görev bölme için).
+        Kod üretirken False verilmeli; JSON zorlaması kodu bir JSON alanına
+        sarıp bozar (Sprint 2 model testlerinde görüldü)."""
+        payload = {"model": self.model, "prompt": prompt, "stream": False}
+        if json_mode:
+            payload["format"] = "json"
         try:
             r = requests.post(
                 f"{self.base_url}/api/generate",
-                json={
-                    "model": self.model,
-                    "prompt": prompt,
-                    "stream": False,
-                    "format": "json",
-                },
+                json=payload,
                 timeout=self.timeout,
             )
             r.raise_for_status()

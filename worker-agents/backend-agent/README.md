@@ -30,4 +30,41 @@ python3 worker-agents/common/agent_server.py --name agent_merve --category backe
 
 Check it: `curl http://localhost:8102/heartbeat` returns a `HEARTBEAT` message with `"status": "online"`.
 
-In Sprint 2 the agent validates and queues tasks it receives from the Master Agent. Executing them with the model is Sprint 3 work.
+In Sprint 2 the agent validates and queues tasks it receives from the Master Agent.
+
+## Task execution (S3-02)
+
+`role.py` turns a backend task into working code with the agent's model.
+
+**Input:** the task, the requirement text and the schema written by the Database Agent (`context["files"]["database/schema.sql"]`).
+**Output:** `backend/app.py`, a single-file REST API that uses only the Python standard library (`http.server` + `sqlite3`), plus an `ENDPOINTS` list the Frontend Agent (S3-01) will read.
+
+How it works:
+
+1. `build_prompt()` gives the model the requirement, the schema with its table names, and fixed rules (stdlib only, JSON endpoints under `/api/`, CORS header, an `ENDPOINTS` list, server started only under `if __name__ == "__main__":`, port 9000).
+2. The answer's code block is extracted (`common/codegen.py` → `extract_code`).
+3. `validate()` checks, cheapest first: not empty → compiles → no non-stdlib imports (Flask etc.) → has the main guard → readable `ENDPOINTS` with valid methods/paths → uses at least one schema table → imports cleanly in a separate process (10 s timeout).
+4. If a check fails, the reason is added to the prompt and the model tries again (3 attempts by default). If Ollama is unreachable it stops at once.
+
+`run()` returns a dictionary that S3-05 turns into a `TASK_RESULT`:
+
+```python
+{"status": "done", "files": {"backend/app.py": "..."}, "endpoints": [...],
+ "attempts": 2, "error": "", "summary": "6 endpoint, tablolar: members, books, loans"}
+```
+
+### Try it without the Master Agent
+
+Ollama must be running with the model pulled (`ollama pull gemma3:4b`):
+
+```bash
+python3 worker-agents/backend-agent/role.py
+python3 worker-agents/backend-agent/role.py --model qwen2.5-coder:7b --schema my_schema.sql --requirement "Todo app"
+python3 worker-agents/backend-agent/role.py --ollama http://<tailscale-device-name>:11434
+```
+
+By default it uses `examples/library_schema.sql` and writes to `projects/manual/backend/app.py` (git-ignored). Run the result with `python3 projects/manual/backend/app.py` and open `http://localhost:9000/api/...`.
+
+Tests: `pytest tests/test_backend_role.py` (uses a fake LLM, no Ollama needed).
+
+Not in S3-02: receiving the task over HTTP, calling `run()` and sending `TASK_RESULT` back to the Master is the shared agent loop in S3-05.
