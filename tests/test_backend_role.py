@@ -1,0 +1,310 @@
+"""S3-02: Backend Agent rolü testleri. Gerçek Ollama gerekmez; FakeLLM kullanılır."""
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
+sys.path.insert(0, str(ROOT / "master-agent"))
+
+_spec = importlib.util.spec_from_file_location(
+    "backend_role", ROOT / "worker-agents" / "backend-agent" / "role.py")
+role = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(role)
+
+import codegen  # noqa: E402
+
+SCHEMA = (ROOT / "worker-agents" / "backend-agent" / "examples" / "library_schema.sql").read_text()
+CONTEXT = {"requirement": "Online kütüphane sistemi", "files": {"database/schema.sql": SCHEMA}}
+TASK = {"title": "API", "description": "Kitap ve üye işlemleri için REST API"}
+
+GOOD_APP = '''
+import json
+import sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS books (id INTEGER PRIMARY KEY, title TEXT, author TEXT,
+                                  available INTEGER DEFAULT 1);
+"""
+
+ENDPOINTS = [
+    {"method": "GET", "path": "/api/books", "description": "List books"},
+    {"method": "POST", "path": "/api/books", "description": "Create a book"},
+]
+
+
+def connect(path="app.db"):
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    return conn
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        rows = connect().execute("SELECT id, title, author FROM books").fetchall()
+        self._json(200, [dict(zip(("id", "title", "author"), r)) for r in rows])
+
+
+if __name__ == "__main__":
+    HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()
+'''
+
+
+def fenced(code, text="Here is the backend:"):
+    return f"{text}\n```python\n{code}\n```\nGood luck!"
+
+
+class FakeLLM:
+    """Sırayla verilen cevapları döndürür; gelen promptları saklar."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.prompts = []
+        self.json_modes = []
+
+    def generate(self, prompt, json_mode=True):
+        self.prompts.append(prompt)
+        self.json_modes.append(json_mode)
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+# --- prompt -----------------------------------------------------------------
+
+def test_schema_tables_parsed_in_order():
+    assert role.schema_tables(SCHEMA) == ["members", "books", "loans"]
+
+
+def test_prompt_contains_requirement_schema_and_rules():
+    prompt = role.build_prompt(TASK, CONTEXT)
+    assert "Online kütüphane sistemi" in prompt
+    assert "Kitap ve üye işlemleri" in prompt
+    assert "CREATE TABLE IF NOT EXISTS books" in prompt
+    assert "Tables: members, books, loans" in prompt
+    assert "ENDPOINTS" in prompt
+    assert "__main__" in prompt
+    assert "Flask" in prompt  # yasak olarak geçer
+
+
+def test_prompt_without_schema_still_works():
+    prompt = role.build_prompt(TASK, {"requirement": "Todo"})
+    assert "SQLite schema" not in prompt
+    assert "Todo" in prompt
+
+
+def test_prompt_includes_previous_error():
+    prompt = role.build_prompt(TASK, CONTEXT, previous_error="ENDPOINTS yok")
+    assert "rejected because: ENDPOINTS yok" in prompt
+
+
+# --- kod çıkarma ------------------------------------------------------------
+
+def test_extract_code_from_fenced_answer():
+    assert codegen.extract_code(fenced(GOOD_APP)).startswith("import json")
+
+
+def test_extract_code_picks_compiling_block():
+    text = "```python\nthis is not python(\n```\n" + fenced(GOOD_APP)
+    assert "ENDPOINTS" in codegen.extract_code(text)
+
+
+def test_extract_code_from_json_answer():
+    assert codegen.extract_code('{"code": "x = 1"}') == "x = 1"
+
+
+# --- validate ---------------------------------------------------------------
+
+def test_good_app_passes():
+    check = role.validate(GOOD_APP, CONTEXT)
+    assert check.ok, check.reason
+    assert [e["path"] for e in check.details["endpoints"]] == ["/api/books", "/api/books"]
+    assert check.details["tables_used"] == ["books"]
+    assert set(check.details["tables_unused"]) == {"members", "loans"}
+
+
+@pytest.mark.parametrize("code, fragment", [
+    ("", "boş"),
+    ("def broken(:\n    pass", "derlenmiyor"),
+    (GOOD_APP.replace("import json", "import json\nfrom flask import Flask"), "flask"),
+    (GOOD_APP.replace('if __name__ == "__main__":\n    HTTPServer', 'if True:\n    HTTPServer'),
+     "__main__"),
+    (GOOD_APP.replace("ENDPOINTS = [", "ROUTES = ["), "ENDPOINTS"),
+    (GOOD_APP.replace('"method": "GET"', '"method": "FETCH"'), "metodu"),
+    (GOOD_APP.replace('"path": "/api/books", "description": "List', '"path": "api/books", "description": "List'),
+     "'/'"),
+    (GOOD_APP.replace("books", "things"), "tabloların hiçbirini"),
+    (GOOD_APP.replace("\nENDPOINTS = [", "\nundefined_name()\nENDPOINTS = ["), "import edilirken"),
+])
+def test_bad_code_rejected(code, fragment):
+    check = role.validate(code, CONTEXT)
+    assert not check.ok
+    assert fragment in check.reason
+
+
+REJECTED_GEMMA = (ROOT / "worker-agents" / "backend-agent" / "examples"
+                  / "rejected_gemma3_app.py.txt").read_text()
+
+
+def test_real_gemma_output_is_rejected():
+    """gemma3:4b'nin ilk gerçek denemede ürettiği, kontrolden geçip çalışınca çöken kod."""
+    check = role.validate(REJECTED_GEMMA, CONTEXT)
+    assert not check.ok
+    assert "SimpleHTTPRequestHandler" in check.reason
+
+
+def test_real_gemma_output_without_static_check_crashes_in_smoke_test():
+    # Statik kontrol olmasaydı bile sunucu başlatma denemesi executescript hatasını yakalar.
+    code = REJECTED_GEMMA.replace("SimpleHTTPRequestHandler", "BaseHTTPRequestHandler")
+    code = code.replace("def update_member", "class X:\n    def do_GET(self): pass\n\ndef update_member")
+    code = code.replace("urllib.parse.quote_plus(input(\"New name: \"))", "'a'")
+    code = code.replace("urllib.parse.quote_plus(input(\"New email: \"))", "'b'")
+    error = role.smoke_test(code, role.parse_endpoints(code))
+    assert error and "one statement at a time" in error
+
+
+def test_input_call_rejected():
+    code = GOOD_APP.replace("def connect(", "def ask():\n    return input('x')\n\n\ndef connect(")
+    check = role.validate(code, CONTEXT)
+    assert not check.ok and "input()" in check.reason
+
+
+def test_missing_handler_rejected():
+    check = role.validate(GOOD_APP.replace("def do_GET", "def handle_get"), CONTEXT)
+    assert not check.ok and "do_GET" in check.reason
+
+
+@pytest.mark.parametrize("change, fragment", [
+    (("    def do_GET(self):", "    def do_GET(self):\n        raise RuntimeError('boom')"), "cevap gelmedi"),
+    (('self._json(200, [dict', 'self._json(404, [dict'), "404"),
+    (('data = json.dumps(body).encode()', 'data = b"<html>hi</html>"'), "JSON döndürmedi"),
+    (('if __name__ == "__main__":\n    HTTPServer', 'if __name__ == "__main__":\n    connect("/nonexistent/x/app.db")\n    HTTPServer'),
+     "çöktü"),
+    (('    HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()', '    pass'), "serve_forever"),
+    (('{"method": "GET", "path": "/api/books"', '{"method": "GET", "path": "/api/books/<id>"'),
+     "parametresiz"),
+])
+def test_smoke_test_failures(change, fragment):
+    code = GOOD_APP.replace(*change)
+    assert code != GOOD_APP
+    error = role.smoke_test(code, role.parse_endpoints(code), startup_timeout=3)
+    assert error and fragment in error, error
+
+
+def test_smoke_test_passes_for_good_app():
+    assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
+
+
+def test_server_started_at_import_is_caught():
+    code = GOOD_APP.replace("\n\nif __name__", "\n\nHTTPServer(('127.0.0.1', 0), Handler).serve_forever()\n\nif __name__")
+    check = role.validate(code, CONTEXT, import_timeout=2)
+    assert not check.ok
+    assert "bitmedi" in check.reason
+
+
+def test_validate_without_schema_skips_table_check():
+    assert role.validate(GOOD_APP.replace("books", "things"), {}).ok
+
+
+# --- run --------------------------------------------------------------------
+
+def test_run_success_first_try_and_json_mode_off():
+    llm = FakeLLM(fenced(GOOD_APP))
+    result = role.run(TASK, CONTEXT, llm)
+    assert result["status"] == "done"
+    assert result["attempts"] == 1
+    assert result["files"]["backend/app.py"].startswith("import json")
+    assert len(result["endpoints"]) == 2
+    assert llm.json_modes == [False]
+
+
+def test_run_retries_with_error_feedback():
+    llm = FakeLLM(fenced("from flask import Flask\napp = Flask(__name__)"), fenced(GOOD_APP))
+    result = role.run(TASK, CONTEXT, llm)
+    assert result["status"] == "done"
+    assert result["attempts"] == 2
+    assert "rejected because" not in llm.prompts[0]
+    assert "flask" in llm.prompts[1]
+
+
+def test_run_gives_up_after_max_attempts():
+    llm = FakeLLM("I cannot do this")
+    result = role.run(TASK, CONTEXT, llm, max_attempts=2)
+    assert result["status"] == "failed"
+    assert result["attempts"] == 2
+    assert "2 denemede" in result["error"]
+    assert len(llm.prompts) == 2
+
+
+def test_run_stops_when_llm_unreachable():
+    class DownLLM:
+        def generate(self, prompt, json_mode=True):
+            raise ConnectionError("Ollama kapalı")
+
+    result = role.run(TASK, CONTEXT, DownLLM())
+    assert result["status"] == "failed"
+    assert result["attempts"] == 1
+    assert "Ollama kapalı" in result["error"]
+
+
+def test_run_works_with_client_without_json_mode():
+    class OldLLM:
+        def generate(self, prompt):
+            return fenced(GOOD_APP)
+
+    assert role.run(TASK, CONTEXT, OldLLM())["status"] == "done"
+
+
+def test_generated_app_actually_serves(tmp_path):
+    """Kontrolden geçen örnek uygulama gerçekten HTTP isteğine JSON döndürüyor mu."""
+    import json
+    import threading
+    import urllib.request
+
+    ns = {"__name__": "generated"}
+    exec(compile(GOOD_APP, "app.py", "exec"), ns)
+    db = tmp_path / "app.db"
+    conn = ns["connect"](str(db))
+    conn.execute("INSERT INTO books (title, author) VALUES ('Dune', 'Herbert')")
+    conn.commit()
+    ns["connect"].__defaults__ = (str(db),)
+    server = ns["HTTPServer"](("127.0.0.1", 0), ns["Handler"])
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/api/books") as r:
+            assert r.headers["Access-Control-Allow-Origin"] == "*"
+            assert json.loads(r.read()) == [{"id": 1, "title": "Dune", "author": "Herbert"}]
+    finally:
+        server.shutdown()
+
+
+# --- llm_client -------------------------------------------------------------
+
+def test_llm_client_json_mode_flag(monkeypatch):
+    import llm_client
+
+    sent = []
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"response": "ok"}
+
+    monkeypatch.setattr(llm_client.requests, "post",
+                        lambda url, json, timeout: sent.append(json) or Resp())
+    client = llm_client.OllamaClient("m")
+    client.generate("p")
+    client.generate("p", json_mode=False)
+    assert sent[0]["format"] == "json"
+    assert "format" not in sent[1]

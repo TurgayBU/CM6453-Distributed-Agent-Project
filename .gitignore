@@ -218,3 +218,6 @@ __marimo__/
 .streamlit/secrets.toml
 *.db
 .DS_Store
+
+# Backend/agent outputs from manual CLI runs (S3-02)
+projects/manual/
