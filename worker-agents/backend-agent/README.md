@@ -41,10 +41,15 @@ In Sprint 2 the agent validates and queues tasks it receives from the Master Age
 
 How it works:
 
-1. `build_prompt()` gives the model the requirement, the schema with its table names, and fixed rules (stdlib only, JSON endpoints under `/api/`, CORS header, an `ENDPOINTS` list, server started only under `if __name__ == "__main__":`, port 9000).
+1. `build_prompt()` gives the model the requirement, the schema with its table names, fixed rules (stdlib only, `BaseHTTPRequestHandler`, JSON endpoints under `/api/`, CORS header, `executescript` for the schema, an `ENDPOINTS` list, server started only under `if __name__ == "__main__":`, port 9000) and a short code skeleton to complete.
 2. The answer's code block is extracted (`common/codegen.py` → `extract_code`).
-3. `validate()` checks, cheapest first: not empty → compiles → no non-stdlib imports (Flask etc.) → has the main guard → readable `ENDPOINTS` with valid methods/paths → uses at least one schema table → imports cleanly in a separate process (10 s timeout).
+3. `validate()` checks, cheapest first:
+   - static: not empty → compiles → no non-stdlib imports (Flask etc.) → has the main guard → readable `ENDPOINTS` with valid methods/paths → no `SimpleHTTPRequestHandler` → a handler class with `do_GET` → no `input()` → uses at least one schema table
+   - import: imports cleanly in a separate process (10 s timeout)
+   - **smoke test:** actually starts the server in an empty temp folder on a free port and calls every parameter-free `GET` endpoint; each must answer `200` with JSON. This catches crashes at startup (e.g. `cursor.execute` on a multi-statement schema) and servers that never route to the API.
 4. If a check fails, the reason is added to the prompt and the model tries again (3 attempts by default). If Ollama is unreachable it stops at once.
+
+`examples/rejected_gemma3_app.py.txt` is a real `gemma3:4b` answer that passed the first version of these checks but crashed when run; it is kept as a regression test.
 
 `run()` returns a dictionary that S3-05 turns into a `TASK_RESULT`:
 

@@ -22,8 +22,15 @@ Tek başına denemek için (Ollama açık olmalı):
 import argparse
 import ast
 import inspect
+import json
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -33,7 +40,8 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
 from codegen import (  # noqa: E402
-    compile_error, extract_code, has_main_guard, import_check, non_stdlib_imports,
+    calls_builtin, compile_error, defines_method, extract_code, has_main_guard, import_check,
+    non_stdlib_imports,
 )
 
 CATEGORY = "backend"
@@ -43,6 +51,52 @@ DEFAULT_PORT = 9000
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 
 TABLE_RE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\"\[]?(\w+)", re.IGNORECASE)
+
+
+SKELETON = """
+import json
+import sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+DB = "app.db"
+SCHEMA = \"\"\"...the schema above...\"\"\"
+
+ENDPOINTS = [
+    {"method": "GET", "path": "/api/<table>", "description": "..."},
+]
+
+
+def db():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_json(self, status, data):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", 0))
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def do_GET(self):
+        ...  # route self.path, e.g. rows = db().execute("SELECT * FROM ...").fetchall()
+             # self.send_json(200, [dict(r) for r in rows])
+
+    def do_POST(self):
+        ...
+
+
+if __name__ == "__main__":
+    db().executescript(SCHEMA)
+    HTTPServer(("0.0.0.0", %d), Handler).serve_forever()
+""" % DEFAULT_PORT
 
 
 @dataclass
@@ -91,17 +145,25 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "Rules:",
         "1. One Python 3 file. Use ONLY the standard library (http.server, sqlite3, json, urllib). "
         "Do NOT use Flask, FastAPI, Django or any package that needs pip install.",
-        "2. Store data in a SQLite file named app.db. At startup create the tables by running "
-        "the schema above (keep it in a SCHEMA string constant and call executescript).",
-        "3. Provide JSON REST endpoints under /api/ that cover the task: list, create and update "
-        "the main records. Return JSON with correct HTTP status codes and an "
-        "Access-Control-Allow-Origin: * header.",
-        "4. Define a module-level list named ENDPOINTS describing every endpoint, for example:",
+        "2. Store data in a SQLite file named app.db. At startup create the tables: keep the schema "
+        "in a SCHEMA string constant and run it with conn.executescript(SCHEMA). "
+        "cursor.execute() runs only ONE statement, so never use it for the schema.",
+        "3. Write a class that extends http.server.BaseHTTPRequestHandler with do_GET, do_POST, "
+        "do_PUT and do_DELETE methods that route self.path to your functions. Do NOT use "
+        "SimpleHTTPRequestHandler: it serves files, not your API.",
+        "4. Provide JSON REST endpoints under /api/ that cover the task: list, create and update "
+        "the main records. Read request data from the JSON body "
+        "(self.rfile.read(int(self.headers['Content-Length']))), never with input(). "
+        "Every response is JSON with a correct HTTP status code and an "
+        "Access-Control-Allow-Origin: * header. GET on a list path returns 200 and a JSON list.",
+        "5. Define a module-level list named ENDPOINTS describing every endpoint, for example:",
         'ENDPOINTS = [{"method": "GET", "path": "/api/books", "description": "List books"}]',
-        "5. Importing the file must NOT start the server. Start it only inside "
-        f'if __name__ == "__main__": on port {DEFAULT_PORT}.',
-        "6. Reply with exactly one ```python code block and nothing else.",
+        "6. Importing the file must NOT start the server. Create the tables and start "
+        f'http.server.HTTPServer(("0.0.0.0", {DEFAULT_PORT}), Handler) only inside '
+        'if __name__ == "__main__":.',
+        "7. Reply with exactly one ```python code block and nothing else.",
     ]
+    parts += ["", "Start from this skeleton and complete it:", "```python", SKELETON.strip(), "```"]
     if previous_error:
         parts += ["", f"Your previous answer was rejected because: {previous_error}",
                   "Fix this problem and send the complete file again."]
@@ -141,9 +203,96 @@ def _endpoint_problem(endpoints: list) -> Optional[str]:
     return None
 
 
-def validate(code: str, context: Optional[dict] = None, import_timeout: float = 10) -> Validation:
+# Üretilen app.py'yi __main__ olarak çalıştırır, ama hangi portu yazarsa yazsın
+# sunucuyu bizim seçtiğimiz boş porta bağlar (9000 doluysa da test çalışsın diye).
+_LAUNCHER = """
+import runpy, socketserver, sys
+PORT = int(sys.argv[2])
+_bind = socketserver.TCPServer.server_bind
+def server_bind(self):
+    self.server_address = ("127.0.0.1", PORT)
+    _bind(self)
+socketserver.TCPServer.server_bind = server_bind
+sys.argv = [sys.argv[1]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _last_line(text: str) -> str:
+    lines = [ln for ln in (text or "").strip().splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optional[str]:
+    """Sunucuyu boş bir klasörde gerçekten başlatır ve parametresiz GET
+    endpoint'lerine istek atar. Sorun yoksa None, varsa modele söylenecek sebep."""
+    list_paths = [ep["path"] for ep in endpoints
+                  if str(ep.get("method", "")).upper() == "GET"
+                  and not re.search(r"[<{:]", ep["path"])]
+    if not list_paths:
+        return "ENDPOINTS içinde parametresiz bir GET endpoint'i yok (ör. GET /api/books)"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "app.py"
+        app.write_text(code, encoding="utf-8")
+        port = _free_port()
+        proc = subprocess.Popen([sys.executable, "-I", "-c", _LAUNCHER, str(app), str(port)],
+                                cwd=tmp, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + startup_timeout
+            while True:
+                if proc.poll() is not None:
+                    err = _last_line(proc.stderr.read())
+                    if err or proc.returncode:
+                        return f"sunucu başlarken çöktü: {err or f'çıkış kodu {proc.returncode}'}"
+                    return ("program sunucu başlatmadan bitti; __main__ bloğunda "
+                            "HTTPServer(...).serve_forever() çağrılmalı")
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                        break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        return (f"sunucu {startup_timeout:.0f} sn içinde istek kabul etmedi; "
+                                "HTTPServer(...).serve_forever() __main__ bloğunda çağrılmalı")
+                    time.sleep(0.2)
+
+            for path in list_paths:
+                url = f"http://127.0.0.1:{port}{path}"
+                try:
+                    with urllib.request.urlopen(url, timeout=5) as resp:
+                        status, body = resp.status, resp.read()
+                except urllib.error.HTTPError as exc:
+                    status, body = exc.code, exc.read()
+                except (urllib.error.URLError, OSError) as exc:
+                    if proc.poll() is not None:
+                        return f"GET {path} isteğinde sunucu çöktü: {_last_line(proc.stderr.read())}"
+                    return (f"GET {path} isteğine cevap gelmedi ({exc}); do_GET içinde hata olabilir, "
+                            "her istekte send_response + JSON gövde yazılmalı")
+                if status != 200:
+                    return f"GET {path} {status} döndü, 200 ve JSON liste bekleniyordu"
+                try:
+                    json.loads(body or b"")
+                except ValueError:
+                    return (f"GET {path} JSON döndürmedi (gelen: {body[:60]!r}); "
+                            "cevabı json.dumps ile yaz")
+        finally:
+            proc.kill()
+            proc.wait()
+    return None
+
+
+def validate(code: str, context: Optional[dict] = None, import_timeout: float = 10,
+             run_server: bool = True) -> Validation:
     """Üretilen backend kodunu kontrol eder. Kontroller ucuzdan pahalıya sıralıdır;
-    ilk sorunda durur ve modele geri söylenebilecek bir sebep döndürür."""
+    ilk sorunda durur ve modele geri söylenebilecek bir sebep döndürür. Son adımda
+    sunucu gerçekten başlatılıp GET endpoint'leri denenir (run_server=False ile kapatılır)."""
     if not code or not code.strip():
         return Validation(False, "boş cevap, kod bulunamadı")
     error = compile_error(code)
@@ -161,6 +310,15 @@ def validate(code: str, context: Optional[dict] = None, import_timeout: float = 
     if problem:
         return Validation(False, problem)
 
+    if "SimpleHTTPRequestHandler" in code:
+        return Validation(False, "SimpleHTTPRequestHandler dosya servis eder, API'ye istek ulaşmaz; "
+                                 "BaseHTTPRequestHandler'dan türeyen bir sınıf yaz")
+    if not defines_method(code, "do_GET"):
+        return Validation(False, "istekleri karşılayan do_GET metodu olan bir handler sınıfı yok")
+    if calls_builtin(code, "input"):
+        return Validation(False, "input() kullanıyor; sunucu terminalden veri bekleyemez, "
+                                 "veriyi isteğin JSON gövdesinden oku")
+
     tables = schema_tables(_schema(context or {}))
     used = [t for t in tables if re.search(rf"\b{re.escape(t)}\b", code, re.IGNORECASE)]
     if tables and not used:
@@ -169,6 +327,11 @@ def validate(code: str, context: Optional[dict] = None, import_timeout: float = 
     error = import_check(code, timeout=import_timeout)
     if error:
         return Validation(False, f"import edilirken hata: {error}")
+
+    if run_server:
+        error = smoke_test(code, endpoints)
+        if error:
+            return Validation(False, error)
 
     return Validation(True, details={
         "endpoints": endpoints,

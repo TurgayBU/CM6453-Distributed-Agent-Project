@@ -151,6 +151,59 @@ def test_bad_code_rejected(code, fragment):
     assert fragment in check.reason
 
 
+REJECTED_GEMMA = (ROOT / "worker-agents" / "backend-agent" / "examples"
+                  / "rejected_gemma3_app.py.txt").read_text()
+
+
+def test_real_gemma_output_is_rejected():
+    """gemma3:4b'nin ilk gerçek denemede ürettiği, kontrolden geçip çalışınca çöken kod."""
+    check = role.validate(REJECTED_GEMMA, CONTEXT)
+    assert not check.ok
+    assert "SimpleHTTPRequestHandler" in check.reason
+
+
+def test_real_gemma_output_without_static_check_crashes_in_smoke_test():
+    # Statik kontrol olmasaydı bile sunucu başlatma denemesi executescript hatasını yakalar.
+    code = REJECTED_GEMMA.replace("SimpleHTTPRequestHandler", "BaseHTTPRequestHandler")
+    code = code.replace("def update_member", "class X:\n    def do_GET(self): pass\n\ndef update_member")
+    code = code.replace("urllib.parse.quote_plus(input(\"New name: \"))", "'a'")
+    code = code.replace("urllib.parse.quote_plus(input(\"New email: \"))", "'b'")
+    error = role.smoke_test(code, role.parse_endpoints(code))
+    assert error and "one statement at a time" in error
+
+
+def test_input_call_rejected():
+    code = GOOD_APP.replace("def connect(", "def ask():\n    return input('x')\n\n\ndef connect(")
+    check = role.validate(code, CONTEXT)
+    assert not check.ok and "input()" in check.reason
+
+
+def test_missing_handler_rejected():
+    check = role.validate(GOOD_APP.replace("def do_GET", "def handle_get"), CONTEXT)
+    assert not check.ok and "do_GET" in check.reason
+
+
+@pytest.mark.parametrize("change, fragment", [
+    (("    def do_GET(self):", "    def do_GET(self):\n        raise RuntimeError('boom')"), "cevap gelmedi"),
+    (('self._json(200, [dict', 'self._json(404, [dict'), "404"),
+    (('data = json.dumps(body).encode()', 'data = b"<html>hi</html>"'), "JSON döndürmedi"),
+    (('if __name__ == "__main__":\n    HTTPServer', 'if __name__ == "__main__":\n    connect("/nonexistent/x/app.db")\n    HTTPServer'),
+     "çöktü"),
+    (('    HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()', '    pass'), "serve_forever"),
+    (('{"method": "GET", "path": "/api/books"', '{"method": "GET", "path": "/api/books/<id>"'),
+     "parametresiz"),
+])
+def test_smoke_test_failures(change, fragment):
+    code = GOOD_APP.replace(*change)
+    assert code != GOOD_APP
+    error = role.smoke_test(code, role.parse_endpoints(code), startup_timeout=3)
+    assert error and fragment in error, error
+
+
+def test_smoke_test_passes_for_good_app():
+    assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
+
+
 def test_server_started_at_import_is_caught():
     code = GOOD_APP.replace("\n\nif __name__", "\n\nHTTPServer(('127.0.0.1', 0), Handler).serve_forever()\n\nif __name__")
     check = role.validate(code, CONTEXT, import_timeout=2)

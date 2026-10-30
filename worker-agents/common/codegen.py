@@ -101,6 +101,26 @@ def has_main_guard(code: str) -> bool:
     return False
 
 
+def calls_builtin(code: str, name: str) -> bool:
+    """Kod `name(...)` şeklinde bir çağrı yapıyor mu (ör. input, exit)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name
+               for n in ast.walk(tree))
+
+
+def defines_method(code: str, name: str) -> bool:
+    """Kodda bir sınıf içinde `def name(...)` var mı (ör. do_GET)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    return any(isinstance(item, ast.FunctionDef) and item.name == name
+               for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef) for item in cls.body)
+
+
 def import_check(code: str, timeout: float = 10) -> Optional[str]:
     """Kodu geçici bir dosyaya yazıp ayrı bir Python sürecinde import eder.
 

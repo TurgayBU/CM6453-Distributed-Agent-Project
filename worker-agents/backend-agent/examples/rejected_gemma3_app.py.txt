@@ -1,0 +1,135 @@
+import sqlite3
+import json
+import urllib.request
+import urllib.error
+import urllib.parse
+
+DATABASE = 'app.db'
+ENDPOINTS = [{"method": "GET", "path": "/api/books", "description": "List books"},
+             {"method": "GET", "path": "/api/books/<id>", "description": "Get book by ID"},
+             {"method": "POST", "path": "/api/members", "description": "Create a member"},
+             {"method": "GET", "path": "/api/members", "description": "List members"},
+             {"method": "GET", "path": "/api/members/<id>", "description": "Get member by ID"},
+             {"method": "PUT", "path": "/api/members/<id>", "description": "Update member"},
+             {"method": "POST", "path": "/api/loans", "description": "Create a loan"},
+             {"method": "GET", "path": "/api/loans", "description": "List loans"},
+             {"method": "DELETE", "path": "/api/loans/<id>", "description": "Delete loan by ID"}]
+
+def execute_script(db_path, query):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute(query)
+    conn.commit()
+    conn.close()
+
+def create_tables():
+    execute_script(DATABASE, """
+        CREATE TABLE IF NOT EXISTS members (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS books (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            author TEXT NOT NULL,
+            available INTEGER NOT NULL DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS loans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            book_id INTEGER NOT NULL REFERENCES books(id),
+            member_id INTEGER NOT NULL REFERENCES members(id),
+            loaned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            returned_at TEXT
+        )
+    """)
+
+def list_books(db_path):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM books")
+    books = []
+    for row in cursor.fetchall():
+        books.append(dict(zip([col[0] for col in cursor.description], row)))
+    conn.close()
+    return json.dumps(books)
+
+def get_book(db_path, book_id):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM books WHERE id=?", (book_id,))
+    book = cursor.fetchone()
+    conn.close()
+    if book:
+        return json.dumps(dict(zip([col[0] for col in cursor.description], book)))
+    return None
+
+def list_members(db_path):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM members")
+    members = []
+    for row in cursor.fetchall():
+        members.append(dict(zip([col[0] for col in cursor.description], row)))
+    conn.close()
+    return json.dumps(members)
+
+def get_member(db_path, member_id):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM members WHERE id=?", (member_id,))
+    member = cursor.fetchone()
+    conn.close()
+    if member:
+        return json.dumps(dict(zip([col[0] for col in cursor.description], member)))
+    return None
+
+def update_member(db_path, member_id):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    # Securely parameterize the update statement
+    cursor.execute("UPDATE members SET name=?, email=? WHERE id=?", (urllib.parse.quote_plus(input("New name: ")),
+                                                        urllib.parse.quote_plus(input("New email: ")), member_id))
+    conn.commit()
+    conn.close()
+    return json.dumps({"message": "Member updated successfully"})
+
+def create_loan(db_path, book_id, member_id):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO loans (book_id, member_id) VALUES (?, ?)", (book_id, member_id))
+    conn.commit()
+    conn.close()
+    return json.dumps({"message": "Loan created successfully"})
+
+def list_loans(db_path):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM loans")
+    loans = []
+    for row in cursor.fetchall():
+        loans.append(dict(zip([col[0] for col in cursor.description], row)))
+    conn.close()
+    return json.dumps(loans)
+
+def delete_loan(db_path, loan_id):
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM loans WHERE id=?", (loan_id,))
+    conn.commit()
+    conn.close()
+    return json.dumps({"message": "Loan deleted successfully"})
+
+if __name__ == "__main__":
+    create_tables()
+    import http.server
+    import socketserver
+
+    PORT = 9000
+    Handler = http.server.SimpleHTTPRequestHandler
+
+    with socketserver.TCPServer(("", PORT), Handler) as httpd:
+        print(f"Serving at port {PORT}")
+        httpd.serve_forever()
