@@ -77,3 +77,23 @@ CREATE TABLE IF NOT EXISTS task_routing (
     FOREIGN KEY (agent_id)
         REFERENCES agents(id)
 );
+
+-- S3-07: Stores the result of each executed task (output, status, agent/model).
+CREATE TABLE IF NOT EXISTS task_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    agent_id INTEGER NOT NULL,
+    model_name TEXT,
+    result_status TEXT NOT NULL
+        CHECK (result_status IN ('done', 'failed')),
+    output TEXT,
+    error_message TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (task_id)
+        REFERENCES tasks(id)
+        ON DELETE CASCADE,
+
+    FOREIGN KEY (agent_id)
+        REFERENCES agents(id)
+);
