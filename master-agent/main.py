@@ -30,7 +30,16 @@ class MockLLM:
     """Ollama gerektirmeyen sahte LLM istemcisi."""
 
     def generate(self, prompt: str) -> str:
-        return json.dumps({"tasks": []})
+        return json.dumps({"tasks": [
+            {"category": "frontend", "title": "Arayüz iskeleti",
+             "description": "Ana sayfa ve gereksinim formu", "priority": 2},
+            {"category": "backend", "title": "REST API",
+             "description": "Temel endpoint'ler ve iş mantığı", "priority": 1},
+            {"category": "database", "title": "Veritabanı şeması",
+             "description": "Tablolar ve ilişkiler", "priority": 1},
+            {"category": "testing", "title": "Birim testleri",
+             "description": "pytest ile temel testler", "priority": 3},
+        ]}, ensure_ascii=False)
 
 
 class InMemoryDB:
