@@ -93,9 +93,28 @@ def main(argv: list[str] | None = None) -> int:
     print(f"State          : {agent.state}")
 
     try:
-        agent.break_down(args.requirement)
-    except NotImplementedError:
-        print("Bilgi: S1-06 (break_down/dispatch) henüz hazır değil; gereksinim yalnızca kaydedildi.")
+        tasks = agent.break_down(args.requirement)
+    except Exception as exc:
+        print(f"Görev bölme hatası: {exc}", file=sys.stderr)
+        return EXIT_RUNTIME_ERROR
+
+    print(f"State          : {agent.state}")
+    print(f"Alt görev sayısı: {len(tasks)}")
+    for t in tasks:
+        print(f"  - [{t['category']}] {t['title']}")
+
+    try:
+        agent.dispatch(tasks)
+    except Exception as exc:
+        print(f"Gönderim hatası: {exc}", file=sys.stderr)
+        return EXIT_RUNTIME_ERROR
+
+    print(f"State          : {agent.state}")
+    for r in agent.last_routes:
+        print(f"  {r['target_agent']:<20} {r['send_status']}")
+
+    if agent.state != "done":
+        return EXIT_RUNTIME_ERROR
     return EXIT_OK
 
 

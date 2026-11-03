@@ -7,6 +7,9 @@ Bu modül yalnızca iskeleti sağlar: bağımlılık enjeksiyonu, state yönetim
 import logging
 from typing import Any, Protocol
 
+from task_breakdown import break_down as run_break_down
+from dispatcher import dispatch as run_dispatch
+
 logger = logging.getLogger(__name__)
 
 CATEGORIES = ("frontend", "backend", "database", "testing")
@@ -49,6 +52,7 @@ class MasterAgent:
         self.llm = llm_client
         self.db = db
         self.config = config
+        self.last_routes: list = []
         self.state = "idle"  # idle | planning | dispatching | done | error
 
     @property
@@ -113,7 +117,14 @@ class MasterAgent:
         `title`, `description` ve `priority` alanları bulunmalıdır; dört kategori
         de en az bir kez yer almalıdır.
         """
-        raise NotImplementedError("S1-06 kartında uygulanacak")
+        try:
+            tasks = run_break_down(self.llm, requirement)
+        except Exception as exc:
+            logger.error("Görev bölme başarısız: %s", exc)
+            self._set_state("error")
+            raise
+        logger.info("Gereksinim %d alt göreve bölündü", len(tasks))
+        return tasks
 
     def dispatch(self, tasks: list) -> None:
         """S1-06 kartı: hedef ajanı belirler, payload'ı DB'ye yazar, sahte gönderim yapar.
@@ -121,4 +132,19 @@ class MasterAgent:
         Girdi: `break_down` çıktısı (her görevde geçerli `category` zorunlu).
         Çıktı: yok; state "dispatching" -> "done" (hata olursa "error") olmalıdır.
         """
-        raise NotImplementedError("S1-06 kartında uygulanacak")
+        self._set_state("dispatching")
+        try:
+            routes = run_dispatch(tasks)
+        except Exception as exc:
+            logger.error("Gönderim başarısız: %s", exc)
+            self._set_state("error")
+            raise
+        self.last_routes = routes
+
+        failed = [r for r in routes if r["send_status"] != "sent"]
+        if failed:
+            logger.error("%d/%d görev gönderilemedi", len(failed), len(routes))
+            self._set_state("error")
+            return
+        logger.info("%d görev hedef ajanlara gönderildi", len(routes))
+        self._set_state("done")
