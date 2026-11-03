@@ -86,3 +86,43 @@ def save_run(conn, requirement_text, tasks, routes):
     except Exception:
         conn.rollback()
         raise
+
+
+def save_result(conn, task_uuid, agent_name, model_name, status,
+                output=None, error=None):
+    """S3-07: Bir görevin sonucunu kaydeder ve görev durumunu günceller.
+    task_uuid : tasks.task_id (uuid metni)
+    status    : 'done' veya 'failed'
+    Döndürür: task_results satır id'si"""
+    if status not in ("done", "failed"):
+        raise DBWriteError(f"Geçersiz sonuç durumu: {status!r}")
+    try:
+        row = conn.execute(
+            "SELECT id, category FROM tasks WHERE task_id = ?", (task_uuid,)
+        ).fetchone()
+        if row is None:
+            raise DBWriteError(f"Görev bulunamadı: {task_uuid}")
+        tasks_row_id, category = row[0], row[1]
+
+        cur = conn.execute(
+            """INSERT INTO task_results
+               (task_id, agent_id, model_name, result_status,
+                output, error_message)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                tasks_row_id,
+                _agent_id(conn, agent_name, category),
+                model_name,
+                status,
+                output,
+                error,
+            ),
+        )
+        conn.execute(
+            "UPDATE tasks SET status = ? WHERE id = ?", (status, tasks_row_id)
+        )
+        conn.commit()
+        return cur.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
