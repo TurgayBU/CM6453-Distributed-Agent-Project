@@ -3,7 +3,7 @@
  * ----------------------------------------------------
  * - Sistem durumu şeridi (ajan sunucuları, Ollama)
  * - Görev ver: gereksinim -> böl -> gerçek ajanlara dağıt (POST /api/run)
- * - Mesaj akışı: TASK_ASSIGN / TASK_ACK / HEARTBEAT olayları (GET /api/events)
+ * - Mesaj akışı: TASK_ASSIGN / TASK_ACK / TASK_RESULT / HEARTBEAT olayları (GET /api/events)
  * - Ajanları aç/kapat, demo'yu sıfırla
  *
  * Sunucu start.py olmadan açıldıysa (managed=false) form devre dışı kalır
@@ -106,6 +106,7 @@ const EVENT_STYLE = {
     assign: { icon: "send", color: "text-blue-400", label: "TASK_ASSIGN" },
     ack: { icon: "check-circle-2", color: "text-emerald-400", label: "TASK_ACK" },
     reject: { icon: "x-circle", color: "text-rose-400", label: "RET" },
+    result: { icon: "package-check", color: "text-violet-400", label: "TASK_RESULT" },
     error: { icon: "alert-triangle", color: "text-rose-400", label: "HATA" },
     status: { icon: "heart-pulse", color: "text-emerald-400", label: "HEARTBEAT" },
     run: { icon: "play", color: "text-purple-400", label: "MASTER" },
@@ -133,7 +134,8 @@ function prependEvents(events) {
         .reverse()
         .map((ev) => {
             const st = EVENT_STYLE[ev.kind] || EVENT_STYLE.system;
-            const color = ev.kind === "status" ? STATUS_COLOR[ev.detail?.status] || st.color : st.color;
+            let color = ev.kind === "status" ? STATUS_COLOR[ev.detail?.status] || st.color : st.color;
+            if (ev.kind === "result" && ev.detail?.status === "failed") color = "text-rose-400";
             const time = new Date(ev.time).toLocaleTimeString("tr-TR");
             return `
             <div class="flex items-start gap-2.5 py-1.5 px-2 rounded-lg hover:bg-surface-700/40 animate-fade-in">

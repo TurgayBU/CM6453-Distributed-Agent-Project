@@ -79,7 +79,8 @@ def main(argv=None) -> None:
     db_path = Path(config.DB_PATH)
     db_note = prepare_database(db_path, args.fresh)
 
-    control = ControlCenter(db_path)
+    # S3-05: yerel ajanlar görev sonuçlarını panelin /api/results adresine gönderir
+    control = ControlCenter(db_path, master_url=f"http://127.0.0.1:{args.port}")
     control.events.add("system", f"Sistem başlatıldı ({db_note})")
     control.start_local_agents()
     control.poll_once()

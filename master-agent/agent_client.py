@@ -25,9 +25,13 @@ class DispatchError(Exception):
 
 class HttpAgentClient:
     def __init__(self, endpoints: dict, timeout: float = 10,
-                 post: Optional[Callable] = None) -> None:
-        """endpoints: {"agent_melisa": "http://100.x.y.z:8101", ...}"""
+                 post: Optional[Callable] = None, context: Optional[dict] = None) -> None:
+        """endpoints: {"agent_melisa": "http://100.x.y.z:8101", ...}
+        context  : (S3-05) her TASK_ASSIGN'a eklenecek ortak bilgi, ör.
+                   {"requirement": "...", "llm": "mock"}. Payload'da "context"
+                   varsa (S3-07: önceki görevlerin çıktıları) onunla birleştirilir."""
         self.endpoints = dict(endpoints)
+        self.context = dict(context or {})
         self.timeout = timeout
         self._post = post or requests.post
 
@@ -45,6 +49,7 @@ class HttpAgentClient:
             title=payload.get("title") or payload["description"],
             description=payload["description"],
             weights=payload.get("requirements") or {},
+            context={**self.context, **(payload.get("context") or {})} or None,
         )
         try:
             response = self._post(url, json=message, timeout=self.timeout)
