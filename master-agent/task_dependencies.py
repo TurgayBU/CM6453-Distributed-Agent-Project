@@ -3,6 +3,10 @@
 Bağımlılıklar kategori adıyla yazılır (her kategoriden bir görev var),
 ör. backend görevi için depends_on = ["database"].
 
+Sıra, S1-04 prompt hattındakiyle (requirements-service/prompt_builder.py
+PIPELINE_ORDER) aynı: database -> backend -> frontend. Testing, backend'in
+ürettiği kodu test ettiği için yalnızca backend'i bekler (Sprint 3 rehberi).
+
 Kontroller Sprint 2 plan doğrulamasındaki (model_eval/model_eval_zor.py
 score_plan) kurallarla aynı: bilinen id, döngü yok, backend -> database,
 testing -> en az bir başka iş.
@@ -12,7 +16,7 @@ CATEGORY_DEPENDENCIES = {
     "database": [],
     "backend": ["database"],
     "frontend": ["backend"],
-    "testing": ["backend", "frontend"],
+    "testing": ["backend"],
 }
 
 

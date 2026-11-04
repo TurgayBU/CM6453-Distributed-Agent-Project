@@ -201,3 +201,12 @@ pytest tests/test_agent_selector.py tests/test_dispatcher.py -v
 - Çalıştırma: `python master-agent/main.py --mock --dispatch http "gereksinim"`
 - Ayrıntılı anlatım ve demo adımları: [`docs/sprint-2-implementation.md`](../docs/sprint-2-implementation.md)
 - Test: `pytest tests/test_distribution.py tests/test_agent_client.py -v`
+
+## S3-07 — Sonuç kaydı ve görev bağımlılıkları
+
+- `task_dependencies.py`: her göreve `depends_on` ekler. Sıra S1-04 prompt hattıyla aynı: database → backend → frontend; testing yalnızca backend'i bekler. Döngü, bilinmeyen kategori ve kendine bağımlılık reddedilir; `task_breakdown.break_down()` bunu otomatik çağırır.
+- `dispatcher.dispatch()`: bağımlılığı bitmeyen görevi göndermez, `send_status="pending"` ve `waiting_for` ile bekletir (panelde "Bekliyor"). Kapatmak için `shared/config.py` → `ENFORCE_TASK_DEPENDENCIES = False`.
+- `db_writer.save_result()` / `save_task_result()`: sonucu `task_results` tablosuna yazar (kod, done/failed, hata, ajan, model, dosya yolu, başlangıç/bitiş, süre). Başarısız görev, ona bağlı bekleyen görevleri "bağımlılık başarısız" sebebiyle `failed` yapar.
+- `distribution.handle_result(conn, task_result_msg, send)`: sonucu kaydeder, bağımlılığı tamamlanan görevleri gönderir. Gönderilen `TASK_ASSIGN` mesajında isteğe bağlı `context` alanı var: gereksinim metni + önceki görevlerin dosyaları (ör. backend'e `context["files"]["database/schema.sql"]`). S3-05'in `/api/results` ucu bu fonksiyonu çağırmalı.
+- Migration: `worker-agents/database-agent/db/migrate_task_results.py` mevcut veritabanını bozmadan yeni tabloları/sütunları ekler (`start.py` bunu otomatik çalıştırır).
+- Testler: `tests/test_task_dependencies.py`, `tests/test_db_writer_results.py`, `tests/test_dependency_flow.py`, `tests/test_task_results_migration.py`.

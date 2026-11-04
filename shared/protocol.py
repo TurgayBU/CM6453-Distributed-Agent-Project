@@ -55,8 +55,14 @@ def _base(msg_type: str) -> dict:
 
 
 def make_task_assign(task_id: str, category: str, title: str, description: str,
-                     weights: Optional[dict] = None, requirement_id: Any = None) -> dict:
-    """Master'ın ajana gönderdiği görev atama mesajı."""
+                     weights: Optional[dict] = None, requirement_id: Any = None,
+                     context: Optional[dict] = None) -> dict:
+    """Master'ın ajana gönderdiği görev atama mesajı.
+
+    context (S3-07, isteğe bağlı): görevin ihtiyaç duyduğu önceki çıktılar, ör.
+        {"requirement": "...", "files": {"database/schema.sql": "CREATE ..."},
+         "outputs": {"database": {"status": "done", "file_path": ..., "summary": ...}}}
+    """
     msg = _base(TASK_ASSIGN)
     msg.update({
         "task_id": str(task_id),
@@ -66,6 +72,8 @@ def make_task_assign(task_id: str, category: str, title: str, description: str,
         "weights": dict(weights or {}),
         "requirement_id": requirement_id,
     })
+    if context:
+        msg["context"] = dict(context)
     return validate_message(msg)
 
 
@@ -137,6 +145,8 @@ def validate_message(msg: Any, expected_type: Optional[str] = None) -> dict:
         weights = msg.get("weights") or {}
         if not isinstance(weights, dict):
             raise ProtocolError("'weights' bir nesne olmalı.")
+        if not isinstance(msg.get("context", {}), dict):
+            raise ProtocolError("'context' bir nesne olmalı.")
     elif msg_type == TASK_ACK:
         if not isinstance(msg["accepted"], bool):
             raise ProtocolError("'accepted' true/false olmalı.")

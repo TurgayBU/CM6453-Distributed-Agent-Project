@@ -15,7 +15,7 @@ def mock_send(target_agent, payload):
     return True
 
 
-def build_payload(task, title=""):
+def build_payload(task, title="", context=None):
     return {
         "task_id": task.task_id,
         "task_type": task.task_type,
@@ -23,6 +23,8 @@ def build_payload(task, title=""):
         "description": task.description,
         # S2-03: görevin yetenek ağırlıkları (coding / reasoning / context)
         "requirements": task.requirements,
+        # S3-07: görevin ihtiyaç duyduğu bağlam (gereksinim + önceki çıktılar)
+        "context": dict(context or {}),
     }
 
 
@@ -35,7 +37,8 @@ def dependencies_enforced(config=None):
     return bool(getattr(config, "ENFORCE_TASK_DEPENDENCIES", True))
 
 
-def dispatch(tasks, send=mock_send, agents=None, config=None, completed=None):
+def dispatch(tasks, send=mock_send, agents=None, config=None, completed=None,
+             context=None):
     """break_down() çıktısını alır, her alt görevi yetenek puanına göre
     hedef ajana eşler, payload hazırlar, gönderir. Her görev için bir
     yönlendirme kaydı döndürür.
@@ -50,6 +53,9 @@ def dispatch(tasks, send=mock_send, agents=None, config=None, completed=None):
              (`waiting_for` alanında eksik bağımlılıklar yazar).
              Bekleyen görevler db_writer.save_result() ile bağımlılık
              tamamlanınca distribution.dispatch_ready() ile gönderilir.
+
+    context : S3-07, her görevin payload'ına eklenecek ortak bağlam
+             (ör. {"requirement": "gereksinim metni"}).
 
     Rotalar `tasks` ile aynı sırada döner (save_run ve kontrol paneli zip'liyor).
     """
@@ -80,10 +86,10 @@ def dispatch(tasks, send=mock_send, agents=None, config=None, completed=None):
             task.assigned_agent = None
             task.status = "failed"
             error = selection.reason
-            payload = build_payload(task, t.get("title", ""))
+            payload = build_payload(task, t.get("title", ""), context)
         else:
             task.assigned_agent = selection.agent_id
-            payload = build_payload(task, t.get("title", ""))
+            payload = build_payload(task, t.get("title", ""), context)
             if waiting_for:
                 # S3-07: bağımlılık bitmeden gönderme, sırasını beklesin
                 task.status = "pending"

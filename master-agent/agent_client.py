@@ -45,6 +45,7 @@ class HttpAgentClient:
             title=payload.get("title") or payload["description"],
             description=payload["description"],
             weights=payload.get("requirements") or {},
+            context=payload.get("context"),  # S3-07: önceki görevlerin çıktıları
         )
         try:
             response = self._post(url, json=message, timeout=self.timeout)

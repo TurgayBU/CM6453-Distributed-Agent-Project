@@ -84,7 +84,7 @@ def test_bagimli_gorev_gonderilmez_bekler():
     bekleyen = {r["task"].task_type: r["waiting_for"] for r in routes
                 if r["send_status"] == "pending"}
     assert bekleyen == {"frontend": ["backend"], "backend": ["database"],
-                        "testing": ["backend", "frontend"]}
+                        "testing": ["backend"]}
     assert all(r["target_agent"] for r in routes)      # ajan yine de seçildi
 
 
@@ -108,7 +108,7 @@ def test_bagimliliklar_db_ye_yazilir(conn):
            JOIN tasks c ON c.id = d.task_id JOIN tasks p ON p.id = d.depends_on_task_id"""
     ).fetchall()
     assert sorted(rows) == [("backend", "database"), ("frontend", "backend"),
-                            ("testing", "backend"), ("testing", "frontend")]
+                            ("testing", "backend")]
     assert durum(conn) == {"database": "in_progress", "backend": "pending",
                            "frontend": "pending", "testing": "pending"}
 
@@ -167,10 +167,12 @@ def test_sonuc_gelince_siradaki_gorev_gonderilir(conn):
         return handle_result(conn, make_task_result(ids[kategori], "x", "done"), send)
 
     assert [d["category"] for d in bitir("database")["dispatched"]] == ["backend"]
-    assert [d["category"] for d in bitir("backend")["dispatched"]] == ["frontend"]
-    assert [d["category"] for d in bitir("frontend")["dispatched"]] == ["testing"]
+    # backend bitince frontend ve testing birlikte gider
+    assert sorted(d["category"] for d in bitir("backend")["dispatched"]) == \
+        ["frontend", "testing"]
+    assert bitir("frontend")["dispatched"] == []
     assert bitir("testing")["dispatched"] == []
-    assert gonderilen == ["backend", "frontend", "testing"]
+    assert sorted(gonderilen) == ["backend", "frontend", "testing"]
     assert set(durum(conn).values()) == {"done"}
     assert conn.execute("SELECT COUNT(*) FROM task_results").fetchone()[0] == 4
 
@@ -182,3 +184,87 @@ def test_bekleyen_gorev_gonderilemezse_zincir_durur(conn):
     assert [(s["category"], s["send_status"]) for s in sonuc] == [("backend", "failed")]
     assert durum(conn) == {"database": "done", "backend": "failed",
                            "frontend": "failed", "testing": "failed"}
+
+
+# ---------------------------------------------------------------- context (önceki çıktılar)
+
+def test_backend_database_semasiyla_birlikte_gonderilir(conn):
+    _, ids, _ = calistir(conn)
+    giden = {}
+
+    def send(agent, payload):
+        giden[payload["task_type"]] = payload
+        return True
+
+    sema = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT);"
+    handle_result(conn, make_task_result(ids["database"], "x", "done"), send)  # dosyasız sonuç
+    assert giden["backend"]["context"]["requirement"] == "Kütüphane sistemi"
+    assert giden["backend"]["context"]["outputs"]["database"]["status"] == "done"
+
+    # dosyalı sonuç: backend ajanının beklediği biçim (context["files"]["database/schema.sql"])
+    _, ids2, _ = calistir(conn)
+    msg = make_task_result(ids2["database"], "x", "done")
+    msg["files"] = {"database/schema.sql": sema}
+    handle_result(conn, msg, send)
+    ctx = giden["backend"]["context"]
+    assert ctx["files"] == {"database/schema.sql": sema}
+    assert ctx["outputs"]["database"]["file_path"] == "database/schema.sql"
+
+
+def test_frontend_ve_testing_backend_kodunu_alir(conn):
+    _, ids, _ = calistir(conn)
+    giden = {}
+
+    def send(agent, payload):
+        giden[payload["task_type"]] = payload
+        return True
+
+    save_result(conn, ids["database"], None, None, "done", output={"database/schema.sql": "S"})
+    dispatch_ready(conn, send)
+    save_result(conn, ids["backend"], None, None, "done", output={"backend/app.py": "APP"})
+    dispatch_ready(conn, send)
+    for kategori in ("frontend", "testing"):
+        assert giden[kategori]["context"]["files"] == {"backend/app.py": "APP"}
+    # gönderilen payload (context dahil) task_routing'e de yazılır
+    kayit = json.loads(conn.execute(
+        """SELECT tr.payload FROM task_routing tr JOIN tasks t ON t.id = tr.task_id
+           WHERE t.category = 'frontend'""").fetchone()[0])
+    assert kayit["context"]["files"] == {"backend/app.py": "APP"}
+
+
+def test_ilk_gorevler_gereksinim_metniyle_gider():
+    routes = dispatch(gorevler(), context={"requirement": "Kütüphane"})
+    assert all(r["payload"]["context"] == {"requirement": "Kütüphane"} for r in routes)
+
+
+def test_task_assign_context_alani():
+    from shared.protocol import make_task_assign, validate_message
+    msg = make_task_assign("t1", "backend", "API", "x",
+                           context={"files": {"database/schema.sql": "S"}})
+    assert msg["context"]["files"]["database/schema.sql"] == "S"
+    assert "context" not in make_task_assign("t2", "backend", "API", "x")  # isteğe bağlı
+    msg["context"] = "yanlış"
+    with pytest.raises(ProtocolError):
+        validate_message(msg)
+
+
+def test_http_istemcisi_context_gonderir():
+    from agent_client import HttpAgentClient
+    from shared.protocol import make_task_ack
+    giden = {}
+
+    class Yanit:
+        status_code = 202
+
+        def json(self):
+            return make_task_ack("t1", "agent_merve", accepted=True)
+
+    def post(url, json, timeout):
+        giden.update(json)
+        return Yanit()
+
+    client = HttpAgentClient({"agent_merve": "http://x:8102"}, post=post)
+    client.send("agent_merve", {"task_id": "t1", "task_type": "backend", "title": "API",
+                                "description": "x", "requirements": {},
+                                "context": {"files": {"database/schema.sql": "S"}}})
+    assert giden["context"] == {"files": {"database/schema.sql": "S"}}

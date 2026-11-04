@@ -66,3 +66,27 @@ def test_model_verilmezse_ajanin_modeli_yazilir_ve_kod_sozlugu_json_olur(conn):
     row = conn.execute(
         "SELECT model_name, output, attempts, summary FROM task_results").fetchone()
     assert row == ("qwen2.5-coder:3b", '{"backend/app.py": "print(\'hi\')"}', 2, "3 endpoint")
+
+
+def test_dosya_yolu_ve_sure_kaydedilir(conn):
+    conn.execute("INSERT INTO agents (agent_name, category) VALUES ('agent_merve', 'backend')")
+    conn.execute(
+        "INSERT INTO task_routing (task_id, agent_id, payload, dispatch_status, sent_at) "
+        "VALUES (1, 1, '{}', 'sent', '2026-11-05T10:00:00')")
+    db_writer.save_result(conn, "t-1", "agent_merve", "m", "done",
+                          output={"backend/app.py": "x", "backend/README.md": "y"},
+                          finished_at="2026-11-05T10:01:30")
+    row = conn.execute(
+        "SELECT file_path, started_at, finished_at, duration_seconds FROM task_results"
+    ).fetchone()
+    assert row == ("backend/README.md, backend/app.py", "2026-11-05T10:00:00",
+                   "2026-11-05T10:01:30", 90.0)
+
+
+def test_baslangic_bilinmiyorsa_sure_bos_kalir(conn):
+    db_writer.save_result(conn, "t-1", "agent_merve", "m", "failed", error="hata",
+                          file_path="backend/app.py")
+    row = conn.execute(
+        "SELECT file_path, started_at, finished_at IS NOT NULL, duration_seconds "
+        "FROM task_results").fetchone()
+    assert row == ("backend/app.py", None, 1, None)

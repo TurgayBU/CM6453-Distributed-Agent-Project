@@ -48,13 +48,28 @@ def test_backend_ready_after_database_done():
     assert [t["category"] for t in td.ready_tasks(tasks)] == ["backend"]
 
 
-def test_testing_waits_for_backend_and_frontend():
+def test_testing_waits_only_for_backend():
     tasks = td.order_tasks(td.add_dependencies(_tasks()))
+    assert [t["category"] for t in td.ready_tasks(tasks)] == ["database"]
     for t in tasks:
         if t["category"] in ("database", "backend"):
             t["status"] = "done"
     cats = [t["category"] for t in td.ready_tasks(tasks)]
-    assert cats == ["frontend"]
+    assert cats == ["frontend", "testing"]   # ikisi de backend bitince gider
+
+
+def test_sira_prompt_hattiyla_ayni():
+    """S1-04 prompt hattındaki (prompt_builder.PIPELINE_ORDER) bağımlılıklarla aynı."""
+    import importlib.util
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "prompt_builder", root / "requirements-service" / "prompt_builder.py")
+    pb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pb)
+    for step in pb.PIPELINE_ORDER:
+        if step["stage"] in td.CATEGORY_DEPENDENCIES:
+            assert td.CATEGORY_DEPENDENCIES[step["stage"]] == step["depends_on"]
+
 
 # ---------------------------------------------------------------- S3-07 doğrulama
 # Sprint 2 plan doğrulama kuralları: bilinen id, döngü yok,
@@ -78,9 +93,9 @@ def test_gecersiz_bagimliliklar_reddedilir(degisiklik, mesaj):
 
 def test_llm_bagimliligi_gecerliyse_korunur():
     tasks = _tasks()
-    tasks[0]["depends_on"] = ["database", "backend", "frontend"]   # testing
+    tasks[0]["depends_on"] = ["backend", "frontend"]               # testing
     deps = {t["category"]: t["depends_on"] for t in td.add_dependencies(tasks)}
-    assert deps["testing"] == ["database", "backend", "frontend"]
+    assert deps["testing"] == ["backend", "frontend"]
     assert deps["backend"] == ["database"]                         # varsayılan
 
 

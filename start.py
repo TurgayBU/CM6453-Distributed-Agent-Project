@@ -52,10 +52,10 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         db_path.unlink()
     if db_path.exists():
         with sqlite3.connect(db_path) as conn:
-            # Sonradan eklenen tablolar (ör. S3-07 task_results / task_dependencies) eski
-            # veritabanında da oluşsun; CREATE TABLE IF NOT EXISTS mevcut veriye dokunmaz.
-            conn.executescript((DB_DIR / "schema.sql").read_text(encoding="utf-8"))
             conn.execute("UPDATE agents SET status = 'offline'")  # gerçek durum yoklamayla gelir
+        # S3-07: eski veritabanına task_results / task_dependencies ve eksik sütunlar eklenir
+        from migrate_task_results import migrate_database
+        migrate_database(db_path, verbose=False)
         return "mevcut veritabanı kullanılıyor"
 
     from seed_agents import seed_agents

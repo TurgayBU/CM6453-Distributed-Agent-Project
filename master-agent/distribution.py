@@ -45,7 +45,8 @@ def distribute(conn, requirement_text: str, tasks: list, send: Callable,
         logger.info("Ajan durumları: %s", statuses)
 
     agents = load_worker_agents(conn)
-    routes = dispatch(tasks, send=send, agents=agents, config=config)
+    routes = dispatch(tasks, send=send, agents=agents, config=config,
+                      context={"requirement": requirement_text})
     requirement_id = save_run(conn, requirement_text, tasks, routes)
 
     sent = waiting = 0
@@ -71,17 +72,19 @@ def distribute(conn, requirement_text: str, tasks: list, send: Callable,
 
 def dispatch_ready(conn, send: Callable, requirement_id=None) -> list:
     """S3-07: bağımlılıkları 'done' olan bekleyen görevleri ajanlarına gönderir.
+    Her göreve bağımlı olduğu görevlerin çıktıları `context` ile eklenir.
     Döndürür: [{"task_id", "category", "agent_name", "send_status", "error"}]"""
     sent = []
     for item in ready_tasks(conn, requirement_id):
         error = None
         try:
+            # payload'da artık bağımlı olduğu görevlerin çıktıları da var (context)
             ok = bool(send(item["agent_name"], item["payload"]))
             if not ok:
                 error = "Gönderim başarısız oldu"
         except Exception as exc:  # gönderim hatası programı çökertmesin
             ok, error = False, str(exc)
-        mark_dispatched(conn, item["routing_id"], ok, error)
+        mark_dispatched(conn, item["routing_id"], ok, error, payload=item["payload"])
         if ok:
             mark_busy(conn, item["agent_name"])
         else:

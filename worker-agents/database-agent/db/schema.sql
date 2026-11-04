@@ -91,6 +91,11 @@ CREATE TABLE IF NOT EXISTS task_results (
     attempts INTEGER
         CHECK (attempts IS NULL OR attempts >= 1),
     summary TEXT,
+    file_path TEXT,         -- produced file(s), e.g. backend/app.py
+    started_at TIMESTAMP,   -- when the task was sent to the agent
+    finished_at TIMESTAMP,  -- when the result arrived
+    duration_seconds REAL
+        CHECK (duration_seconds IS NULL OR duration_seconds >= 0),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     FOREIGN KEY (task_id)
