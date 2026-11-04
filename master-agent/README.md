@@ -38,7 +38,7 @@ Kullanıcı gereksinimini yerel Ollama modeliyle frontend, backend, database ve 
 ### Kurulum
 ```
 pip install -r requirements.txt
-ollama pull qwen2.5-coder:3b
+ollama pull qwen3.5:4b
 ```
 Ollama'nın açık olması gerekir.
 
@@ -48,7 +48,7 @@ from llm_client import OllamaClient
 from task_breakdown import break_down
 from dispatcher import dispatch
 
-llm = OllamaClient(model="qwen2.5-coder:3b")
+llm = OllamaClient(model="qwen3.5:4b")
 tasks = break_down(llm, "Online kütüphane sistemi geliştir")
 routes = dispatch(tasks)
 ```
@@ -88,11 +88,11 @@ python -m pytest tests/test_task_breakdown.py tests/test_dispatcher.py -v
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r master-agent/requirements.txt
-ollama pull qwen2.5-coder:3b        # 7b alternatifi: ollama pull qwen2.5-coder:7b
+ollama pull qwen3.5:4b
 ollama list                         # modelin listede olduğunu doğrula
-ollama run qwen2.5-coder:3b "merhaba"   # (opsiyonel) modelin yanıt verdiğini doğrula
+ollama run qwen3.5:4b --think=false "merhaba"   # (opsiyonel) modelin yanıt verdiğini doğrula
 ```
-Model adı, Ollama adresi, timeout ve minimum gereksinim uzunluğu **yalnızca** `shared/config.py` içinden okunur (`MASTER_MODEL`, `OLLAMA_HOST`, `OLLAMA_TIMEOUT`, `MIN_REQUIREMENT_LENGTH`). 7b'ye geçmek için `MASTER_MODEL` değerini değiştirmek yeterlidir. Config'de `MIN_REQUIREMENT_LENGTH` yoksa `master_agent.py` içindeki tek varsayılan (`DEFAULT_MIN_REQUIREMENT_LENGTH = 10`) kullanılır.
+Model adı, Ollama adresi, timeout ve minimum gereksinim uzunluğu **yalnızca** `shared/config.py` içinden okunur (`MASTER_MODEL`, `OLLAMA_THINK`, `OLLAMA_HOST`, `OLLAMA_TIMEOUT`, `MIN_REQUIREMENT_LENGTH`). Başka bir modele geçmek için `MASTER_MODEL` değerini değiştirmek yeterlidir; `OLLAMA_THINK = False` qwen3.5'in düşünme modunu kapatır. Config'de `MIN_REQUIREMENT_LENGTH` yoksa `master_agent.py` içindeki tek varsayılan (`DEFAULT_MIN_REQUIREMENT_LENGTH = 10`) kullanılır.
 
 ### Çalıştırma
 ```
