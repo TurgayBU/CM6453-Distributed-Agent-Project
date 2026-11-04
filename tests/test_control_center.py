@@ -64,12 +64,14 @@ def test_yoklama_durumlari_db_ye_yazar_ve_master_cevrimici(system, db_path):
 def test_run_gorevleri_dagitir_ve_protokol_mesajlarini_kaydeder(system):
     cc, agents = system
     sonuc = cc.run("Online kütüphane sistemi geliştir", mode="mock")
-    assert sonuc["sent"] == 4 and sonuc["failed"] == 0
+    # S3-07: database hemen gider, diğer 3 görev bağımlılığını bekler
+    assert sonuc["sent"] == 1 and sonuc["waiting"] == 3 and sonuc["failed"] == 0
     assert {r["agent"] for r in sonuc["routes"]} == set(CATEGORIES)
     assert all(r["weights"] for r in sonuc["routes"])
     olaylar = kinds(cc)
-    assert olaylar.count("assign") == 4 and olaylar.count("ack") == 4
-    assert all(len(a.list_tasks()) == 1 for a, _ in agents.values())
+    assert olaylar.count("assign") == 1 and olaylar.count("ack") == 1
+    kuyruk = {n: len(a.list_tasks()) for n, (a, _) in agents.items()}
+    assert sum(kuyruk.values()) == 1
 
 
 def test_kisa_gereksinim_reddedilir(system):
@@ -136,7 +138,7 @@ def test_panel_api_run_events_ve_ajanlar(panel_url):
     assert s.get(f"{panel_url}/system", timeout=10).json()["managed"] is True
     r = s.post(f"{panel_url}/run", json={"requirement": "Online kütüphane sistemi", "llm": "mock"},
                timeout=10)
-    assert r.status_code == 200 and r.json()["sent"] == 4
+    assert r.status_code == 200 and r.json()["sent"] == 1 and r.json()["waiting"] == 3
     olaylar = s.get(f"{panel_url}/events?after=0", timeout=5).json()
     assert any(e["kind"] == "assign" for e in olaylar)
     son = olaylar[-1]["id"]
@@ -144,7 +146,8 @@ def test_panel_api_run_events_ve_ajanlar(panel_url):
     ajanlar = {a["agent_name"]: a for a in s.get(f"{panel_url}/agents", timeout=5).json()}
     assert ajanlar["agent_melisa"]["endpoint"].startswith("http://127.0.0.1")
     gorevler = s.get(f"{panel_url}/tasks", timeout=5).json()
-    assert {g["assigned_agent"] for g in gorevler} == set(CATEGORIES)
+    # S3-07: yalnızca database görevi gönderildi; diğerleri bekliyor (atanmış ajan yok)
+    assert {g["assigned_agent"] for g in gorevler} == {"agent_esra", None}
 
 
 def test_panel_api_hatali_istekler(panel_url):

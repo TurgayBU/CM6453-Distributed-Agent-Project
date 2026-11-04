@@ -273,11 +273,13 @@ class ControlCenter:
                                              "müsait ajan yok (kapalı veya meşgul)")
             self.poll_once()
             self.events.add("run", f"Dağıtım bitti: {result['sent']} gönderildi, "
+                                   f"{result.get('waiting', 0)} bağımlılık bekliyor, "
                                    f"{result['failed']} başarısız")
             return {
                 "requirement_id": result["requirement_id"],
                 "llm": mode,
                 "sent": result["sent"],
+                "waiting": result.get("waiting", 0),
                 "failed": result["failed"],
                 "duration_ms": int((time.monotonic() - started) * 1000),
                 "routes": [self._route_view(t, r) for t, r in zip(tasks, result["routes"])],
@@ -299,6 +301,7 @@ class ControlCenter:
                            for c in (selection.candidates if selection else [])],
             "status": route["send_status"],
             "error": route["error"],
+            "waiting_for": route.get("waiting_for") or [],
         }
 
     def reset(self) -> dict:

@@ -55,3 +55,36 @@ def test_testing_waits_for_backend_and_frontend():
             t["status"] = "done"
     cats = [t["category"] for t in td.ready_tasks(tasks)]
     assert cats == ["frontend"]
+
+# ---------------------------------------------------------------- S3-07 doğrulama
+# Sprint 2 plan doğrulama kuralları: bilinen id, döngü yok,
+# backend -> database, testing -> başka iş.
+
+@pytest.mark.parametrize("degisiklik, mesaj", [
+    ({"database": ["testing"]}, "döngü"),           # database -> testing -> ... -> database
+    ({"backend": ["backend", "database"]}, "kendisine"),
+    ({"frontend": ["mobile"]}, "bilinmeyen"),
+    ({"backend": ["frontend"]}, "database"),        # backend database'e bağlı değil
+    ({"testing": []}, "başka işe"),
+])
+def test_gecersiz_bagimliliklar_reddedilir(degisiklik, mesaj):
+    tasks = _tasks()
+    for t in tasks:
+        if t["category"] in degisiklik:
+            t["depends_on"] = degisiklik[t["category"]]
+    with pytest.raises(td.DependencyError, match=mesaj):
+        td.add_dependencies(tasks)
+
+
+def test_llm_bagimliligi_gecerliyse_korunur():
+    tasks = _tasks()
+    tasks[0]["depends_on"] = ["database", "backend", "frontend"]   # testing
+    deps = {t["category"]: t["depends_on"] for t in td.add_dependencies(tasks)}
+    assert deps["testing"] == ["database", "backend", "frontend"]
+    assert deps["backend"] == ["database"]                         # varsayılan
+
+
+def test_eksik_bagimliliklar():
+    backend = {"category": "backend", "depends_on": ["database"]}
+    assert td.missing_dependencies(backend, set()) == ["database"]
+    assert td.missing_dependencies(backend, {"database"}) == []

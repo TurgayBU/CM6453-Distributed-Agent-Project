@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from shared.models import Task  # noqa: E402
 from agent_selector import select_agent  # noqa: E402
+from task_dependencies import missing_dependencies  # noqa: E402
 
 
 def mock_send(target_agent, payload):
@@ -25,7 +26,16 @@ def build_payload(task, title=""):
     }
 
 
-def dispatch(tasks, send=mock_send, agents=None, config=None):
+def dependencies_enforced(config=None):
+    """S3-07: bağımlılık sırası uygulanacak mı? (config.ENFORCE_TASK_DEPENDENCIES)"""
+    if config is None:
+        return True
+    if isinstance(config, dict):
+        return bool(config.get("ENFORCE_TASK_DEPENDENCIES", True))
+    return bool(getattr(config, "ENFORCE_TASK_DEPENDENCIES", True))
+
+
+def dispatch(tasks, send=mock_send, agents=None, config=None, completed=None):
     """break_down() çıktısını alır, her alt görevi yetenek puanına göre
     hedef ajana eşler, payload hazırlar, gönderir. Her görev için bir
     yönlendirme kaydı döndürür.
@@ -34,7 +44,17 @@ def dispatch(tasks, send=mock_send, agents=None, config=None):
              fırlatabilir; istisna mesajı rotanın `error` alanına yazılır.
     agents : aday ajan listesi (S2-05'te DB'den agent_registry ile gelir).
              None ise agent_selector.AGENT_PROFILES kullanılır.
+    completed : S3-07, tamamlanmış kategoriler (ör. {"database"}). Görevin
+             `depends_on` listesindeki işlerin hepsi bitmemişse görev
+             gönderilmez; ajanı seçilir ama rota "pending" olarak bekler
+             (`waiting_for` alanında eksik bağımlılıklar yazar).
+             Bekleyen görevler db_writer.save_result() ile bağımlılık
+             tamamlanınca distribution.dispatch_ready() ile gönderilir.
+
+    Rotalar `tasks` ile aynı sırada döner (save_run ve kontrol paneli zip'liyor).
     """
+    completed = set(completed or ())
+    enforce = dependencies_enforced(config)
     routes = []
     for t in tasks:
         category = t["category"]
@@ -55,6 +75,7 @@ def dispatch(tasks, send=mock_send, agents=None, config=None):
         )
 
         error = None
+        waiting_for = missing_dependencies(t, completed) if enforce else []
         if selection.agent_id is None:
             task.assigned_agent = None
             task.status = "failed"
@@ -63,6 +84,19 @@ def dispatch(tasks, send=mock_send, agents=None, config=None):
         else:
             task.assigned_agent = selection.agent_id
             payload = build_payload(task, t.get("title", ""))
+            if waiting_for:
+                # S3-07: bağımlılık bitmeden gönderme, sırasını beklesin
+                task.status = "pending"
+                routes.append({
+                    "task": task,
+                    "target_agent": task.assigned_agent,
+                    "payload": payload,
+                    "send_status": "pending",
+                    "error": None,
+                    "selection": selection,
+                    "waiting_for": waiting_for,
+                })
+                continue
             try:
                 ok = send(task.assigned_agent, payload)
                 task.status = "in_progress" if ok else "failed"
@@ -79,5 +113,6 @@ def dispatch(tasks, send=mock_send, agents=None, config=None):
             "send_status": "sent" if task.status == "in_progress" else "failed",
             "error": error,
             "selection": selection,
+            "waiting_for": [],
         })
     return routes

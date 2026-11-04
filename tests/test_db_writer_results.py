@@ -56,3 +56,13 @@ def test_save_result_unknown_task_raises(conn):
 def test_save_result_invalid_status_raises(conn):
     with pytest.raises(db_writer.DBWriteError):
         db_writer.save_result(conn, "t-1", "backend-agent", "m", "bitti")
+
+def test_model_verilmezse_ajanin_modeli_yazilir_ve_kod_sozlugu_json_olur(conn):
+    conn.execute("INSERT INTO agents (agent_name, category, model_name) "
+                 "VALUES ('agent_merve', 'backend', 'qwen2.5-coder:3b')")
+    db_writer.save_result(conn, "t-1", "agent_merve", None, "done",
+                          output={"backend/app.py": "print('hi')"}, attempts=2,
+                          summary="3 endpoint")
+    row = conn.execute(
+        "SELECT model_name, output, attempts, summary FROM task_results").fetchone()
+    assert row == ("qwen2.5-coder:3b", '{"backend/app.py": "print(\'hi\')"}', 2, "3 endpoint")
