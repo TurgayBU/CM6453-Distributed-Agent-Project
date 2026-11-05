@@ -13,6 +13,8 @@ Yalnızca Python standart kütüphanesi kullanır (pip install gerekmez).
 - GET  /api/prompts/<id>    tek bir kayıtlı hat
 - GET  /api/health          sağlık kontrolü
 - POST /api/results         S3-05: ajanın TASK_RESULT mesajı (görev done / failed olur)
+- GET  /api/progress        son gereksinimin yapım ilerlemesi (?requirement_id=N ile başkası)
+- GET  /api/output/<task_id> görevin ürettiği dosyalar (kod görüntüleyici için)
 
 Üretilen her hat generated/<requirement_id>.json olarak saklanır.
 Master Agent ileride bu dosyaları (veya API'yi) okuyup adımları sırayla çalıştırabilir.
@@ -41,6 +43,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "master-agent"))
 from shared import protocol  # noqa: E402
 from result_receiver import ResultError, receive_result  # noqa: E402
+from progress import requirement_progress, task_output  # noqa: E402
 WEB_DIR = PROJECT_ROOT / "web"
 DEFAULT_OUTPUT_DIR = SERVICE_DIR / "generated"
 DEFAULT_DB_PATH = PROJECT_ROOT / "worker-agents" / "database-agent" / "db" / "agents.db"
@@ -280,6 +283,30 @@ class RequirementHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/activities":
             return self._send_json(HTTPStatus.OK, self._list_activities())
+
+        if path == "/api/progress":
+            req_id = None
+            for part in query.split("&"):
+                if part.startswith("requirement_id=") and part[15:].isdigit():
+                    req_id = int(part[15:])
+            try:
+                with get_db_connection(self.db_path) as conn:
+                    data = requirement_progress(conn, req_id)
+            except sqlite3.Error as exc:
+                return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            # Henüz gereksinim yoksa boş cevap (panel "henüz yapım yok" der)
+            return self._send_json(HTTPStatus.OK, data or {"requirement": None, "steps": []})
+
+        if path.startswith("/api/output/"):
+            task_id = path.rsplit("/", 1)[-1]
+            try:
+                with get_db_connection(self.db_path) as conn:
+                    data = task_output(conn, task_id)
+            except sqlite3.Error as exc:
+                return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            if data is None:
+                return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Görev bulunamadı"})
+            return self._send_json(HTTPStatus.OK, data)
 
         if path == "/api/prompts":
             return self._send_json(HTTPStatus.OK, self._list_saved())

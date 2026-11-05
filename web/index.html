@@ -21,6 +21,9 @@
          Yüklenemezse sayfa yine çalışır: app.js içindeki renderIcons() bunu tolere eder. -->
     <script src="https://cdn.jsdelivr.net/npm/lucide@0.468.0/dist/umd/lucide.min.js"></script>
 
+    <!-- Kod renklendirme (yüklenemezse kod düz metin görünür) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+
     <style type="text/tailwindcss">
         @theme {
             --color-surface-900: var(--sf-900);
@@ -176,6 +179,29 @@
         ::-webkit-scrollbar-track { background: var(--scroll-track); }
         ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 3px; }
         ::-webkit-scrollbar-thumb:hover { background: #8b5cf6; }
+
+        /* Yapım ilerlemesi (progress.js) */
+        @keyframes stripes { from { background-position: 0 0; } to { background-position: 28px 0; } }
+        .seg-running {
+            background-color: #3b82f6;
+            background-image: linear-gradient(45deg, rgba(255,255,255,.28) 25%, transparent 25%, transparent 50%, rgba(255,255,255,.28) 50%, rgba(255,255,255,.28) 75%, transparent 75%, transparent);
+            background-size: 28px 28px;
+            animation: stripes 1s linear infinite;
+        }
+        .step-running { box-shadow: 0 0 0 1px rgba(59,130,246,.55), 0 0 18px rgba(59,130,246,.18); }
+        @media (prefers-reduced-motion: reduce) { .seg-running { animation: none; } }
+
+        /* Kod görüntüleyici: highlight.js sınıfları, tema renkleri değişkenden */
+        :root { --code-bg: #f8fafc; --code-ln: #9ca3af; --tk-kw: #7c3aed; --tk-str: #047857; --tk-num: #b45309; --tk-com: #6b7280; --tk-fn: #2563eb; --tk-type: #0e7490; }
+        html.dark { --code-bg: #0b0d15; --code-ln: #4b5563; --tk-kw: #c084fc; --tk-str: #6ee7b7; --tk-num: #fcd34d; --tk-com: #6b7280; --tk-fn: #60a5fa; --tk-type: #22d3ee; }
+        .code-view { background: var(--code-bg); }
+        .code-view .ln { color: var(--code-ln); user-select: none; }
+        .hljs-keyword, .hljs-built_in, .hljs-literal, .hljs-meta { color: var(--tk-kw); }
+        .hljs-string, .hljs-regexp { color: var(--tk-str); }
+        .hljs-number { color: var(--tk-num); }
+        .hljs-comment, .hljs-quote { color: var(--tk-com); font-style: italic; }
+        .hljs-title, .hljs-title.function_, .hljs-section { color: var(--tk-fn); }
+        .hljs-type, .hljs-title.class_, .hljs-attr, .hljs-attribute, .hljs-params { color: var(--tk-type); }
     </style>
 </head>
 
@@ -287,6 +313,42 @@
                     </div>
                     <p class="text-[11px] text-gray-500 mb-3">Master ile ajanlar arasındaki her protokol mesajı burada görünür.</p>
                     <div id="activity-feed" class="space-y-1.5 overflow-y-auto pr-1 flex-1" style="max-height: 520px;"></div>
+                </div>
+            </div>
+
+            <!-- Yapım ilerlemesi: son gereksinimin adımları ve ürettiği dosyalar (progress.js) -->
+            <div id="build-card" class="hidden glass-card rounded-xl p-5 sm:p-6 mb-8">
+                <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
+                    <div class="min-w-0">
+                        <h2 class="text-lg font-semibold flex items-center gap-2">
+                            <i data-lucide="hammer" class="w-5 h-5 text-accent-purple"></i>
+                            Yapım
+                            <span id="build-state" class="text-[11px] font-medium px-2 py-0.5 rounded-full"></span>
+                        </h2>
+                        <p id="build-requirement" class="text-xs text-gray-500 mt-1 truncate"></p>
+                    </div>
+                    <div class="flex items-center gap-4 text-xs text-gray-400 shrink-0">
+                        <span class="flex items-center gap-1.5"><i data-lucide="timer" class="w-3.5 h-3.5"></i><span id="build-elapsed" class="font-mono tabular-nums">0:00</span></span>
+                        <span id="build-count" class="font-medium"></span>
+                    </div>
+                </div>
+
+                <div id="build-bar" class="flex gap-1 h-2.5 mb-2" role="progressbar" aria-valuemin="0" aria-valuemax="100"></div>
+                <p id="build-now" class="text-xs text-gray-400 mb-5 min-h-[1rem]"></p>
+
+                <div id="build-pipeline" class="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr] items-stretch gap-2 md:gap-0 mb-6"></div>
+
+                <div class="border-t border-surface-600/50 pt-5">
+                    <div class="flex items-center justify-between mb-3">
+                        <h3 class="text-sm font-semibold flex items-center gap-2">
+                            <i data-lucide="folder-code" class="w-4 h-4 text-accent-cyan"></i>Üretilen dosyalar
+                        </h3>
+                        <span id="build-files-count" class="text-[11px] text-gray-500"></span>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-3">
+                        <div id="build-files" class="space-y-1"></div>
+                        <div id="build-viewer" class="min-w-0"></div>
+                    </div>
                 </div>
             </div>
 
@@ -429,7 +491,7 @@
     <footer class="border-t border-surface-600/30 mt-12">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3">
             <p class="text-xs text-gray-600">© 2026 CM6453 — Distributed Agent System</p>
-            <p class="text-xs text-gray-600">Sprint 2 · Tek komutla başlatma: <code class="font-mono">python3 start.py</code></p>
+            <p class="text-xs text-gray-600">Sprint 3 · Tek komutla başlatma: <code class="font-mono">python3 start.py</code></p>
         </div>
     </footer>
 
@@ -438,5 +500,6 @@
     <script src="js/api.js"></script>
     <script src="js/app.js"></script>
     <script src="js/control.js"></script>
+    <script src="js/progress.js"></script>
 </body>
 </html>

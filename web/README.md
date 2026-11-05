@@ -29,6 +29,8 @@ web/
 │   ├── mock-data.js    # Sahte veri katmanı
 │   ├── api.js          # API servis katmanı (mock/gerçek geçişi)
 │   ├── app.js          # Uygulama mantığı ve render fonksiyonları
+│   ├── control.js      # Görev ver, mesaj akışı, ajanları aç/kapat (start.py)
+│   ├── progress.js     # Yapım kartı: ilerleme çubuğu, adımlar, üretilen dosyalar
 │   └── requirements.js # Gereksinim formu → requirements-service
 └── README.md           # Bu dosya
 ```
@@ -40,6 +42,7 @@ web/
 | **Dashboard** | KPI kartları, ajan durum kartları, son aktiviteler |
 | **Ajan Durum İzleme (S2-07)** | Gerçek API ve SQLite entegrasyonu, 5 sn anlık otomatik yenileme (polling), canlı durum rozeti ve etkileşimli durum değiştirici |
 | **Gereksinim** | Proje gereksinimi formu (S1-04); `requirements.html` sekme içinde açılır, prompt'ları `requirements-service` üretir |
+| **Yapım (S3)** | Son gereksinimin canlı ilerlemesi: adım adım çubuk, database → backend → frontend + testing akışı (çalışan ajan, süre, deneme sayısı, hata), ajanların ürettiği dosyalar renklendirilmiş kod olarak; kopyala / indir. Veri: `GET /api/progress`, `GET /api/output/<task_id>` |
 | **Görev Yönetimi** | Filtrelenebilir görev tablosu (Bekleyen / Devam Eden / Tamamlanan / Başarısız) |
 | **Responsive** | Masaüstü, tablet ve mobil uyumlu |
 | **Akıllı Fallback** | Backend çevrimdışı olduğunda otomatik mock moda geçer, sayfa asla kırılmaz |
