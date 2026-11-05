@@ -364,7 +364,8 @@ def gorev_durumlari(db_path):
 def test_uctan_uca_gorev_tamamlanir_ve_ajan_cevrimici_olur(sistem, db_path):
     cc, api = sistem
     sonuc = cc.run("Online kütüphane sistemi geliştir", mode="mock")
-    assert sonuc["sent"] == 4
+    # S3-07: önce yalnızca database gider; diğerleri sonuç geldikçe sırayla gönderilir
+    assert sonuc["sent"] == 1 and sonuc["waiting"] == 3
     assert bekle(lambda: set(gorev_durumlari(db_path).values()) == {"done"})
     olaylar = [e for e in cc.events.since(0) if e["kind"] == "result"]
     assert len(olaylar) == 4 and all(e["detail"]["status"] == "done" for e in olaylar)
@@ -380,16 +381,44 @@ def test_uctan_uca_gorev_tamamlanir_ve_ajan_cevrimici_olur(sistem, db_path):
 
 def test_uctan_uca_rol_yoksa_gorev_failed_olur(sistem, db_path):
     cc, _ = sistem
-    for local in cc.local.values():  # gerçek mod; roller sahte: sadece backend'in rolü var
-        local.runner.role_loader = lambda c: (SimpleNamespace(run=lambda t, ctx, llm: {
-            "status": "done", "files": {"backend/app.py": "print(1)"}}) if c == "backend" else None)
+    backend_context = {}
+
+    def rol(category):  # gerçek mod; roller sahte: sadece database ve backend'in rolü var
+        if category == "database":
+            return SimpleNamespace(run=lambda t, ctx, llm: {
+                "status": "done", "files": {"database/schema.sql": "CREATE TABLE books (id INT);"}})
+        if category == "backend":
+            def run(t, ctx, llm):
+                backend_context.update(ctx)
+                return {"status": "done", "files": {"backend/app.py": "print(1)"}}
+            return SimpleNamespace(run=run)
+        return None
+
+    for local in cc.local.values():
+        local.runner.role_loader = rol
         local.runner.llm_factory = lambda model: None
     cc.run("Online kütüphane sistemi geliştir", mode="ollama_yok")
-    assert bekle(lambda: len(set(gorev_durumlari(db_path).values()) - {"in_progress"}) == 2
-                 and "in_progress" not in gorev_durumlari(db_path).values())
+    assert bekle(lambda: not ({"in_progress", "pending"} & set(gorev_durumlari(db_path).values())))
     durumlar = gorev_durumlari(db_path)
-    assert durumlar["backend"] == "done"
-    assert {durumlar[c] for c in ("frontend", "database", "testing")} == {"failed"}
+    assert durumlar["database"] == "done" and durumlar["backend"] == "done"
+    assert durumlar["frontend"] == "failed" and durumlar["testing"] == "failed"
+    # S3-05 + S3-07: backend, database'in ürettiği şemayı ve gereksinimi context ile aldı
+    assert backend_context["files"]["database/schema.sql"].startswith("CREATE TABLE")
+    assert backend_context["requirement"] == "Online kütüphane sistemi geliştir"
+    assert backend_context["llm"] == "ollama_yok"
+
+
+def test_uctan_uca_database_basarisizsa_zincir_durur(sistem, db_path):
+    cc, _ = sistem
+    for local in cc.local.values():  # hiçbir rol yok: database failed olur
+        local.runner.role_loader = lambda c: None
+        local.runner.llm_factory = lambda model: None
+    cc.run("Online kütüphane sistemi geliştir", mode="ollama_yok")
+    assert bekle(lambda: set(gorev_durumlari(db_path).values()) == {"failed"})
+    with sqlite3.connect(db_path) as conn:
+        hatalar = dict(conn.execute(
+            "SELECT t.category, tr.error_message FROM tasks t JOIN task_routing tr ON tr.task_id = t.id"))
+    assert "Bağımlı olduğu görev başarısız oldu" in hatalar["backend"]
 
 
 def test_api_results_hatali_istekleri_reddeder(sistem):

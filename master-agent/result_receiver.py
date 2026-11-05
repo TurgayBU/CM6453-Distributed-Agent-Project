@@ -32,9 +32,12 @@ FINISHED = ("done", "failed")
 class ResultError(Exception):
     """Sonuç kabul edilemedi; `status` HTTP yanıt kodudur."""
 
-    def __init__(self, message: str, status: int = 400) -> None:
+    def __init__(self, message: str, status: int = 400, not_yet_sent: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        # S3-07: görev "pending" ve gönderimi henüz kaydedilmemiş olabilir
+        # (ajan, Master kaydı bitirmeden sonucu gönderdi); çağıran bekletebilir
+        self.not_yet_sent = not_yet_sent
 
 
 def receive_result(conn, message: dict) -> dict:
@@ -70,7 +73,8 @@ def receive_result(conn, message: dict) -> dict:
         return {**info, "recorded": False, "status": task_status,
                 "reason": f"Görev zaten '{task_status}'; tekrar ya da geç gelen sonuç yok sayıldı"}
     if dispatch != "sent":
-        raise ResultError(f"Görev ajana gönderilmemiş (gönderim durumu: {dispatch})", 409)
+        raise ResultError(f"Görev ajana gönderilmemiş (gönderim durumu: {dispatch})", 409,
+                          not_yet_sent=(dispatch == "pending"))
 
     conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (msg["status"], task_row))
     if msg["status"] == "failed":

@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 from shared import config  # noqa: E402
 from agent_client import DispatchError, HttpAgentClient  # noqa: E402
 from agent_status import check_agent, update_status  # noqa: E402
-from distribution import distribute  # noqa: E402
+from distribution import distribute, handle_result as save_and_dispatch_ready  # noqa: E402
+from db_writer import _fail_dependents  # noqa: E402
 from task_breakdown import break_down  # noqa: E402
 from agent_server import WorkerAgent, make_server  # noqa: E402
 from result_receiver import ResultError, expire_overdue, receive_result  # noqa: E402
@@ -147,9 +148,12 @@ class ControlCenter:
         self.last_seen: dict[str, str] = {}
         self._llm_factory = llm_factory
         self._run_lock = threading.Lock()
+        # S3-05 + S3-07: her gereksinimin gönderim istemcisi (LLM modu context'inde);
+        # bağımlı görevler sonuç gelince aynı istemciyle gönderilir
+        self._clients: dict = {}
         # S3-05: dağıtım sürerken (görevler DB'ye yazılmadan) gelen sonuçlar
         self._early_lock = threading.Lock()
-        self._distributing = False
+        self._distributing = 0  # sürmekte olan dağıtım sayısı (run + bağımlı görev gönderimi)
         self._early_results: list[dict] = []
         self._stop = threading.Event()
         self._poller: Optional[threading.Thread] = None
@@ -266,12 +270,12 @@ class ControlCenter:
         Hatalı mesajda protocol.ProtocolError / result_receiver.ResultError fırlatır.
 
         Ajan görevi çok hızlı bitirirse (ör. Ollama kapalı) sonucu, Master görevleri
-        DB'ye yazmadan gelebilir. Dağıtım sürerken bilinmeyen görevin sonucu bekletilir
-        ve run() kaydı bitirince işlenir."""
+        DB'ye yazmadan gelebilir. Dağıtım sürerken bilinmeyen (ya da gönderimi henüz
+        kaydedilmemiş bekleyen) görevin sonucu bekletilir ve kayıt bitince işlenir."""
         try:
             return self._record_result(message)
         except ResultError as exc:
-            if exc.status != 404:
+            if exc.status != 404 and not exc.not_yet_sent:
                 raise
             with self._early_lock:
                 if self._distributing:
@@ -299,13 +303,52 @@ class ControlCenter:
         # Görev bitti: ajanın gerçek durumu (kuyruk boşsa online) bir sonraki yoklamada
         # DB'ye yeniden yazılsın. DB'deki "busy" başka bir süreçten (main.py) gelmiş olabilir.
         self.status.pop(agent, None)
-        # S3-06 (dosyaları proje klasörüne yazma) ve S3-07 (task_results kaydı,
-        # bağımlı görevleri gönderme) bu noktaya bağlanacak.
+        if info["recorded"]:
+            info["dispatched"] = self._continue_chain(message, info)
+        # S3-06 (dosyaları proje klasörüne yazma) bu noktaya bağlanacak.
         return info
+
+    def _client_for(self, requirement_id) -> "_LoggingClient":
+        client = self._clients.get(requirement_id)
+        if client is None:  # ör. sistem yeniden başlatıldıktan sonra gelen sonuç
+            client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT)
+        return client
+
+    def _continue_chain(self, message: dict, info: dict) -> list:
+        """S3-07: sonucu task_results'a yazar; başarısızsa bekleyen bağımlı görevleri
+        failed yapar, başarılıysa sırası gelen görevleri önceki çıktılarla gönderir."""
+        self._begin_distributing()
+        try:
+            with self._connect() as conn:
+                saved = save_and_dispatch_ready(conn, message,
+                                                send=self._client_for(info["requirement_id"]))
+        finally:
+            self._finish_distributing()
+        if saved["blocked"]:
+            self.events.add("error", f"{info['category']} başarısız olduğu için "
+                                     f"{len(saved['blocked'])} bağımlı görev çalıştırılmayacak",
+                            task_id=info["task_id"])
+        for item in saved["dispatched"]:
+            if item["send_status"] == "sent":
+                self.events.add("run", f"Sıra {item['category']} görevinde: önceki çıktılarla "
+                                       f"{item['agent_name']} ajanına gönderildi",
+                                agent=item["agent_name"], task_id=item["task_id"])
+            else:
+                self.events.add("error", f"{item['category']} görevi gönderilemedi: {item['error']}",
+                                agent=item["agent_name"], task_id=item["task_id"])
+        if saved["dispatched"]:
+            self.poll_once()
+        return saved["dispatched"]
+
+    def _begin_distributing(self) -> None:
+        with self._early_lock:
+            self._distributing += 1
 
     def _finish_distributing(self) -> None:
         with self._early_lock:
-            self._distributing = False
+            self._distributing -= 1
+            if self._distributing:
+                return  # başka bir gönderim sürüyor; erken sonuçları o bitince işle
             early, self._early_results = self._early_results, []
         for message in early:
             try:
@@ -317,6 +360,13 @@ class ControlCenter:
     def check_timeouts(self) -> list[dict]:
         with self._connect() as conn:
             expired = expire_overdue(conn, self.task_timeout)
+            for item in expired:  # S3-07: zaman aşımına uğrayanı bekleyenler de failed olur
+                row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
+                                   (item["task_id"],)).fetchone()
+                if row:
+                    item["blocked"] = _fail_dependents(conn, row[0])
+            if expired:
+                conn.commit()
         for item in expired:
             self.events.add("error", f"{item['category']} görevi başarısız: {item['error']} "
                                      f"({item['agent_name']})",
@@ -356,12 +406,12 @@ class ControlCenter:
             # S3-05: ajan görevi çalıştırırken gereksinimi ve LLM modunu bilsin
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
                                     context={"requirement": text, "llm": mode})
-            with self._early_lock:
-                self._distributing = True
+            self._begin_distributing()
             try:
                 with self._connect() as conn:
                     result = distribute(conn, text, tasks, send=client, endpoints=self.endpoints,
                                         config=config)
+                self._clients[result["requirement_id"]] = client
             finally:
                 self._finish_distributing()
             for route in result["routes"]:
