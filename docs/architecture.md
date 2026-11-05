@@ -10,7 +10,7 @@ flowchart TD
     M -->|POST /task: TASK_ASSIGN| W[Worker Agents]
     W -->|TASK_ACK: accepted / rejected| M
     M -->|GET /heartbeat| W
-    M --> DB[(SQLite: requirements, tasks, task_routing, agents)]
+    M --> DB[(SQLite: requirements, tasks, task_routing, task_dependencies, task_results, agents)]
     DB --> UI[Dashboard: requirements-service + web]
 ```
 
@@ -39,7 +39,7 @@ Every worker runs `worker-agents/common/agent_server.py`. In Sprint 2 the agent 
 
 ### Database (`worker-agents/database-agent/db/`)
 
-SQLite with four tables: `requirements`, `agents` (status + capability scores), `tasks`, `task_routing`.
+SQLite with six tables: `requirements`, `agents` (status + capability scores), `tasks`, `task_routing`, `task_dependencies` (which task waits for which, S3-07) and `task_results` (produced code, done/failed, agent, model, file path, start/finish time and duration, S3-07).
 
 ### Task Queue
 

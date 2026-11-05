@@ -2,6 +2,7 @@ import json
 import math
 
 from prompts import build_prompt
+from task_dependencies import DependencyError, add_dependencies
 
 CATEGORIES = ("frontend", "backend", "database", "testing")
 CAPABILITIES = ("coding", "reasoning", "context")
@@ -57,6 +58,11 @@ def _dogrula(tasks):
         if abs(total - 1.0) > WEIGHT_TOLERANCE:
             return False
 
+        # S3-07: LLM depends_on verdiyse en azından liste olmalı
+        # (içeriğini task_dependencies.add_dependencies() kontrol eder)
+        if "depends_on" in t and not isinstance(t["depends_on"], list):
+            return False
+
         bulunan.add(t["category"])
     return bulunan == set(CATEGORIES)
 
@@ -70,5 +76,8 @@ def break_down(llm, requirement, max_retries=3):
         except (json.JSONDecodeError, KeyError, TypeError):
             continue  # bozuk JSON, tekrar dene
         if _dogrula(tasks):
-            return tasks
+            try:
+                return add_dependencies(tasks)  # S3-07
+            except DependencyError:
+                continue  # LLM'in bağımlılıkları tutarsız (ör. döngü), tekrar dene
     raise ValueError("LLM geçerli bir alt görev listesi üretemedi")

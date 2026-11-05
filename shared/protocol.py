@@ -69,8 +69,11 @@ def make_task_assign(task_id: str, category: str, title: str, description: str,
                      context: Optional[dict] = None) -> dict:
     """Master'ın ajana gönderdiği görev atama mesajı.
 
-    context (S3-05, isteğe bağlı): gereksinim metni, LLM modu ve önceki
-    görevlerin ürettiği dosyalar gibi görevi çalıştırmak için gereken bilgi."""
+    context (S3-05/S3-07, isteğe bağlı): görevi çalıştırmak için gereken bilgi, ör.
+        {"requirement": "...", "llm": "ollama"|"mock",
+         "files": {"database/schema.sql": "CREATE ..."},
+         "outputs": {"database": {"status": "done", "file_path": ..., "summary": ...}}}
+    """
     msg = _base(TASK_ASSIGN)
     msg.update({
         "task_id": str(task_id),

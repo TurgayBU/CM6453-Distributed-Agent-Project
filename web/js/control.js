@@ -257,14 +257,19 @@ function renderRunResult(result) {
         .map((r) => {
             const cat = CATEGORY_STYLE[r.category] || { label: r.category, icon: "bot", color: "text-gray-400" };
             const sent = r.status === "sent";
-            const agentCell = sent
+            const agentCell = (sent || r.status === "pending")
                 ? `<span class="font-mono text-gray-200">${escapeHtml(r.agent)}</span>
                    <span class="text-[10px] text-gray-500 ml-1">skor ${r.score?.toFixed(1)}</span>`
                 : `<span class="text-gray-500">—</span>`;
-            const statusCell = sent
+            const waiting = r.status === "pending";
+            const statusCell = waiting
+                ? `<span class="inline-flex text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400">Bekliyor</span>`
+                : sent
                 ? `<span class="inline-flex text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">Gönderildi</span>`
                 : `<span class="inline-flex text-[11px] font-medium px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-400">Başarısız</span>`;
-            const why = sent
+            const why = waiting
+                ? `<p class="text-[11px] text-amber-300/90 mt-1">\u00d6nce bitmeli: ${escapeHtml((r.waiting_for || []).join(", "))}</p>`
+                : sent
                 ? ""
                 : `<p class="text-[11px] text-rose-300/90 mt-1">${escapeHtml(friendlyError(r.error))}</p>`;
             return `
@@ -282,7 +287,7 @@ function renderRunResult(result) {
     document.getElementById("run-result").innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
             <p class="text-sm"><span class="text-emerald-400 font-semibold">${result.sent} gönderildi</span>
-               ${result.failed ? `· <span class="text-rose-400 font-semibold">${result.failed} başarısız</span>` : ""}
+               ${result.waiting ? `&middot; <span class="text-amber-400 font-semibold">${result.waiting} bekliyor</span> ` : ""}${result.failed ? `· <span class="text-rose-400 font-semibold">${result.failed} başarısız</span>` : ""}
                <span class="text-gray-500 text-xs ml-1">(${llmLabel}, ${(result.duration_ms / 1000).toFixed(1)} sn)</span></p>
             <p class="text-[11px] text-gray-500">C = coding · R = reasoning · X = context ağırlığı</p>
         </div>

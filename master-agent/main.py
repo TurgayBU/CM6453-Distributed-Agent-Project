@@ -102,7 +102,12 @@ def print_routes(routes: list) -> None:
     print(f"{'Kategori':<10} {'Ajan':<14} {'Durum':<7} Başlık / Hata")
     for r in routes:
         task = r["task"]
-        extra = r["payload"].get("title", "") if r["send_status"] == "sent" else (r["error"] or "")
+        if r["send_status"] == "sent":
+            extra = r["payload"].get("title", "")
+        elif r["send_status"] == "pending":  # S3-07: bağımlılığını bekliyor
+            extra = "bekliyor: " + ", ".join(r.get("waiting_for") or [])
+        else:
+            extra = r["error"] or ""
         print(f"{task.task_type:<10} {str(r['target_agent']):<14} {r['send_status']:<7} {extra}")
 
 

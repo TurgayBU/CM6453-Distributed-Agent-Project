@@ -31,5 +31,8 @@ def test_break_down_ve_dispatch_baglandi():
     assert len(tasks) == 4
     routes = agent.dispatch(tasks)
     assert len(routes) == 4
-    assert all(r["send_status"] == "sent" for r in routes)
+    # S3-07: önce sadece database gönderilir, diğerleri bağımlılığını bekler
+    durum = {r["task"].task_type: r["send_status"] for r in routes}
+    assert durum == {"database": "sent", "backend": "pending",
+                     "frontend": "pending", "testing": "pending"}
     assert agent.state == "done"
