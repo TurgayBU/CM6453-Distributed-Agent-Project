@@ -77,3 +77,52 @@ CREATE TABLE IF NOT EXISTS task_routing (
     FOREIGN KEY (agent_id)
         REFERENCES agents(id)
 );
+
+-- S3-07: Stores the result of each executed task (output, status, agent/model).
+CREATE TABLE IF NOT EXISTS task_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    agent_id INTEGER NOT NULL,
+    model_name TEXT,
+    result_status TEXT NOT NULL
+        CHECK (result_status IN ('done', 'failed')),
+    output TEXT,            -- produced code (plain text or JSON {"path": "code"})
+    error_message TEXT,
+    attempts INTEGER
+        CHECK (attempts IS NULL OR attempts >= 1),
+    summary TEXT,
+    file_path TEXT,         -- produced file(s), e.g. backend/app.py
+    started_at TIMESTAMP,   -- when the task was sent to the agent
+    finished_at TIMESTAMP,  -- when the result arrived
+    duration_seconds REAL
+        CHECK (duration_seconds IS NULL OR duration_seconds >= 0),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (task_id)
+        REFERENCES tasks(id)
+        ON DELETE CASCADE,
+
+    FOREIGN KEY (agent_id)
+        REFERENCES agents(id)
+);
+
+-- S3-07: Which task must finish before which (e.g. backend -> database).
+-- A task is dispatched only after every task it depends on is 'done'.
+CREATE TABLE IF NOT EXISTS task_dependencies (
+    task_id INTEGER NOT NULL,
+    depends_on_task_id INTEGER NOT NULL,
+
+    PRIMARY KEY (task_id, depends_on_task_id),
+    CHECK (task_id <> depends_on_task_id),
+
+    FOREIGN KEY (task_id)
+        REFERENCES tasks(id)
+        ON DELETE CASCADE,
+
+    FOREIGN KEY (depends_on_task_id)
+        REFERENCES tasks(id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_results_task ON task_results(task_id);
+CREATE INDEX IF NOT EXISTS idx_task_dependencies_parent ON task_dependencies(depends_on_task_id);

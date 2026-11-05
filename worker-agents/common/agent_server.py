@@ -8,10 +8,14 @@ mesajlarla konuşur:
     GET  /heartbeat     -> HEARTBEAT mesajı (ajan ayakta mı, online/busy)
     POST /task          <- TASK_ASSIGN, yanıt TASK_ACK (kabul / ret)
     GET  /tasks         -> ajan kuyruğundaki görevler (izleme / debug)
-    POST /tasks/clear   -> kuyruğu boşaltır (Sprint 3'te görev çalıştırıcı gelene kadar)
+    GET  /results       -> ajanın son ürettiği TASK_RESULT mesajları (debug)
+    POST /tasks/clear   -> kuyruğu boşaltır
 
-Görevlerin LLM ile gerçekten çalıştırılması Sprint 3 kapsamındadır; bu sprintte
-ajan görevi doğrular, kuyruğa alır ve durumunu "busy" olarak bildirir.
+S3-05: Ajan görevi kuyruğa aldıktan sonra arka plandaki görev çalıştırıcı
+(task_runner.TaskRunner) görevi sırayla işler: rolün prompt'unu kurar, ajanın
+modelini çağırır, çıktıyı kontrol eder ve sonucu TASK_RESULT mesajıyla
+Master'a (POST {master_url}/api/results) gönderir. Görev kuyruktan ancak
+sonuç gönderildikten sonra çıkar; kuyruk boşalınca ajan tekrar "online" olur.
 
 Çalıştırma:
     python worker-agents/common/agent_server.py --name agent_melisa \
@@ -23,7 +27,7 @@ import json
 import logging
 import sys
 import threading
-import time
+from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -50,7 +54,9 @@ class WorkerAgent:
         self.model_name = model_name
         self.max_queue = max_queue
         self.queue: list[dict] = []
+        self.results: deque = deque(maxlen=20)  # son TASK_RESULT mesajları (S3-05)
         self._lock = threading.Lock()
+        self._has_work = threading.Condition(self._lock)
 
     @property
     def status(self) -> str:
@@ -88,12 +94,36 @@ class WorkerAgent:
                     reason=f"Kuyruk dolu ({self.max_queue} görev)",
                 )
             self.queue.append(msg)
+            self._has_work.notify_all()
         logger.info("%s görevi kabul etti: %s", self.name, task_id)
         return protocol.make_task_ack(task_id, self.name, accepted=True)
 
     def list_tasks(self) -> list[dict]:
         with self._lock:
             return list(self.queue)
+
+    def next_task(self, timeout: Optional[float] = None) -> Optional[dict]:
+        """S3-05: Sıradaki görevi döndürür ama kuyruktan çıkarmaz (görev çalışırken
+        ajan "busy" görünsün). Kuyruk boşsa en fazla `timeout` saniye bekler."""
+        with self._has_work:
+            if not self.queue:
+                self._has_work.wait(timeout)
+            return dict(self.queue[0]) if self.queue else None
+
+    def finish_task(self, task_id: str, result: Optional[dict] = None) -> bool:
+        """S3-05: Bitmiş görevi kuyruktan çıkarır, sonucu son sonuçlar listesine ekler."""
+        with self._lock:
+            if result is not None:
+                self.results.append(result)
+            for i, t in enumerate(self.queue):
+                if t["task_id"] == task_id:
+                    del self.queue[i]
+                    return True
+            return False
+
+    def list_results(self) -> list[dict]:
+        with self._lock:
+            return list(self.results)
 
     def clear(self) -> int:
         with self._lock:
@@ -125,6 +155,9 @@ def make_handler(agent: WorkerAgent):
                 return self._send(HTTPStatus.OK, agent.heartbeat())
             if path == "/tasks":
                 return self._send(HTTPStatus.OK, {"agent_name": agent.name, "tasks": agent.list_tasks()})
+            if path == "/results":
+                return self._send(HTTPStatus.OK, {"agent_name": agent.name,
+                                                  "results": agent.list_results()})
             return self._send(HTTPStatus.NOT_FOUND, {"error": "Bilinmeyen endpoint"})
 
         def do_POST(self):  # noqa: N802
@@ -203,8 +236,13 @@ def main(argv=None) -> None:
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--model", default=None, help="Ajanın kullandığı Ollama modeli")
     p.add_argument("--master-url", default=None,
-                   help="Verilirse durum düzenli olarak Master'a bildirilir")
+                   help="Verilirse durum düzenli olarak Master'a bildirilir ve görev "
+                        "sonuçları (TASK_RESULT) POST {master-url}/api/results adresine gönderilir")
+    p.add_argument("--ollama", default=config.OLLAMA_HOST,
+                   help="Ajanın modelini çalıştıran Ollama adresi")
     args = p.parse_args(argv)
+
+    from task_runner import TaskRunner, ollama_llm_factory
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     agent = WorkerAgent(args.name, args.category, model_name=args.model)
@@ -213,12 +251,19 @@ def main(argv=None) -> None:
     if args.master_url:
         sender = HeartbeatSender(agent, args.master_url, interval=config.HEARTBEAT_INTERVAL)
         sender.start()
+    else:
+        print("Uyarı: --master-url verilmedi; görev sonuçları Master'a gönderilmeyecek "
+              "(GET /results ile görülebilir).")
+    runner = TaskRunner(agent, master_url=args.master_url,
+                        llm_factory=ollama_llm_factory(args.ollama))
+    runner.start()
     print(f"{agent.name} ({agent.category}) dinliyor: http://{args.host}:{server.server_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nKapatılıyor...")
     finally:
+        runner.stop()
         if sender:
             sender.stop()
         server.server_close()

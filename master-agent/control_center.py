@@ -4,8 +4,10 @@ Kontrol merkezi: tüm sistemi tek süreçte yönetir (start.py ve web paneli iç
 - Yerel worker ajanları başlatır / durdurur (agent_server.py)
 - Ajanların /heartbeat adresini sürekli yoklar, durum değişikliklerini DB'ye yazar
 - Panelden gelen gereksinimi böler ve gerçek HTTP ile ajanlara dağıtır (S2-05)
-- Her protokol mesajını (TASK_ASSIGN, TASK_ACK, durum değişimi) bir olay
-  akışına kaydeder; panel bu akışı canlı gösterir
+- Her protokol mesajını (TASK_ASSIGN, TASK_ACK, TASK_RESULT, durum değişimi)
+  bir olay akışına kaydeder; panel bu akışı canlı gösterir
+- S3-05: ajanlardan gelen TASK_RESULT'ı işler (handle_result) ve
+  config.TASK_TIMEOUT içinde sonucu gelmeyen görevleri "failed" sayar
 """
 import logging
 import sqlite3
@@ -26,9 +28,12 @@ sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 from shared import config  # noqa: E402
 from agent_client import DispatchError, HttpAgentClient  # noqa: E402
 from agent_status import check_agent, update_status  # noqa: E402
-from distribution import distribute  # noqa: E402
+from distribution import distribute, handle_result as save_and_dispatch_ready  # noqa: E402
+from db_writer import _fail_dependents  # noqa: E402
 from task_breakdown import break_down  # noqa: E402
 from agent_server import WorkerAgent, make_server  # noqa: E402
+from result_receiver import ResultError, expire_overdue, receive_result  # noqa: E402
+from task_runner import TaskRunner, ollama_llm_factory  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +67,16 @@ class EventLog:
 
 
 class LocalAgent:
-    """Bu bilgisayarda çalışan bir worker ajan sunucusu."""
+    """Bu bilgisayarda çalışan bir worker ajan sunucusu ve görev çalıştırıcısı (S3-05)."""
 
-    def __init__(self, name: str, category: str, model: Optional[str], url: str) -> None:
+    def __init__(self, name: str, category: str, model: Optional[str], url: str,
+                 master_url: Optional[str] = None) -> None:
         self.name, self.category, self.model, self.url = name, category, model, url
+        self.master_url = master_url
         self.port = urlparse(url).port
         self.agent: Optional[WorkerAgent] = None
         self.server = None
+        self.runner: Optional[TaskRunner] = None
 
     @property
     def running(self) -> bool:
@@ -80,10 +88,17 @@ class LocalAgent:
         self.agent = WorkerAgent(self.name, self.category, model_name=self.model)
         self.server = make_server(self.agent, "0.0.0.0", self.port)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # Sonuçlar diğer bilgisayarlardaki ajanlarla aynı yoldan, HTTP ile gelir
+        self.runner = TaskRunner(self.agent, master_url=self.master_url,
+                                 llm_factory=ollama_llm_factory(config.OLLAMA_HOST))
+        self.runner.start()
 
     def stop(self) -> None:
         if not self.running:
             return
+        if self.runner:
+            self.runner.stop()
+            self.runner = None
         self.server.shutdown()
         self.server.server_close()
         self.server = None
@@ -115,8 +130,16 @@ class _LoggingClient(HttpAgentClient):
 
 class ControlCenter:
     def __init__(self, db_path: Path, endpoints: Optional[dict] = None,
-                 poll_interval: float = 2.0, llm_factory: Optional[Callable] = None) -> None:
+                 poll_interval: float = 2.0, llm_factory: Optional[Callable] = None,
+                 master_url: Optional[str] = None,
+                 task_timeout: Optional[float] = None) -> None:
+        """master_url : yerel ajanların TASK_RESULT göndereceği panel adresi
+                        (ör. http://127.0.0.1:8000); start.py verir.
+        task_timeout : sonucu bu kadar saniyede gelmeyen görev "failed" olur
+                        (varsayılan config.TASK_TIMEOUT)."""
         self.db_path = Path(db_path)
+        self.master_url = master_url
+        self.task_timeout = task_timeout if task_timeout is not None else config.TASK_TIMEOUT
         self.endpoints = dict(endpoints if endpoints is not None else config.AGENT_ENDPOINTS)
         self.poll_interval = poll_interval
         self.events = EventLog()
@@ -125,6 +148,13 @@ class ControlCenter:
         self.last_seen: dict[str, str] = {}
         self._llm_factory = llm_factory
         self._run_lock = threading.Lock()
+        # S3-05 + S3-07: her gereksinimin gönderim istemcisi (LLM modu context'inde);
+        # bağımlı görevler sonuç gelince aynı istemciyle gönderilir
+        self._clients: dict = {}
+        # S3-05: dağıtım sürerken (görevler DB'ye yazılmadan) gelen sonuçlar
+        self._early_lock = threading.Lock()
+        self._distributing = 0  # sürmekte olan dağıtım sayısı (run + bağımlı görev gönderimi)
+        self._early_results: list[dict] = []
         self._stop = threading.Event()
         self._poller: Optional[threading.Thread] = None
 
@@ -152,7 +182,7 @@ class ControlCenter:
             category, model = info.get(name, (None, None))
             if category not in WORKER_CATEGORIES:
                 continue
-            local = LocalAgent(name, category, model, url)
+            local = LocalAgent(name, category, model, url, master_url=self.master_url)
             try:
                 local.start()
             except OSError as exc:
@@ -227,11 +257,121 @@ class ControlCenter:
             while not self._stop.is_set():
                 try:
                     self.poll_once()
+                    self.check_timeouts()
                 except Exception as exc:  # izleme döngüsü hiçbir hatada durmasın
                     logger.warning("Heartbeat yoklaması başarısız: %s", exc)
                 self._stop.wait(self.poll_interval)
         self._poller = threading.Thread(target=loop, daemon=True)
         self._poller.start()
+
+    # ---------- görev sonuçları (S3-05) ----------
+    def handle_result(self, message: dict) -> dict:
+        """POST /api/results ile gelen TASK_RESULT'ı işler ve mesaj akışına ekler.
+        Hatalı mesajda protocol.ProtocolError / result_receiver.ResultError fırlatır.
+
+        Ajan görevi çok hızlı bitirirse (ör. Ollama kapalı) sonucu, Master görevleri
+        DB'ye yazmadan gelebilir. Dağıtım sürerken bilinmeyen (ya da gönderimi henüz
+        kaydedilmemiş bekleyen) görevin sonucu bekletilir ve kayıt bitince işlenir."""
+        try:
+            return self._record_result(message)
+        except ResultError as exc:
+            if exc.status != 404 and not exc.not_yet_sent:
+                raise
+            with self._early_lock:
+                if self._distributing:
+                    self._early_results.append(message)
+                    return {"recorded": False, "queued": True, "task_id": message.get("task_id"),
+                            "reason": "Dağıtım sürüyor; sonuç görev kaydedilince işlenecek"}
+            return self._record_result(message)  # bu arada kaydedilmiş olabilir
+
+    def _record_result(self, message: dict) -> dict:
+        with self._connect() as conn:
+            info = receive_result(conn, message)
+        agent, category = info["agent_name"], info["category"]
+        if not info["recorded"]:
+            self.events.add("system", f"TASK_RESULT ← {agent}: {category} için {info['reason']}",
+                            agent=agent, task_id=info["task_id"])
+        elif info["status"] == "done":
+            text = info["summary"] or (", ".join(info["files"]) or "çıktı yok")
+            self.events.add("result", f"TASK_RESULT ← {agent}: {category} tamamlandı ({text})",
+                            agent=agent, task_id=info["task_id"], status="done",
+                            files=info["files"], duration_ms=info["duration_ms"])
+        else:
+            self.events.add("result", f"TASK_RESULT ← {agent}: {category} başarısız: {info['error']}",
+                            agent=agent, task_id=info["task_id"], status="failed",
+                            duration_ms=info["duration_ms"])
+        # Görev bitti: ajanın gerçek durumu (kuyruk boşsa online) bir sonraki yoklamada
+        # DB'ye yeniden yazılsın. DB'deki "busy" başka bir süreçten (main.py) gelmiş olabilir.
+        self.status.pop(agent, None)
+        if info["recorded"]:
+            info["dispatched"] = self._continue_chain(message, info)
+        # S3-06 (dosyaları proje klasörüne yazma) bu noktaya bağlanacak.
+        return info
+
+    def _client_for(self, requirement_id) -> "_LoggingClient":
+        client = self._clients.get(requirement_id)
+        if client is None:  # ör. sistem yeniden başlatıldıktan sonra gelen sonuç
+            client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT)
+        return client
+
+    def _continue_chain(self, message: dict, info: dict) -> list:
+        """S3-07: sonucu task_results'a yazar; başarısızsa bekleyen bağımlı görevleri
+        failed yapar, başarılıysa sırası gelen görevleri önceki çıktılarla gönderir."""
+        self._begin_distributing()
+        try:
+            with self._connect() as conn:
+                saved = save_and_dispatch_ready(conn, message,
+                                                send=self._client_for(info["requirement_id"]))
+        finally:
+            self._finish_distributing()
+        if saved["blocked"]:
+            self.events.add("error", f"{info['category']} başarısız olduğu için "
+                                     f"{len(saved['blocked'])} bağımlı görev çalıştırılmayacak",
+                            task_id=info["task_id"])
+        for item in saved["dispatched"]:
+            if item["send_status"] == "sent":
+                self.events.add("run", f"Sıra {item['category']} görevinde: önceki çıktılarla "
+                                       f"{item['agent_name']} ajanına gönderildi",
+                                agent=item["agent_name"], task_id=item["task_id"])
+            else:
+                self.events.add("error", f"{item['category']} görevi gönderilemedi: {item['error']}",
+                                agent=item["agent_name"], task_id=item["task_id"])
+        if saved["dispatched"]:
+            self.poll_once()
+        return saved["dispatched"]
+
+    def _begin_distributing(self) -> None:
+        with self._early_lock:
+            self._distributing += 1
+
+    def _finish_distributing(self) -> None:
+        with self._early_lock:
+            self._distributing -= 1
+            if self._distributing:
+                return  # başka bir gönderim sürüyor; erken sonuçları o bitince işle
+            early, self._early_results = self._early_results, []
+        for message in early:
+            try:
+                self._record_result(message)
+            except Exception as exc:  # bilinmeyen / hatalı sonuç diğerlerini engellemesin
+                self.events.add("error", f"Erken gelen sonuç işlenemedi ({message.get('task_id')}): {exc}",
+                                agent=message.get("agent_name"))
+
+    def check_timeouts(self) -> list[dict]:
+        with self._connect() as conn:
+            expired = expire_overdue(conn, self.task_timeout)
+            for item in expired:  # S3-07: zaman aşımına uğrayanı bekleyenler de failed olur
+                row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
+                                   (item["task_id"],)).fetchone()
+                if row:
+                    item["blocked"] = _fail_dependents(conn, row[0])
+            if expired:
+                conn.commit()
+        for item in expired:
+            self.events.add("error", f"{item['category']} görevi başarısız: {item['error']} "
+                                     f"({item['agent_name']})",
+                            agent=item["agent_name"], task_id=item["task_id"])
+        return expired
 
     # ---------- LLM ----------
     def llm_status(self) -> dict:
@@ -265,21 +405,30 @@ class ControlCenter:
             self.events.add("run", f"Yeni gereksinim alındı ({llm_label}): {text[:80]}")
             tasks = break_down(self._make_llm(mode), text)
             self.events.add("run", f"Gereksinim {len(tasks)} alt göreve bölündü")
-            client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT)
-            with self._connect() as conn:
-                result = distribute(conn, text, tasks, send=client, endpoints=self.endpoints,
-                                    config=config)
+            # S3-05: ajan görevi çalıştırırken gereksinimi ve LLM modunu bilsin
+            client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
+                                    context={"requirement": text, "llm": mode})
+            self._begin_distributing()
+            try:
+                with self._connect() as conn:
+                    result = distribute(conn, text, tasks, send=client, endpoints=self.endpoints,
+                                        config=config)
+                self._clients[result["requirement_id"]] = client
+            finally:
+                self._finish_distributing()
             for route in result["routes"]:
                 if route["target_agent"] is None:
                     self.events.add("error", f"{route['task'].task_type} görevi gönderilemedi: "
                                              "müsait ajan yok (kapalı veya meşgul)")
             self.poll_once()
             self.events.add("run", f"Dağıtım bitti: {result['sent']} gönderildi, "
+                                   f"{result.get('waiting', 0)} bağımlılık bekliyor, "
                                    f"{result['failed']} başarısız")
             return {
                 "requirement_id": result["requirement_id"],
                 "llm": mode,
                 "sent": result["sent"],
+                "waiting": result.get("waiting", 0),
                 "failed": result["failed"],
                 "duration_ms": int((time.monotonic() - started) * 1000),
                 "routes": [self._route_view(t, r) for t, r in zip(tasks, result["routes"])],
@@ -301,6 +450,7 @@ class ControlCenter:
                            for c in (selection.candidates if selection else [])],
             "status": route["send_status"],
             "error": route["error"],
+            "waiting_for": route.get("waiting_for") or [],
         }
 
     def reset(self) -> dict:

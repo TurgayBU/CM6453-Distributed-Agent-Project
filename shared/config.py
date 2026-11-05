@@ -43,3 +43,7 @@ AGENT_ENDPOINTS = {
     "agent_okan": "http://localhost:8104",    # testing
 }
 DISPATCH_TIMEOUT = 10  # seconds, ajana görev gönderme zaman aşımı
+
+# S3-07: görev bağımlılıkları. True ise bağımlı görev (ör. backend), bağımlı
+# olduğu görev (ör. database) "done" olarak kaydedilmeden ajana gönderilmez.
+ENFORCE_TASK_DEPENDENCIES = True

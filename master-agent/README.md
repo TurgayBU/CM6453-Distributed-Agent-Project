@@ -201,3 +201,35 @@ pytest tests/test_agent_selector.py tests/test_dispatcher.py -v
 - Çalıştırma: `python master-agent/main.py --mock --dispatch http "gereksinim"`
 - Ayrıntılı anlatım ve demo adımları: [`docs/sprint-2-implementation.md`](../docs/sprint-2-implementation.md)
 - Test: `pytest tests/test_distribution.py tests/test_agent_client.py -v`
+
+## Master ↔ Agent İletişim Akışı (S3-05)
+
+Ajan görevi bitirince sonucu `TASK_RESULT` mesajıyla Master'a bildirir; Master görevi `done` / `failed` yapar.
+
+```
+Master ──TASK_ASSIGN (POST /task)──▶ Ajan        görev + context (gereksinim, LLM modu)
+Master ◀──────────TASK_ACK────────── Ajan        kabul / ret
+                                     Ajan        rolü çalıştırır (worker-agents/common/task_runner.py)
+Master ◀──TASK_RESULT (POST /api/results)── Ajan  done / failed + üretilen dosyalar
+```
+
+- `result_receiver.py`
+  - `receive_result(conn, mesaj)`: mesajı doğrular, görevi `done` / `failed` yapar; başarısızsa sebebi `task_routing.error_message`'a yazar. Bilinmeyen görev → 404, başka ajana atanmış ya da gönderilmemiş görev → 409. Aynı görev için tekrar gelen ya da geç gelen sonuç görevi değiştirmez (`recorded: false`).
+  - `expire_overdue(conn, timeout_s)`: `config.TASK_TIMEOUT` (15 dk) içinde sonucu gelmeyen görevleri "Zaman aşımı" sebebiyle `failed` yapar. Kontrol merkezi bunu her yoklamada (2 sn) çağırır.
+- `requirements-service/server.py` → `POST /api/results`: ajanların sonuç gönderdiği uç.
+- `control_center.py` → `handle_result()`: sonucu kaydeder, mesaj akışına `TASK_RESULT` olayı ekler, ajanın durumunu yeniden yoklatır. Dağıtım sürerken (görevler henüz DB'ye yazılmadan) gelen sonuçlar bekletilir ve kayıt bitince işlenir.
+- `agent_client.HttpAgentClient(context=...)`: her `TASK_ASSIGN`'a ortak bilgi ekler; panel gereksinim metnini ve LLM modunu (`mock` / `ollama`) gönderir.
+- S3-06 (dosyaları `projects/` klasörüne yazma) ve S3-07 (`task_results` kaydı, bağımlı görevleri gönderme) `ControlCenter._record_result()` içindeki işaretli noktaya bağlanır.
+
+Deneme: `python3 start.py` → panelde "Sahte LLM" ile bir gereksinim gönder. Görevler önce "Devam Ediyor", birkaç saniye sonra "Tamamlandı" görünür; mesaj akışında `TASK_RESULT` satırları çıkar, ajanlar tekrar "Çevrimiçi" olur.
+
+Test: `python3 -m pytest tests/test_communication_flow.py -v`
+
+## S3-07 — Sonuç kaydı ve görev bağımlılıkları
+
+- `task_dependencies.py`: her göreve `depends_on` ekler. Sıra S1-04 prompt hattıyla aynı: database → backend → frontend; testing yalnızca backend'i bekler. Döngü, bilinmeyen kategori ve kendine bağımlılık reddedilir; `task_breakdown.break_down()` bunu otomatik çağırır.
+- `dispatcher.dispatch()`: bağımlılığı bitmeyen görevi göndermez, `send_status="pending"` ve `waiting_for` ile bekletir (panelde "Bekliyor"). Kapatmak için `shared/config.py` → `ENFORCE_TASK_DEPENDENCIES = False`.
+- `db_writer.save_result()` / `save_task_result()`: sonucu `task_results` tablosuna yazar (kod, done/failed, hata, ajan, model, dosya yolu, başlangıç/bitiş, süre). Başarısız görev, ona bağlı bekleyen görevleri "bağımlılık başarısız" sebebiyle `failed` yapar.
+- `distribution.handle_result(conn, task_result_msg, send)`: sonucu kaydeder, bağımlılığı tamamlanan görevleri gönderir. Gönderilen `TASK_ASSIGN` mesajında isteğe bağlı `context` alanı var: gereksinim metni + önceki görevlerin dosyaları (ör. backend'e `context["files"]["database/schema.sql"]`). S3-05'in `/api/results` ucu bu fonksiyonu çağırmalı.
+- Migration: `worker-agents/database-agent/db/migrate_task_results.py` mevcut veritabanını bozmadan yeni tabloları/sütunları ekler (`start.py` bunu otomatik çalıştırır).
+- Testler: `tests/test_task_dependencies.py`, `tests/test_db_writer_results.py`, `tests/test_dependency_flow.py`, `tests/test_task_results_migration.py`.

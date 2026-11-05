@@ -12,6 +12,7 @@ Yalnızca Python standart kütüphanesi kullanır (pip install gerekmez).
 - GET  /api/prompts         kayıtlı hatların listesi (en yeni önce)
 - GET  /api/prompts/<id>    tek bir kayıtlı hat
 - GET  /api/health          sağlık kontrolü
+- POST /api/results         S3-05: ajanın TASK_RESULT mesajı (görev done / failed olur)
 
 Üretilen her hat generated/<requirement_id>.json olarak saklanır.
 Master Agent ileride bu dosyaları (veya API'yi) okuyup adımları sırayla çalıştırabilir.
@@ -36,6 +37,10 @@ sys.path.insert(0, str(SERVICE_DIR))
 from prompt_builder import ProjectSpec, ValidationError, build_pipeline  # noqa: E402
 
 PROJECT_ROOT = SERVICE_DIR.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / "master-agent"))
+from shared import protocol  # noqa: E402
+from result_receiver import ResultError, receive_result  # noqa: E402
 WEB_DIR = PROJECT_ROOT / "web"
 DEFAULT_OUTPUT_DIR = SERVICE_DIR / "generated"
 DEFAULT_DB_PATH = PROJECT_ROOT / "worker-agents" / "database-agent" / "db" / "agents.db"
@@ -308,6 +313,9 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         if path in ("/api/run", "/api/reset", "/api/agents/power"):
             return self._control_post(path)
 
+        if path == "/api/results":
+            return self._receive_result()
+
         if path in ("/api/agents/status", "/api/agents/update"):
             try:
                 data = self._read_json()
@@ -339,6 +347,26 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             return self._send_json(HTTPStatus.CREATED, pipeline)
 
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Bilinmeyen endpoint"})
+
+    # ---------- görev sonuçları (S3-05) ----------
+    def _receive_result(self):
+        """Ajanın TASK_RESULT mesajını alır; görev done / failed olur."""
+        try:
+            message = self._read_json()
+            if self.control is not None:
+                info = self.control.handle_result(message)
+            else:
+                with get_db_connection(self.db_path) as conn:
+                    info = receive_result(conn, message)
+        except ValidationError as exc:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Geçersiz girdi", "fields": exc.errors})
+        except protocol.ProtocolError as exc:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except ResultError as exc:
+            return self._send_json(exc.status, {"error": str(exc)})
+        except Exception as exc:
+            return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+        return self._send_json(HTTPStatus.OK, info)
 
     # ---------- kontrol merkezi (start.py) ----------
     def _system_info(self) -> dict:
