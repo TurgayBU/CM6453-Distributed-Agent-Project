@@ -308,3 +308,23 @@ def test_llm_client_json_mode_flag(monkeypatch):
     client.generate("p", json_mode=False)
     assert sent[0]["format"] == "json"
     assert "format" not in sent[1]
+
+
+def test_llm_client_think_flag(monkeypatch):
+    import llm_client
+
+    sent = []
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"response": "ok"}
+
+    monkeypatch.setattr(llm_client.requests, "post",
+                        lambda url, json, timeout: sent.append(json) or Resp())
+    llm_client.OllamaClient("m").generate("p")
+    llm_client.OllamaClient("m", think=False).generate("p")
+    assert "think" not in sent[0]
+    assert sent[1]["think"] is False

@@ -236,7 +236,8 @@ class ControlCenter:
     # ---------- LLM ----------
     def llm_status(self) -> dict:
         from llm_client import OllamaClient
-        client = OllamaClient(model=config.MASTER_MODEL, base_url=config.OLLAMA_HOST)
+        client = OllamaClient(model=config.MASTER_MODEL, base_url=config.OLLAMA_HOST,
+                              think=getattr(config, "OLLAMA_THINK", None))
         return {"ollama": client.health_check(), "model": config.MASTER_MODEL}
 
     def _make_llm(self, mode: str):
@@ -245,7 +246,8 @@ class ControlCenter:
         if mode == "ollama":
             from llm_client import OllamaClient
             return OllamaClient(model=config.MASTER_MODEL, base_url=config.OLLAMA_HOST,
-                                timeout=config.OLLAMA_TIMEOUT)
+                                timeout=config.OLLAMA_TIMEOUT,
+                                think=getattr(config, "OLLAMA_THINK", None))
         from main import MockLLM
         return MockLLM()
 

@@ -6,8 +6,11 @@ class LLMError(Exception):
 
 
 class OllamaClient:
-    def __init__(self, model, base_url="http://localhost:11434", timeout=120):
+    def __init__(self, model, base_url="http://localhost:11434", timeout=120, think=None):
+        """think: False/True ise Ollama'ya "think" alanı gönderilir (qwen3.5 gibi
+        düşünen modeller için); None ise hiç gönderilmez."""
         self.model = model
+        self.think = think
         self.base_url = base_url
         self.timeout = timeout
 
@@ -25,6 +28,8 @@ class OllamaClient:
         payload = {"model": self.model, "prompt": prompt, "stream": False}
         if json_mode:
             payload["format"] = "json"
+        if self.think is not None:
+            payload["think"] = self.think
         try:
             r = requests.post(
                 f"{self.base_url}/api/generate",
