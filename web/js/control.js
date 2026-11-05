@@ -229,6 +229,7 @@ async function runRequirement() {
         setRunEnabled(Boolean(window.SYSTEM_MANAGED));
         pollEvents();
         loadDashboard(true);
+        if (window.refreshProgress) refreshProgress(true);  // yapım kartı hemen görünsün
     }
 }
 
@@ -312,6 +313,7 @@ async function resetDemo() {
         await controlFetch("/reset", { method: "POST" });
         renderHowItWorks();
         showRunError("");
+        if (window.refreshProgress) refreshProgress(true);
     } catch (e) {
         showRunError(e.message);
     }

@@ -251,6 +251,9 @@ def save_task_result(conn, message):
     (backend-agent role.run() çıktısındaki alanlar).
     Döndürür: {"result_id", "requirement_id", "blocked"}"""
     msg = validate_message(message, expected_type=TASK_RESULT)
+    duration = msg.get("duration_seconds")
+    if duration is None and isinstance(msg.get("duration_ms"), (int, float)):
+        duration = round(msg["duration_ms"] / 1000, 3)  # S3-05 ajanı süreyi ms gönderir
     return _save_result(
         conn, msg["task_id"], msg.get("agent_name"), msg.get("model_name"),
         msg["status"],
@@ -261,7 +264,7 @@ def save_task_result(conn, message):
         file_path=msg.get("file_path"),
         started_at=msg.get("started_at"),
         finished_at=msg.get("finished_at"),
-        duration_seconds=msg.get("duration_seconds"),
+        duration_seconds=duration,
     )
 
 
