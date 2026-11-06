@@ -42,6 +42,20 @@ AGENT_ENDPOINTS = {
     "agent_esra": "http://localhost:8103",    # database
     "agent_okan": "http://localhost:8104",    # testing
 }
+
+# Ekip Tailscale ağında çalışırken (python3 start.py --tailscale) kullanılan adresler.
+# Her ajan kendi bilgisayarında worker-agents/common/agent_server.py ile çalışır;
+# kurulum: docs/tailscale-setup.md. IP'ler Tailscale uygulamasındaki "Devices" listesinden.
+PANEL_TAILSCALE_IP = "100.76.63.71"  # turgay-macbook-air: paneli (start.py) çalıştıran bilgisayar
+TAILSCALE_ENDPOINTS = {
+    "agent_melisa": "http://100.99.166.16:8101",   # agent-melisa      frontend
+    "agent_merve": "http://100.113.97.119:8102",   # laptop-9r1nmj0p   backend
+    "agent_esra": "http://100.108.87.80:8103",     # esra              database
+    # Okan'ın cihazı henüz Tailscale'de yok; o katılana kadar testing ajanı
+    # paneli çalıştıran bilgisayarda başlar. Katılınca IP'sini yazın.
+    "agent_okan": "http://localhost:8104",         # testing
+}
+
 DISPATCH_TIMEOUT = 10  # seconds, ajana görev gönderme zaman aşımı
 
 # S3-07: görev bağımlılıkları. True ise bağımlı görev (ör. backend), bağımlı

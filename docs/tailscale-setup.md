@@ -1,0 +1,114 @@
+# Tailscale ile dağıtık çalıştırma
+
+Bu yönerge, sistemi ekibin bilgisayarlarına dağıtarak çalıştırmak içindir: panel ve Master bir bilgisayarda, her worker ajan kendi sahibinin bilgisayarında ve kendi yerel modeliyle.
+
+Tek bilgisayarda deneme yapmak için bunların hiçbiri gerekmez; `python3 start.py` yeterli.
+
+## Kim nerede çalışıyor
+
+| Cihaz (Tailscale) | IP | Ne çalışıyor | Port | Model |
+|---|---|---|---|---|
+| turgay-macbook-air | 100.76.63.71 | Panel + Master (`start.py --tailscale`) | 8000 | qwen3.5:4b |
+| agent-melisa | 100.99.166.16 | `agent_melisa`, frontend | 8101 | qwen2.5-coder:7b |
+| laptop-9r1nmj0p (Merve) | 100.113.97.119 | `agent_merve`, backend | 8102 | gemma3:4b |
+| esra | 100.108.87.80 | `agent_esra`, database | 8103 | qwen2.5-coder:7b |
+| (Okan, henüz Tailscale'de değil) | — | `agent_okan`, testing: şimdilik panelin bilgisayarında | 8104 | gemma3:4b |
+
+Adresler `shared/config.py` içindeki `TAILSCALE_ENDPOINTS` ve `PANEL_TAILSCALE_IP` değerlerinden gelir. Bir IP değişirse ya da Okan katılırsa yalnızca orayı güncelleyin.
+
+## Mesajlar nasıl akıyor
+
+```
+Panel (100.76.63.71:8000)                    Ajan (ör. esra, 100.108.87.80:8103)
+  │  GET  /heartbeat   ── 2 sn'de bir ──▶      "çevrimiçi miyim, meşgul müyüm"
+  │  POST /task        ── görev ─────────▶     TASK_ASSIGN alır, TASK_ACK döner
+  │                                            kendi Ollama'sıyla kodu üretir (localhost:11434)
+  │  ◀── POST /api/results ── sonuç ────       TASK_RESULT (dosyalar, özet, hata)
+```
+
+Panel ajanlara, ajanlar da panele bağlanır. Bu yüzden iki yön de açık olmalı:
+
+- Ajanın portu (8101–8104) panelden erişilebilir olmalı. `agent_server.py` varsayılan olarak `0.0.0.0`'da dinler, ayar gerekmez.
+- Panelin portu (8000) ajanlardan erişilebilir olmalı. `start.py --tailscale` paneli otomatik olarak `0.0.0.0`'da açar.
+
+Ollama'yı dışarı açmaya gerek yok; her ajan kendi bilgisayarındaki Ollama'yı `localhost` üzerinden kullanır.
+
+## 1. Herkes: bir kere yapılacaklar
+
+1. Tailscale'e giriş yapın ve cihazınızın listede **yeşil** (çevrimiçi) göründüğünü kontrol edin.
+2. Repoyu güncelleyin ve sanal ortamı hazırlayın:
+
+   macOS / Linux:
+   ```bash
+   cd CM6453-Distributed-Agent-Project
+   git checkout main && git pull
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+
+   Windows (PowerShell):
+   ```powershell
+   cd CM6453-Distributed-Agent-Project
+   git checkout main; git pull
+   python -m venv .venv
+   .venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+
+3. Tablodaki kendi modelinizi indirin, ör. `ollama pull gemma3:4b`. Ollama uygulaması açık olmalı.
+
+## 2. Ajan sahipleri: ajanı başlatın
+
+Kendi satırınızı çalıştırın. Terminal açık kaldığı sürece ajan çalışır, kapatmak için `Ctrl+C`.
+
+**Esra** (database):
+```bash
+python3 worker-agents/common/agent_server.py --name agent_esra --category database --port 8103 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+```
+
+**Merve** (backend):
+```bash
+python3 worker-agents/common/agent_server.py --name agent_merve --category backend --port 8102 --model gemma3:4b --master-url http://100.76.63.71:8000
+```
+
+**Melisa** (frontend):
+```bash
+python3 worker-agents/common/agent_server.py --name agent_melisa --category frontend --port 8101 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+```
+
+Windows'ta `python3` yerine `python` yazın.
+
+`--model` unutulmasın: sahte LLM modunda fark etmez, ama gerçek modda model verilmeyen ajan görevi "ajanın modeli tanımlı değil" hatasıyla başarısız sayar.
+
+İlk çalıştırmada işletim sistemi ağ izni isteyebilir:
+- **macOS:** "Python gelen bağlantıları kabul etsin mi?" → **İzin Ver**
+- **Windows:** Windows Güvenlik Duvarı penceresi → **Özel ağlar** işaretli olsun → **Erişime izin ver**
+
+## 3. Panel (Turgay): sistemi başlatın
+
+```bash
+python3 start.py --tailscale
+```
+
+Terminal, ekip arkadaşlarının çalıştırması gereken komutları da yazdırır. Panel `http://localhost:8000` adresinde açılır.
+
+Panelde her uzak ajan için "uzak ajan olarak izleniyor" mesajı görünür. Ajanı başlatılmış olanların kartı birkaç saniye içinde **Çevrimiçi** olur.
+
+## 4. Deneme
+
+1. Önce **Sahte LLM** ile bir gereksinim gönderin. Yapım kartında görevler sırayla uzak ajanlara gitmeli ve 4/4 tamamlanmalı. Bu deneme ağın ve mesajlaşmanın çalıştığını gösterir.
+2. Sonra **Ollama** ile deneyin. Ajanlar kendi modelleriyle kod üretir; üretilen dosyalar yapım kartında görünür.
+
+   Not: database (S3-03) ve frontend (S3-01) rol dosyaları yazılana kadar gerçek modda zincir database adımında "rol henüz yazılmadı" hatasıyla durur. Bu bir ağ sorunu değildir.
+
+## Sorun giderme
+
+| Belirti | Kontrol |
+|---|---|
+| Ajan kartı **Çevrimdışı** kalıyor | Ajanın terminali açık mı? Panelin bilgisayarından `curl http://<ajan-IP>:<port>/heartbeat` cevap veriyor mu? Cevap yoksa güvenlik duvarı izni ya da Tailscale bağlantısı eksiktir. |
+| Görev gidiyor ama hiç bitmiyor | Ajan sonucu panele gönderemiyordur. Ajan terminalinde "Sonuç gönderilemedi" uyarısı var mı? Panel `--tailscale` (ya da `--host 0.0.0.0`) ile mi başlatıldı? Ajanın `--master-url` adresi doğru mu? Ajanın bilgisayarından `curl http://100.76.63.71:8000/api/system` deneyin. |
+| Ajan başlarken "Address already in use" | Aynı ajan zaten açık. Eski terminali kapatın. |
+| Gerçek modda "ajanın modeli tanımlı değil" | Ajan `--model` olmadan başlatılmış. |
+| Gerçek modda "Ollama hatası: 404" | O bilgisayarda `ollama pull <model>` yapılmamış. |
+| Tailscale'de cihaz gri | Cihaz uyku modunda ya da Tailscale kapalı. |

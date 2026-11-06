@@ -15,6 +15,8 @@ Seçenekler:
     --fresh        Veritabanını silip sıfırdan kurar
     --port 8000    Panelin portu
     --host 0.0.0.0 Paneli ekipteki diğer bilgisayarlara (Tailscale) açar
+    --tailscale    Ajanlar ekip arkadaşlarının bilgisayarında (config.TAILSCALE_ENDPOINTS);
+                   panel otomatik 0.0.0.0'da açılır. Kurulum: docs/tailscale-setup.md
     --no-browser   Tarayıcıyı otomatik açmaz
 """
 import argparse
@@ -25,6 +27,7 @@ import sys
 import threading
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlparse
 
 if sys.version_info < (3, 10):
     sys.exit("Python 3.10 veya üstü gerekir. Şu anki sürüm: " + sys.version.split()[0])
@@ -44,6 +47,8 @@ for p in (ROOT, ROOT / "master-agent", ROOT / "requirements-service", DB_DIR):
 from shared import config  # noqa: E402
 from control_center import ControlCenter  # noqa: E402
 import server as panel  # noqa: E402
+from seed_agents import AGENTS as AGENT_CATEGORIES  # noqa: E402
+from import_model_scores import AGENT_MODELS  # noqa: E402
 
 
 def prepare_database(db_path: Path, fresh: bool) -> str:
@@ -70,6 +75,24 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
     return "veritabanı sıfırdan kuruldu"
 
 
+def tailscale_instructions(endpoints: dict, port: int) -> str:
+    """Uzak ajanların kendi bilgisayarlarında çalıştıracağı komutlar."""
+    master = f"http://{config.PANEL_TAILSCALE_IP}:{port}"
+    lines = [f"Tailscale modu: panel {master} adresinde, uzak ajanlar sonuçlarını buraya gönderir.",
+             "Ekip arkadaşları kendi bilgisayarlarında şunu çalıştırmalı:"]
+    for name, url in endpoints.items():
+        parsed = urlparse(url)
+        if parsed.hostname in ("localhost", "127.0.0.1"):
+            lines.append(f"  {name}: bu bilgisayarda başlatılıyor ({url})")
+            continue
+        category = AGENT_CATEGORIES.get(name, "?")
+        model = AGENT_MODELS.get(name, "?")
+        lines.append(f"  {name} ({parsed.hostname}): python3 worker-agents/common/agent_server.py "
+                     f"--name {name} --category {category} --port {parsed.port} "
+                     f"--model {model} --master-url {master}")
+    return "\n".join(lines)
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="CM6453 sistemini tek komutla başlatır.")
     parser.add_argument("--fresh", action="store_true", help="Veritabanını sıfırdan kur")
@@ -77,14 +100,21 @@ def main(argv=None) -> None:
     parser.add_argument("--host", default="127.0.0.1",
                         help="0.0.0.0 verilirse panel ağdaki diğer bilgisayarlardan da açılır")
     parser.add_argument("--no-browser", action="store_true", help="Tarayıcıyı açma")
+    parser.add_argument("--tailscale", action="store_true",
+                        help="Ajanlar Tailscale'deki bilgisayarlarda (config.TAILSCALE_ENDPOINTS)")
     args = parser.parse_args(argv)
+    endpoints = config.TAILSCALE_ENDPOINTS if args.tailscale else config.AGENT_ENDPOINTS
+    if args.tailscale and args.host == "127.0.0.1":
+        args.host = "0.0.0.0"  # uzaktaki ajanlar sonuçlarını panele gönderebilsin
 
     db_path = Path(config.DB_PATH)
     db_note = prepare_database(db_path, args.fresh)
 
     # S3-05: yerel ajanlar görev sonuçlarını panelin /api/results adresine gönderir
-    control = ControlCenter(db_path, master_url=f"http://127.0.0.1:{args.port}")
+    control = ControlCenter(db_path, endpoints=endpoints, master_url=f"http://127.0.0.1:{args.port}")
     control.events.add("system", f"Sistem başlatıldı ({db_note})")
+    if args.tailscale:
+        print(tailscale_instructions(endpoints, args.port))
     control.start_local_agents()
     control.poll_once()
     control.start_polling()
