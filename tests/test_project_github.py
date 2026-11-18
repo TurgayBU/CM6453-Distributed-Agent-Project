@@ -101,6 +101,23 @@ def test_proje_klasoru_yazilir(db_path, tmp_path):
     assert REQUIREMENT in readme and "ajanın README'si" not in readme
     assert "| Backend |" in readme and "backend özeti" in readme and "python3 run.py" in readme
     compile((target / "run.py").read_text(encoding="utf-8"), "run.py", "exec")
+    assert "PYTHONPATH=. python3 -m unittest discover -s ../testing" in readme
+
+
+def test_readmedeki_test_komutu_calisir(tmp_path):
+    """README'deki komut, testing/test_app.py'nin backend/app.py'yi import etmesini sağlar."""
+    import subprocess
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "testing").mkdir()
+    (tmp_path / "backend" / "app.py").write_text("VALUE = 42\n")
+    (tmp_path / "testing" / "test_app.py").write_text(
+        "import unittest\nfrom app import VALUE\n\n"
+        "class T(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(VALUE, 42)\n")
+    env = dict(os.environ, PYTHONPATH=".")
+    out = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "../testing"],
+                         cwd=tmp_path / "backend", env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert "Ran 1 test" in out.stderr
 
 
 def test_yarim_yapimda_readme_not_dusur_ve_basarisizlar_yazilmaz(db_path, tmp_path):

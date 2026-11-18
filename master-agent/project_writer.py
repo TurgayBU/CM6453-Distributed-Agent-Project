@@ -168,7 +168,8 @@ def build_readme(progress: dict, files: dict) -> str:
             "Testler:",
             "",
             "```bash",
-            "cd backend && python3 -m unittest discover -s ../testing -t ..",
+            "cd backend",
+            "PYTHONPATH=. python3 -m unittest discover -s ../testing",
             "```",
         ]
     if progress["state"] != "done":
