@@ -8,6 +8,8 @@ Kontrol merkezi: tüm sistemi tek süreçte yönetir (start.py ve web paneli iç
   bir olay akışına kaydeder; panel bu akışı canlı gösterir
 - S3-05: ajanlardan gelen TASK_RESULT'ı işler (handle_result) ve
   config.TASK_TIMEOUT içinde sonucu gelmeyen görevleri "failed" sayar
+- S4-05: hataları sınıflandırır (failure_type), panelde "ne yapmalı" ipucu gösterir ve
+  görev tutan ajan art arda 3 yoklamada cevap vermezse görevi agent_offline sayar
 """
 import ipaddress
 import logging
@@ -38,6 +40,9 @@ from result_receiver import ResultError, expire_overdue, receive_result  # noqa:
 from task_runner import TaskRunner, ollama_llm_factory  # noqa: E402
 from project_writer import project_dir, project_files, project_zip, write_project  # noqa: E402
 from progress import requirement_progress  # noqa: E402
+from failure_types import AGENT_OFFLINE, TIMEOUT, classify_failure, hint_for  # noqa: E402
+from failure_tracking import OfflineTracker, fail_offline, holding_tasks, mark_failure_type  # noqa: E402
+from migrate_failure_type import add_failure_type  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +217,11 @@ class ControlCenter:
         self._early_results: list[dict] = []
         self._stop = threading.Event()
         self._poller: Optional[threading.Thread] = None
+        # S4-05: görev tutan ajan art arda 3 yoklamada çevrimdışıysa kayıp sayılır
+        self.offline_tracker = OfflineTracker(threshold=3)
+        if self.db_path.exists():  # eski veritabanında failure_type sütunu yoksa ekle
+            with self._connect() as conn:
+                add_failure_type(conn)
 
     # ---------- veritabanı ----------
     def _connect(self) -> sqlite3.Connection:
@@ -372,7 +382,59 @@ class ControlCenter:
                     self.status[name] = status
                     label = {"online": "çevrimiçi", "busy": "meşgul", "offline": "çevrimdışı"}[status]
                     self.events.add("status", f"HEARTBEAT {name}: {label}", agent=name, status=status)
+        self.check_lost_agents()
         return dict(self.status)
+
+    # ---------- S4-05: hata türü ve ipucu ----------
+    def _hint(self, failure_type: str, agent: Optional[str]) -> str:
+        """Paneldeki "ne yapmalı" cümlesi; ajan adı ve modeliyle (ör. ollama pull gemma3:4b)."""
+        text = hint_for(failure_type)
+        model = self._agent_rows().get(agent, (None, None))[1] if agent else None
+        if model:
+            text = text.replace("<model>", model)
+        if agent:
+            text = text.replace("ajanın bilgisayarında", f"{agent} bilgisayarında")
+        return text
+
+    def _record_failure_type(self, conn, task_row: int, failure_type: str, agent: Optional[str]) -> str:
+        """Hata türünü task_routing ve task_results'a yazar; hata mesajının başına
+        [tür] ve sonuna ipucu ekler (panel bu mesajı adımın altında gösterir)."""
+        hint = self._hint(failure_type, agent)
+        mark_failure_type(conn, task_row, failure_type)
+        conn.execute(
+            """UPDATE task_routing SET error_message = '[' || ? || '] ' ||
+                      COALESCE(error_message, '') || ' — ' || ?
+               WHERE id = (SELECT MAX(id) FROM task_routing WHERE task_id = ?)""",
+            (failure_type, hint, task_row))
+        try:
+            conn.execute(
+                """UPDATE task_results SET failure_type = ?,
+                          error_message = '[' || ? || '] ' || COALESCE(error_message, '') || ' — ' || ?
+                   WHERE id = (SELECT MAX(id) FROM task_results WHERE task_id = ?)""",
+                (failure_type, failure_type, hint, task_row))
+        except sqlite3.OperationalError:  # task_results'ta failure_type sütunu yoksa
+            pass
+        return hint
+
+    def check_lost_agents(self) -> list[dict]:
+        """Görev tutan ajan art arda 3 yoklamada çevrimdışıysa zaman aşımını (15 dk)
+        beklemeden görevi agent_offline sayar; bağımlıları da failed olur (S3-07)."""
+        with self._connect() as conn:
+            holding = holding_tasks(conn)
+            lost = self.offline_tracker.observe(self.status, {h["agent_name"] for h in holding})
+            if not lost:
+                return []
+            failed = fail_offline(conn, holding, lost)
+            for item in failed:
+                item["hint"] = self._record_failure_type(conn, item["task_row"], AGENT_OFFLINE,
+                                                         item["agent_name"])
+                item["blocked"] = _fail_dependents(conn, item["task_row"])
+            conn.commit()
+        for item in failed:
+            self.events.add("error", f"{item['category']} başarısız [{AGENT_OFFLINE}]: {item['hint']}",
+                            agent=item["agent_name"], task_id=item["task_id"],
+                            failure_type=AGENT_OFFLINE)
+        return failed
 
     def start_polling(self) -> None:
         def loop():
@@ -419,14 +481,25 @@ class ControlCenter:
                             agent=agent, task_id=info["task_id"], status="done",
                             files=info["files"], duration_ms=info["duration_ms"])
         else:
-            self.events.add("result", f"TASK_RESULT ← {agent}: {category} başarısız: {info['error']}",
+            failure_type = message.get("failure_type") or classify_failure(info["error"])
+            info["failure_type"] = failure_type
+            self.events.add("result", f"TASK_RESULT ← {agent}: {category} başarısız "
+                                      f"[{failure_type}]: {info['error']}",
                             agent=agent, task_id=info["task_id"], status="failed",
-                            duration_ms=info["duration_ms"])
+                            duration_ms=info["duration_ms"], failure_type=failure_type,
+                            hint=self._hint(failure_type, agent))
         # Görev bitti: ajanın gerçek durumu (kuyruk boşsa online) bir sonraki yoklamada
         # DB'ye yeniden yazılsın. DB'deki "busy" başka bir süreçten (main.py) gelmiş olabilir.
         self.status.pop(agent, None)
         if info["recorded"]:
             info["dispatched"] = self._continue_chain(message, info)
+            if info.get("failure_type"):  # S4-05: sonuç kaydedildikten sonra türü yaz
+                with self._connect() as conn:
+                    row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
+                                       (info["task_id"],)).fetchone()
+                    if row:
+                        self._record_failure_type(conn, row[0], info["failure_type"], agent)
+                        conn.commit()
             self._write_project(info["requirement_id"])
         return info
 
@@ -546,12 +619,16 @@ class ControlCenter:
                                    (item["task_id"],)).fetchone()
                 if row:
                     item["blocked"] = _fail_dependents(conn, row[0])
+                    # S4-05: hata türü + ipucu
+                    item["hint"] = self._record_failure_type(conn, row[0], TIMEOUT,
+                                                             item["agent_name"])
             if expired:
                 conn.commit()
         for item in expired:
-            self.events.add("error", f"{item['category']} görevi başarısız: {item['error']} "
-                                     f"({item['agent_name']})",
-                            agent=item["agent_name"], task_id=item["task_id"])
+            self.events.add("error", f"{item['category']} görevi başarısız [{TIMEOUT}]: "
+                                     f"{item['error']} ({item['agent_name']}) — {item.get('hint', '')}",
+                            agent=item["agent_name"], task_id=item["task_id"],
+                            failure_type=TIMEOUT)
         return expired
 
     # ---------- LLM ----------
