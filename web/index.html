@@ -234,6 +234,20 @@
 
                 <!-- Status & Mobile Menu -->
                 <div class="flex items-center gap-3">
+                    <!-- Ağ modu: ajanlar bu bilgisayarda mı, ekip arkadaşlarının bilgisayarında mı (network.js) -->
+                    <div id="network-switch" role="radiogroup" aria-label="Ajanların çalıştığı yer"
+                         class="hidden items-center p-0.5 rounded-lg bg-surface-700/60 border border-surface-600/50 text-xs font-medium">
+                        <button data-mode="local" role="radio" onclick="setNetworkMode('local')"
+                                title="Bütün ajanlar bu bilgisayarda çalışır"
+                                class="net-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors">
+                            <i data-lucide="laptop" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Yerel</span>
+                        </button>
+                        <button data-mode="tailscale" role="radio" onclick="setNetworkMode('tailscale')"
+                                title="Ajanlar ekip arkadaşlarının bilgisayarlarında (Tailscale)"
+                                class="net-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors">
+                            <i data-lucide="network" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Tailscale</span>
+                        </button>
+                    </div>
                     <button id="theme-toggle" onclick="toggleTheme()" title="Açık / koyu tema" aria-label="Temayı değiştir" class="p-2 rounded-lg text-gray-400 hover:text-white hover:bg-surface-700 transition-colors">
                         <i data-lucide="moon" class="w-4 h-4"></i>
                     </button>
@@ -267,6 +281,9 @@
 
             <!-- Sistem durumu (start.py ile başlatıldığında dolar) -->
             <div id="system-strip" class="flex flex-wrap items-center gap-2 mb-5 text-xs"></div>
+
+            <!-- Tailscale modunda: uzak ajanlar ve sahiplerinin çalıştıracağı komutlar (network.js) -->
+            <div id="network-card" class="hidden glass-card rounded-xl p-5 sm:p-6 mb-8"></div>
 
             <!-- Görev ver + Mesaj akışı -->
             <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-8">
@@ -501,5 +518,6 @@
     <script src="js/app.js"></script>
     <script src="js/control.js"></script>
     <script src="js/progress.js"></script>
+    <script src="js/network.js"></script>
 </body>
 </html>
