@@ -31,6 +31,17 @@ from pathlib import Path as _Path
 
 DB_PATH = _Path(__file__).resolve().parent.parent / "worker-agents" / "database-agent" / "db" / "agents.db"
 
+# S4-01: her yapımın ürettiği dosyalar projects/<requirement_id>/ klasörüne yazılır (git'e girmez)
+PROJECTS_DIR = _Path(__file__).resolve().parent.parent / "projects"
+
+# Üretilen projeyi kullanıcının kendi GitHub hesabına gönderme (panelde "GitHub ile giriş").
+# Client ID gizli değildir (GitHub giriş adresinde açıkça görünür); device flow client
+# secret kullanmaz. Token yalnızca paneli çalıştıran bilgisayarda, sunucunun belleğinde durur.
+GITHUB_CLIENT_ID = "Ov23li07kQhBlcxGheoM"
+GITHUB_SCOPE = "public_repo"          # yalnızca herkese açık repolar
+GITHUB_REPO_PREFIX = "cm6453-"
+GITHUB_TOPIC = "cm6453-generated"
+
 # Worker agent adresleri (S2-05 / S2-08)
 # Anahtar = agents tablosundaki agent_name, değer = ajanın agent_server.py adresi.
 # Tek bilgisayarda demo için localhost; ekipte her ajan kendi bilgisayarında

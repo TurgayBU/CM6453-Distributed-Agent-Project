@@ -45,6 +45,7 @@ async function loadSystem() {
         document.getElementById("activity-feed").innerHTML = "";
         lastEventId = 0;
         pollEvents();
+        if (window.loadGithubStatus) loadGithubStatus();
     }
     document.getElementById("feed-mode").textContent = managed ? "canlı" : "örnek veri";
 

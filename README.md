@@ -70,6 +70,18 @@ Ajan adresleri `shared/config.py`'den okunur: varsayılan `AGENT_ENDPOINTS` (hep
 
 Testler (Ollama gerekmez): `python3 -m pytest -q`
 
+### Üretilen proje ve GitHub
+
+Ajanların ürettiği dosyalar her sonuç geldikçe `projects/<gereksinim-no>/` klasörüne yazılır (git'e girmez): `database/schema.sql`, `backend/app.py`, `frontend/index.html`, `testing/test_app.py`, bir `README.md` ve uygulamayı başlatan `run.py`. Yapım kartında:
+
+- **Projeyi indir (.zip):** klasörün tamamı.
+- **GitHub ile giriş yap → GitHub'a gönder:** proje, giriş yapan kullanıcının kendi hesabında **yeni** bir `cm6453-…` reposuna tek commit olarak gider. Aynı yapım tekrar gönderilirse aynı repoya yeni commit gider.
+  - Giriş GitHub'ın "device flow"u ile yapılır: panel bir kod gösterir, kod `github.com/login/device` sayfasında girilir. İzin: `public_repo`.
+  - Token yalnızca paneli çalıştıran bilgisayarın belleğinde durur ve 8 saatte geçersiz olur. "Beni hatırla" seçilirse `~/.cm6453/github.json` dosyasına (yalnızca kullanıcıya açık) yazılır.
+  - Kullanıcının mevcut repolarına yazılmaz: yalnızca panelin açıp kaydettiği repoya yazılır, ad çakışırsa `-2`, `-3` eklenir.
+  - GitHub adresleri yalnızca paneli çalıştıran bilgisayardan ve panelin kendi sayfasından kullanılabilir (Tailscale'deki başka bir bilgisayar ya da başka bir web sitesi kullanamaz).
+  - OAuth uygulamasının Client ID'si `shared/config.py` → `GITHUB_CLIENT_ID` (gizli değildir; client secret kullanılmaz).
+
 ## 📐 Mimari
 
 ```

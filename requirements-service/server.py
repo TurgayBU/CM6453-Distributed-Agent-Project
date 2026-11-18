@@ -14,6 +14,10 @@ Yalnızca Python standart kütüphanesi kullanır (pip install gerekmez).
 - GET  /api/health          sağlık kontrolü
 - POST /api/results         S3-05: ajanın TASK_RESULT mesajı (görev done / failed olur)
 - POST /api/network         ağ modu: {"mode": "local" | "tailscale"} (ajanlar nerede çalışıyor)
+- GET  /api/github/status   GitHub oturumu (yalnızca bu bilgisayardan, panelin kendi sayfasından)
+- POST /api/github/login    device flow başlatır {"remember": bool}; /logout, /cancel
+- POST /api/github/publish  projeyi kullanıcının hesabında yeni repoya gönderir
+- GET  /api/project.zip     üretilen projeyi zip olarak indirir (?requirement_id=N)
 - GET  /api/progress        son gereksinimin yapım ilerlemesi (?requirement_id=N ile başkası)
 - GET  /api/output/<task_id> görevin ürettiği dosyalar (kod görüntüleyici için)
 
@@ -34,6 +38,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import threading
 from pathlib import Path
+from urllib.parse import urlparse
 
 SERVICE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SERVICE_DIR))
@@ -218,7 +223,10 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def _cors(self) -> None:
-        # index.html başka bir sunucudan (ör. Live Server) açılırsa da çalışsın
+        # index.html başka bir sunucudan (ör. Live Server) açılırsa da çalışsın.
+        # GitHub ve proje indirme adresleri hariç: başka siteler bunlara erişemesin.
+        if self.path.startswith(("/api/github", "/api/project.zip")):
+            return
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
@@ -297,7 +305,31 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             except sqlite3.Error as exc:
                 return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
             # Henüz gereksinim yoksa boş cevap (panel "henüz yapım yok" der)
+            if data and self.control is not None:
+                data["project"] = self.control.project_info(data["requirement"]["id"])
             return self._send_json(HTTPStatus.OK, data or {"requirement": None, "steps": []})
+
+        if path == "/api/github/status":
+            return self._github(path)
+
+        if path == "/api/project.zip":
+            if not self._private_request():
+                return
+            req_id = None
+            for part in query.split("&"):
+                if part.startswith("requirement_id=") and part[15:].isdigit():
+                    req_id = int(part[15:])
+            try:
+                req_id, data = self.control.project_archive(req_id)
+            except KeyError as exc:
+                return self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc).strip("'\"")})
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="proje-{req_id}.zip"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
 
         if path.startswith("/api/output/"):
             task_id = path.rsplit("/", 1)[-1]
@@ -344,6 +376,9 @@ class RequirementHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/results":
             return self._receive_result()
+
+        if path.startswith("/api/github/"):
+            return self._github(path)
 
         if path in ("/api/agents/status", "/api/agents/update"):
             try:
@@ -409,6 +444,63 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         except Exception as exc:
             info["llm"] = {"ollama": False, "error": str(exc)}
         return info
+
+    # ---------- GitHub (yalnızca bu bilgisayardan, panelin kendi sayfasından) ----------
+    LOCAL_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _private_request(self) -> bool:
+        """GitHub ve proje indirme adresleri kullanıcının hesabına/çıktısına dokunur:
+        - Tailscale'deki başka bir bilgisayardan gelen istek reddedilir (403).
+        - Başka bir web sitesinin tarayıcı üzerinden attığı istek reddedilir: Origin
+          başlığı varsa panelin kendi adresi olmalı (CORS '*' bu adreslere uygulanmaz)."""
+        if self.control is None:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {
+                "error": "Sistem tek dosyadan başlatılmadı. 'python3 start.py' ile başlatın."})
+            return False
+        if self.client_address[0] not in self.LOCAL_CLIENTS:
+            self._send_json(HTTPStatus.FORBIDDEN, {
+                "error": "GitHub işlemleri yalnızca paneli çalıştıran bilgisayardan yapılabilir."})
+            return False
+        origin = self.headers.get("Origin")
+        if origin:
+            parsed = urlparse(origin)
+            port = self.server.server_address[1]
+            if parsed.hostname not in ("localhost", "127.0.0.1") or parsed.port != port:
+                self._send_json(HTTPStatus.FORBIDDEN, {
+                    "error": "Bu istek panelin kendi sayfasından gelmedi; reddedildi."})
+                return False
+        return True
+
+    def _github(self, path: str):
+        if not self._private_request():
+            return
+        github = self.control.github
+        if github is None:
+            return self._send_json(HTTPStatus.SERVICE_UNAVAILABLE,
+                                   {"error": "GitHub bağlantısı bu panelde etkin değil."})
+        from github_publisher import GitHubError
+        try:
+            if path == "/api/github/status":
+                return self._send_json(HTTPStatus.OK, github.status())
+            if path == "/api/github/login":
+                data = self._read_json()
+                return self._send_json(HTTPStatus.OK, github.start_login(bool(data.get("remember"))))
+            if path == "/api/github/cancel":
+                github.cancel_login()
+                return self._send_json(HTTPStatus.OK, github.status())
+            if path == "/api/github/logout":
+                github.logout()
+                return self._send_json(HTTPStatus.OK, github.status())
+            if path == "/api/github/publish":
+                data = self._read_json()
+                return self._send_json(HTTPStatus.OK, self.control.publish_github(data.get("requirement_id")))
+            return self._send_json(HTTPStatus.NOT_FOUND, {"error": "Bilinmeyen GitHub işlemi"})
+        except GitHubError as exc:
+            return self._send_json(exc.status if 400 <= exc.status < 600 else 502, {"error": str(exc)})
+        except KeyError as exc:
+            return self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc).strip("'\"")})
+        except (ValueError, RuntimeError) as exc:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
     # ---------- ağ modu ----------
     def _panel_address(self) -> tuple:

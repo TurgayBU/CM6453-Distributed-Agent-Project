@@ -36,6 +36,8 @@ from task_breakdown import break_down  # noqa: E402
 from agent_server import WorkerAgent, make_server  # noqa: E402
 from result_receiver import ResultError, expire_overdue, receive_result  # noqa: E402
 from task_runner import TaskRunner, ollama_llm_factory  # noqa: E402
+from project_writer import project_dir, project_files, project_zip, write_project  # noqa: E402
+from progress import requirement_progress  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -167,14 +169,18 @@ class ControlCenter:
                  master_url: Optional[str] = None,
                  task_timeout: Optional[float] = None,
                  network: Optional[str] = None,
-                 network_endpoints: Optional[dict] = None) -> None:
+                 network_endpoints: Optional[dict] = None,
+                 projects_dir: Optional[Path] = None,
+                 github=None) -> None:
         """master_url : yerel ajanların TASK_RESULT göndereceği panel adresi
                         (ör. http://127.0.0.1:8000); start.py verir.
         task_timeout : sonucu bu kadar saniyede gelmeyen görev "failed" olur
                         (varsayılan config.TASK_TIMEOUT).
         network      : "local" (hepsi bu bilgisayarda) ya da "tailscale" (ajanlar ekip
                         arkadaşlarının bilgisayarında); panelden değiştirilebilir.
-        network_endpoints : mod -> ajan adresleri (varsayılan config'teki iki liste)."""
+        network_endpoints : mod -> ajan adresleri (varsayılan config'teki iki liste).
+        projects_dir : üretilen projelerin yazıldığı klasör (varsayılan config.PROJECTS_DIR).
+        github       : GitHubSession (panelden giriş ve "GitHub'a gönder"); start.py verir."""
         self.db_path = Path(db_path)
         self.master_url = master_url
         self.task_timeout = task_timeout if task_timeout is not None else config.TASK_TIMEOUT
@@ -188,6 +194,8 @@ class ControlCenter:
         # Tailscale modunda panelin Tailscale IP'sinde de dinlemesi için açılan ek
         # sunucular (requirements-service/server.py yönetir)
         self.extra_listeners: dict = {}
+        self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
+        self.github = github
         self.poll_interval = poll_interval
         self.events = EventLog()
         self.local: dict[str, LocalAgent] = {}
@@ -419,8 +427,67 @@ class ControlCenter:
         self.status.pop(agent, None)
         if info["recorded"]:
             info["dispatched"] = self._continue_chain(message, info)
-        # S3-06 (dosyaları proje klasörüne yazma) bu noktaya bağlanacak.
+            self._write_project(info["requirement_id"])
         return info
+
+    # ---------- S4-01: proje klasörü ----------
+    def _write_project(self, requirement_id) -> Optional[dict]:
+        if requirement_id is None:
+            return None
+        try:
+            with self._connect() as conn:
+                written = write_project(conn, requirement_id, self.projects_dir)
+        except OSError as exc:
+            self.events.add("error", f"Proje klasörü yazılamadı: {exc}")
+            return None
+        return written
+
+    def _requirement_id(self, requirement_id=None) -> int:
+        with self._connect() as conn:
+            if requirement_id is None:
+                row = conn.execute("SELECT MAX(id) FROM requirements").fetchone()
+            else:
+                row = conn.execute("SELECT id FROM requirements WHERE id = ?",
+                                   (int(requirement_id),)).fetchone()
+        if not row or row[0] is None:
+            raise KeyError("Gereksinim bulunamadı")
+        return int(row[0])
+
+    def project_info(self, requirement_id) -> dict:
+        target = project_dir(self.projects_dir, requirement_id)
+        files = project_files(self.projects_dir, requirement_id)
+        info = {"path": str(target) if files else None, "files": sorted(files)}
+        if self.github is not None:
+            from github_publisher import repo_record
+            with self._connect() as conn:
+                info["github"] = repo_record(conn, requirement_id)
+        return info
+
+    def project_archive(self, requirement_id=None) -> tuple:
+        req_id = self._requirement_id(requirement_id)
+        self._write_project(req_id)
+        data = project_zip(self.projects_dir, req_id)
+        if data is None:
+            raise KeyError("Bu yapımda dosya üretilmedi")
+        return req_id, data
+
+    def publish_github(self, requirement_id=None) -> dict:
+        """Gereksinimin proje klasörünü kullanıcının GitHub hesabına gönderir."""
+        if self.github is None:
+            raise RuntimeError("GitHub bağlantısı bu panelde etkin değil")
+        req_id = self._requirement_id(requirement_id)
+        self._write_project(req_id)
+        files = project_files(self.projects_dir, req_id)
+        with self._connect() as conn:
+            progress = requirement_progress(conn, req_id)
+            steps = "\n".join(f"- {s['label']}: {s['status']} ({s['agent'] or '-'}, {s['model'] or '-'})"
+                              for s in progress["steps"])
+            message = (f"CM6453 yapım #{req_id}: {progress['done']}/{progress['total']} adım tamamlandı"
+                       f"\n\n{progress['requirement']['text'][:500]}\n\n{steps}")
+            result = self.github.publish(conn, req_id, progress["requirement"]["text"], files, message)
+        action = "yeni repo açıldı" if result["created"] else "repoya yeni commit gönderildi"
+        self.events.add("system", f"GitHub: {result['full_name']} — {action} ({result['files']} dosya)")
+        return result
 
     def _client_for(self, requirement_id) -> "_LoggingClient":
         client = self._clients.get(requirement_id)
