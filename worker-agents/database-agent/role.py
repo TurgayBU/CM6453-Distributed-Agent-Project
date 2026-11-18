@@ -18,6 +18,7 @@ CATEGORY = "database"
 OUTPUT_FILE = "database/schema.sql"
 MIGRATION_FILE = "database/migration.sql"
 QUERY_FILE = "database/queries.sql"
+SEED_FILE = "database/seed.sql"
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMON = ROOT / "worker-agents" / "common"
@@ -74,14 +75,21 @@ Rules:
 1. Generate valid SQLite SQL.
 2. Create tables, migrations or queries as required by the task.
 3. Use INTEGER PRIMARY KEY, foreign keys and constraints where appropriate.
-4. Use CREATE TABLE IF NOT EXISTS for new tables when appropriate.
+4. Always write CREATE TABLE IF NOT EXISTS (and CREATE INDEX IF NOT EXISTS): the backend runs this schema every time it starts.
 5. For migrations, generate only the required schema changes.
 6. For queries, generate the requested SQL statements.
 7. Do not generate Python code or explanations.
 8. Do not use ATTACH, DETACH, VACUUM or load_extension.
 9. Do not modify unrelated existing tables.
-10. Return exactly one ```sql code block.
+10. Do not add sample INSERT data unless the task asks for it.
+11. Return exactly one ```sql code block.
 """
+    if not existing_schema:
+        prompt += (
+            "\nThis is the first database task of the project: create every table "
+            "the requirement needs with CREATE TABLE IF NOT EXISTS. The backend agent "
+            "will build its API on these tables.\n"
+        )
 
     if previous_error:
         prompt += (
@@ -113,6 +121,44 @@ def sql_kind(code: str) -> str:
         return "query"
 
     return "sql"
+
+
+_CREATE_RE = re.compile(
+    r"^(\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?(?:UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)\s+)"
+    r"(?!IF\s+NOT\s+EXISTS)",
+    re.IGNORECASE,
+)
+_DML_RE = re.compile(r"^\s*(INSERT|UPDATE|DELETE|REPLACE)\b", re.IGNORECASE)
+
+
+def split_statements(sql: str) -> list:
+    """SQL metnini tek tek ifadelere ayırır (metin içindeki ';' bölmez)."""
+    statements, buffer = [], ""
+    for piece in sql.split(";"):
+        buffer += piece + ";"
+        if sqlite3.complete_statement(buffer):
+            stmt = buffer.strip()
+            if stmt.strip(";").strip() and not all(
+                    ln.strip().startswith("--") or not ln.strip()
+                    for ln in stmt.strip(";").splitlines()):
+                statements.append(stmt)
+            buffer = ""
+    return statements
+
+
+def final_schema(conn: sqlite3.Connection) -> tuple:
+    """Uygulanmış SQL'den sonraki son şema ve tablo adları.
+
+    sqlite_master, ALTER TABLE değişikliklerini CREATE ifadesine işler; bu yüzden
+    backend'e giden schema.sql her zaman son hâli tek parça CREATE'lerle verir.
+    Her ifadeye IF NOT EXISTS eklenir: backend şemayı her açılışta çalıştırır."""
+    rows = conn.execute(
+        "SELECT type, name, sql FROM sqlite_master "
+        "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+    ).fetchall()
+    statements = [_CREATE_RE.sub(r"\1IF NOT EXISTS ", sql.strip()) + ";" for _, _, sql in rows]
+    tables = [name for kind, name, _ in rows if kind == "table"]
+    return "\n\n".join(statements), tables
 
 
 def validate(code: str, context: Optional[dict] = None) -> Validation:
@@ -161,10 +207,30 @@ def validate(code: str, context: Optional[dict] = None) -> Validation:
                     "Foreign key validation failed",
                 )
 
+            schema, all_tables = final_schema(conn)
+
     except sqlite3.Error as exc:
         return Validation(
             False,
             f"SQLite error: {exc}",
+        )
+
+    if not all_tables:
+        return Validation(
+            False,
+            "No table was created: the backend needs a schema, "
+            "write CREATE TABLE IF NOT EXISTS statements",
+        )
+
+    # Backend şemayı her açılışta çalıştırır: iki kez çalışabilmeli.
+    try:
+        with sqlite3.connect(":memory:") as conn:
+            conn.executescript(schema)
+            conn.executescript(schema)
+    except sqlite3.Error as exc:
+        return Validation(
+            False,
+            f"Final schema cannot be run twice: {exc}",
         )
 
     tables = re.findall(
@@ -178,8 +244,10 @@ def validate(code: str, context: Optional[dict] = None) -> Validation:
         True,
         details={
             "tables": tables,
+            "all_tables": all_tables,
+            "schema": schema,
             "sql_type": sql_kind(code),
-            "summary": "SQL validated successfully",
+            "summary": f"{len(all_tables)} tablo: {', '.join(all_tables)}",
         },
     )
 
@@ -230,39 +298,34 @@ def run(
 
         if result.ok:
             operation = result.details["sql_type"]
-            files = {}
+            # schema.sql her zaman son şema: backend'in tek girdisi
+            files = {OUTPUT_FILE: result.details["schema"]}
+            extras = []
 
-            if operation == "migration":
-                # Keep the original schema and migration separately.
+            if operation == "migration" and existing_schema:
                 files[MIGRATION_FILE] = sql.strip()
-
-                if existing_schema:
-                    files[OUTPUT_FILE] = existing_schema.strip()
-
+                extras.append("migration")
             elif operation == "query":
                 files[QUERY_FILE] = sql.strip()
+                extras.append("sorgular")
 
-                if existing_schema:
-                    files[OUTPUT_FILE] = existing_schema.strip()
+            if operation != "query":
+                seeds = [st for st in split_statements(sql) if _DML_RE.match(st)]
+                if seeds:
+                    files[SEED_FILE] = "\n".join(seeds)
+                    extras.append(f"{len(seeds)} örnek veri")
 
-            else:
-                # New schema: combine with previous schema.
-                combined = (
-                    existing_schema.rstrip()
-                    + "\n\n"
-                    + sql.strip()
-                    if existing_schema
-                    else sql.strip()
-                )
-                files[OUTPUT_FILE] = combined
+            summary = result.details["summary"]
+            if extras:
+                summary += " · " + ", ".join(extras)
 
             return {
                 "status": "done",
                 "files": files,
                 "attempts": attempt,
-                "summary": result.details["summary"],
+                "summary": summary,
                 "sql_type": operation,
-                "tables": result.details["tables"],
+                "tables": result.details["all_tables"],
                 "error": "",
             }
 
