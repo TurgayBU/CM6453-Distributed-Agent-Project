@@ -63,9 +63,10 @@ Sonrası panelden yapılır, terminali takip etmek gerekmez:
 | `--fresh` | Veritabanını silip sıfırdan kurar |
 | `--port 8080` | Paneli başka portta açar |
 | `--host 0.0.0.0` | Paneli ekipteki diğer bilgisayarlara (Tailscale) açar |
+| `--tailscale` | Ajanlar ekip arkadaşlarının bilgisayarında çalışır (`config.TAILSCALE_ENDPOINTS`); panel otomatik `0.0.0.0`'da açılır ve her ajan sahibinin çalıştıracağı komutu yazdırır |
 | `--no-browser` | Tarayıcıyı otomatik açmaz |
 
-Ajan adresleri `shared/config.py` → `AGENT_ENDPOINTS`'ten okunur. `localhost` olanlar bu bilgisayarda başlatılır; Tailscale ismi verilenler (ör. `http://agent-melisa:8101`) uzak ajan olarak sadece izlenir.
+Ajan adresleri `shared/config.py`'den okunur: varsayılan `AGENT_ENDPOINTS` (hepsi `localhost`, tek bilgisayar), `--tailscale` ile `TAILSCALE_ENDPOINTS`. `localhost` olanlar bu bilgisayarda başlatılır; diğerleri uzak ajan olarak izlenir. Dağıtık kurulum: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 
 Testler (Ollama gerekmez): `python3 -m pytest -q`
 
@@ -79,7 +80,7 @@ Kullanıcı → Master Agent → (görev sınıflandırma, ajan seçimi) → HTT
 
 - Ayrıntılar: [`docs/architecture.md`](docs/architecture.md)
 - Sprint 2 kart kart açıklama ve demo: [`docs/sprint-2-implementation.md`](docs/sprint-2-implementation.md)
-- Ekip bilgisayarlarını Tailscale ile bağlama: ajan adresleri `shared/config.py` → `AGENT_ENDPOINTS`
+- Ekip bilgisayarlarını Tailscale ile bağlama: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 
 ## 🧩 Bileşenler
 
