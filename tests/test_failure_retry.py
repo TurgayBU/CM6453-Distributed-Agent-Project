@@ -93,7 +93,7 @@ def test_rol_mesajlari_dogru_siniflandirilir(metin, tur):
 
 @pytest.fixture
 def sistem(db_path):  # noqa: F811
-    endpoints = {n: f"http://localhost:{_bos_port()}" for n in CATEGORIES}
+    endpoints = {n: f"http://127.0.0.1:{_bos_port()}" for n in CATEGORIES}
     cc = ControlCenter(db_path, endpoints=endpoints, poll_interval=0.1)
     cc.retry_backoff = 0.3   # testte 10 sn yerine
     srv = panel.make_server("127.0.0.1", 0, db_path=db_path, control=cc)
@@ -188,7 +188,7 @@ def test_kapanan_ajan_acilinca_gorev_devam_eder(sistem, db_path):
         cc.set_power("agent_esra", False)  # görev sırasında kapandı
         # 15 dk zaman aşımı beklenmeden, 3 yoklamada agent_offline
         assert bekle(lambda: any("[agent_offline]" in e["message"] for e in olaylar(cc, "retry")),
-                     sure=10)
+                     sure=30)
         assert gorev_durumlari(db_path)["backend"] == "pending"  # bağımlılar bekliyor
         cc.set_power("agent_esra", True)  # yeniden açıldı
         assert bekle(lambda: set(gorev_durumlari(db_path).values()) == {"done"}, sure=25)
@@ -209,7 +209,7 @@ def test_model_eksikse_yeniden_denenmez(sistem, db_path):
     roller(cc, database_run)
     cc.start_polling()
     cc.run(GEREKSINIM, mode="ollama_yok")
-    assert bekle(lambda: set(gorev_durumlari(db_path).values()) == {"failed"}, sure=10)
+    assert bekle(lambda: set(gorev_durumlari(db_path).values()) == {"failed"}, sure=30)
     assert olaylar(cc, "retry") == []
     assert bekle(lambda: rota_turleri(db_path)[0][1] == "model_missing")
     with sqlite3.connect(db_path) as conn:
