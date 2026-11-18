@@ -16,6 +16,7 @@ AGENT_MODELS = {
     "agent_melisa": "qwen2.5-coder:7b",
     "agent_okan": "gemma3:4b",
     "agent_merve": "gemma3:4b",
+    "agent_ilayda": "gemma3:4b",  # S4-02 integration: kontroller kodda, model yalnızca öneri yazar
     "agent_mahmut": "qwen3.5:4b (no-think)",
 }
 

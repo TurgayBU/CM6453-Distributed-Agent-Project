@@ -10,6 +10,7 @@ AGENT_PROFILES = [
     {"name": "backend-agent", "category": "backend", "status": "online", "coding": 85, "reasoning": 70, "context": 65},
     {"name": "database-agent", "category": "database", "status": "online", "coding": 70, "reasoning": 85, "context": 60},
     {"name": "testing-agent", "category": "testing", "status": "online", "coding": 70, "reasoning": 80, "context": 65},
+    {"name": "integration-agent", "category": "integration", "status": "online", "coding": 70, "reasoning": 80, "context": 70},
 ]
 
 # Her kategorinin hangi yeteneğe ne kadar ihtiyacı var (geriye dönük uyumluluk)
@@ -18,6 +19,7 @@ CATEGORY_NEEDS = {
     "backend": {"coding": 80, "reasoning": 60, "context": 60},
     "database": {"coding": 60, "reasoning": 80, "context": 50},
     "testing": {"coding": 65, "reasoning": 75, "context": 60},
+    "integration": {"coding": 50, "reasoning": 80, "context": 70},
 }
 
 # Varsayılan yetenek ağırlıkları (S2-04)

@@ -21,12 +21,12 @@ CM6453-Distributed-Agent-Project/
 ├── master-agent/          # Görev bölme, ajan seçimi, dağıtım, durum takibi
 ├── worker-agents/
 │   ├── common/            # Her ajanın çalıştırdığı HTTP sunucusu (S2-08)
-│   ├── run_local_agents.py# 4 ajanı tek bilgisayarda başlatır (demo)
+│   ├── run_local_agents.py# worker ajanları tek bilgisayarda başlatır (demo)
 │   ├── frontend-agent/
 │   ├── backend-agent/
 │   ├── database-agent/    # SQLite şeması, yetenek puanları, migration'lar
 │   ├── testing-agent/
-│   └── integration-agent/ # Sprint 4
+│   └── integration-agent/ # S4-02: dosyalar birbirine uyuyor mu, integration/report.md
 ├── shared/                # Ortak modeller, config, mesaj protokolü
 ├── requirements-service/  # Gereksinim formu + izleme paneli REST API'si
 ├── web/                   # 🌐 İzleme paneli (dashboard)

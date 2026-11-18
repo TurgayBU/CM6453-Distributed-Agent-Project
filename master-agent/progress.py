@@ -2,7 +2,7 @@
 Gereksinimin yapım ilerlemesi (panel için).
 
 Panel bir gereksinim gönderdiğinde görevler database -> backend -> frontend /
-testing sırasıyla ajanlara gider (S3-07) ve sonuçları TASK_RESULT ile döner (S3-05).
+testing -> integration sırasıyla ajanlara gider (S3-07, S4-02) ve sonuçları TASK_RESULT ile döner (S3-05).
 Bu modül veritabanından o gereksinimin anlık durumunu toplar:
 
     requirement_progress(conn, requirement_id=None) -> dict   (None: en son gereksinim)
@@ -16,9 +16,9 @@ import json
 from datetime import datetime, timezone
 from typing import Optional
 
-PIPELINE = ("database", "backend", "frontend", "testing")
+PIPELINE = ("database", "backend", "frontend", "testing", "integration")
 LABELS = {"database": "Database", "backend": "Backend",
-          "frontend": "Frontend", "testing": "Testing"}
+          "frontend": "Frontend", "testing": "Testing", "integration": "Integration"}
 
 
 def _parse(ts, assume_utc: bool = False) -> Optional[datetime]:

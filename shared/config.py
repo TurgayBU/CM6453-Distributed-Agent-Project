@@ -52,6 +52,7 @@ AGENT_ENDPOINTS = {
     "agent_merve": "http://localhost:8102",   # backend
     "agent_esra": "http://localhost:8103",    # database
     "agent_okan": "http://localhost:8104",    # testing
+    "agent_ilayda": "http://localhost:8105",  # integration (S4-02)
 }
 
 # Ekip Tailscale ağında çalışırken (python3 start.py --tailscale) kullanılan adresler.
@@ -65,6 +66,7 @@ TAILSCALE_ENDPOINTS = {
     # Okan'ın cihazı henüz Tailscale'de yok; o katılana kadar testing ajanı
     # paneli çalıştıran bilgisayarda başlar. Katılınca IP'sini yazın.
     "agent_okan": "http://localhost:8104",         # testing
+    "agent_ilayda": "http://100.113.61.18:8105",   # ilayda            integration (S4-02)
 }
 
 DISPATCH_TIMEOUT = 10  # seconds, ajana görev gönderme zaman aşımı

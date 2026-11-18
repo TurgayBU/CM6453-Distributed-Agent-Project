@@ -24,7 +24,8 @@ from seed_agents import seed_agents  # noqa: E402
 import server as panel  # noqa: E402
 
 CATEGORIES = {"agent_melisa": "frontend", "agent_merve": "backend",
-              "agent_esra": "database", "agent_okan": "testing"}
+              "agent_esra": "database", "agent_okan": "testing",
+              "agent_ilayda": "integration"}
 
 
 @pytest.fixture
@@ -58,14 +59,14 @@ def test_yoklama_durumlari_db_ye_yazar_ve_master_cevrimici(system, db_path):
         durum = dict(conn.execute("SELECT agent_name, status FROM agents"))
     assert all(durum[n] == "online" for n in CATEGORIES)
     assert durum["agent_mahmut"] == "online"  # Master bu sürecin kendisi
-    assert kinds(cc).count("status") == 4  # her ajan için bir "çevrimiçi" olayı
+    assert kinds(cc).count("status") == len(CATEGORIES)  # her ajan için bir "çevrimiçi" olayı
 
 
 def test_run_gorevleri_dagitir_ve_protokol_mesajlarini_kaydeder(system):
     cc, agents = system
     sonuc = cc.run("Online kütüphane sistemi geliştir", mode="mock")
-    # S3-07: database hemen gider, diğer 3 görev bağımlılığını bekler
-    assert sonuc["sent"] == 1 and sonuc["waiting"] == 3 and sonuc["failed"] == 0
+    # S3-07: database hemen gider, diğer 4 görev (S4-02 integration dahil) bağımlılığını bekler
+    assert sonuc["sent"] == 1 and sonuc["waiting"] == 4 and sonuc["failed"] == 0
     assert {r["agent"] for r in sonuc["routes"]} == set(CATEGORIES)
     assert all(r["weights"] for r in sonuc["routes"])
     olaylar = kinds(cc)
@@ -138,7 +139,7 @@ def test_panel_api_run_events_ve_ajanlar(panel_url):
     assert s.get(f"{panel_url}/system", timeout=10).json()["managed"] is True
     r = s.post(f"{panel_url}/run", json={"requirement": "Online kütüphane sistemi", "llm": "mock"},
                timeout=10)
-    assert r.status_code == 200 and r.json()["sent"] == 1 and r.json()["waiting"] == 3
+    assert r.status_code == 200 and r.json()["sent"] == 1 and r.json()["waiting"] == 4
     olaylar = s.get(f"{panel_url}/events?after=0", timeout=5).json()
     assert any(e["kind"] == "assign" for e in olaylar)
     son = olaylar[-1]["id"]

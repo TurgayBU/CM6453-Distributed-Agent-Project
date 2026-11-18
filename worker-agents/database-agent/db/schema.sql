@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS agents (
         'backend',
         'database',
         'testing',
+        'integration',
         'master',
         'scrum_master'
     )),
@@ -45,7 +46,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT NOT NULL UNIQUE,
     requirement_id INTEGER NOT NULL,
     category TEXT NOT NULL
-        CHECK (category IN ('frontend', 'backend', 'database', 'testing')),
+        CHECK (category IN ('frontend', 'backend', 'database', 'testing', 'integration')),
     title TEXT NOT NULL,
     description TEXT NOT NULL,
     requirements_json TEXT,

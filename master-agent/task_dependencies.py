@@ -6,6 +6,10 @@ Bağımlılıklar kategori adıyla yazılır (her kategoriden bir görev var),
 Sıra, S1-04 prompt hattındakiyle (requirements-service/prompt_builder.py
 PIPELINE_ORDER) aynı: database -> backend -> frontend. Testing, backend'in
 ürettiği kodu test ettiği için yalnızca backend'i bekler (Sprint 3 rehberi).
+S4-02: integration, backend + frontend + testing çıktılarını birlikte kontrol
+ettiği için hepsini bekler ve en son çalışır. database'e de doğrudan bağlıdır:
+görevin context'ine yalnızca doğrudan bağımlılıkların dosyaları eklenir
+(db_writer.dependency_context) ve tablo kontrolü için schema.sql gerekir.
 
 Kontroller Sprint 2 plan doğrulamasındaki (model_eval/model_eval_zor.py
 score_plan) kurallarla aynı: bilinen id, döngü yok, backend -> database,
@@ -17,6 +21,7 @@ CATEGORY_DEPENDENCIES = {
     "backend": ["database"],
     "frontend": ["backend"],
     "testing": ["backend"],
+    "integration": ["database", "backend", "frontend", "testing"],
 }
 
 
@@ -63,6 +68,11 @@ def validate_dependencies(tasks):
         raise DependencyError("backend görevi database görevine bağımlı olmalı")
     if "testing" in graph and not any(d != "testing" for d in graph["testing"]):
         raise DependencyError("testing görevi en az bir başka işe bağımlı olmalı")
+    if "integration" in graph:  # S4-02: diğer işlerin hepsi bittikten sonra çalışır
+        missing = [c for c in CATEGORY_DEPENDENCIES["integration"]
+                   if c in by_cat and c not in graph["integration"]]
+        if missing:
+            raise DependencyError(f"integration görevi {', '.join(missing)} görevine bağımlı olmalı")
 
     order_categories(graph)  # döngü varsa DependencyError
     return graph

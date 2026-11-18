@@ -10,6 +10,7 @@ Her TASK_RESULT geldiğinde (ControlCenter) o gereksinimin klasörü güncelleni
         backend/app.py
         frontend/index.html
         testing/test_app.py
+        integration/report.md    S4-02: dosyalar birbirine uyuyor mu (uyumsuzluk varsa da yazılır)
 
     collect_files(conn, requirement_id) -> {"yol": "içerik"}   (veritabanındaki son sonuçlardan)
     write_project(conn, requirement_id, root) -> dict | None    (dosya yoksa None)
@@ -27,6 +28,9 @@ from typing import Optional
 from progress import PIPELINE, requirement_progress
 
 GENERATED_NAMES = ("README.md", "run.py")
+# Başarısız görevin dosyaları projeye yazılmaz (çalışmayan kod), ama integration görevinin
+# "başarısız" sonucu uyumsuzluk bulduğu anlamına gelir; raporu tam da o zaman gereklidir.
+REPORT_CATEGORIES = ("integration",)
 
 RUN_PY = '''"""Üretilen uygulamayı başlatır: backend'i çalıştırır, arayüzü tarayıcıda açar.
 
@@ -101,13 +105,16 @@ def safe_path(path: str) -> Optional[PurePosixPath]:
 
 def collect_files(conn, requirement_id: int) -> dict:
     """Gereksinimin görevlerinin son sonuçlarındaki dosyalar. Aynı yolu iki görev
-    yazarsa bağımlılık sırasında sonra gelen kazanır (çakışma çözümü S4-07)."""
+    yazarsa bağımlılık sırasında sonra gelen kazanır (çakışma çözümü S4-07).
+    Yalnızca başarılı sonuçlar alınır; REPORT_CATEGORIES'in raporu her durumda alınır."""
+    placeholders = ",".join("?" for _ in REPORT_CATEGORIES)
     rows = conn.execute(
-        """SELECT t.category, r.output
-           FROM tasks t
-           JOIN task_results r ON r.id = (SELECT MAX(id) FROM task_results WHERE task_id = t.id)
-           WHERE t.requirement_id = ? AND r.result_status = 'done'""",
-        (requirement_id,),
+        f"""SELECT t.category, r.output
+            FROM tasks t
+            JOIN task_results r ON r.id = (SELECT MAX(id) FROM task_results WHERE task_id = t.id)
+            WHERE t.requirement_id = ?
+              AND (r.result_status = 'done' OR t.category IN ({placeholders}))""",
+        (requirement_id, *REPORT_CATEGORIES),
     ).fetchall()
     order = {c: i for i, c in enumerate(PIPELINE)}
     rows.sort(key=lambda r: order.get(r[0], len(order)))
@@ -172,6 +179,9 @@ def build_readme(progress: dict, files: dict) -> str:
             "PYTHONPATH=. python3 -m unittest discover -s ../testing",
             "```",
         ]
+    if "integration/report.md" in files:
+        lines += ["", "Entegrasyon raporu (dosyaların birbirine uyup uymadığı): "
+                      "[`integration/report.md`](integration/report.md)"]
     if progress["state"] != "done":
         lines += ["", f"> Not: yapım tamamlanmadan yazıldı ({progress['done']}/{progress['total']} "
                       "adım). Eksik adımların dosyaları yok."]

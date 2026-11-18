@@ -4,7 +4,19 @@ import math
 from prompts import build_prompt
 from task_dependencies import DependencyError, add_dependencies
 
+# LLM'in üretmesi gereken 4 görev. Integration görevi (S4-02) her gereksinimde aynı
+# olduğu için LLM'e bırakılmaz; break_down() sona kendisi ekler.
 CATEGORIES = ("frontend", "backend", "database", "testing")
+INTEGRATION = "integration"
+ALL_CATEGORIES = CATEGORIES + (INTEGRATION,)
+INTEGRATION_TASK = {
+    "category": INTEGRATION,
+    "title": "Entegrasyon kontrolü",
+    "description": "Frontend, backend, şema ve testlerin birbirine uyduğunu kontrol et; "
+                   "integration/report.md raporunu üret",
+    "priority": 5,
+    "weights": {"coding": 0.2, "reasoning": 0.6, "context": 0.2},
+}
 CAPABILITIES = ("coding", "reasoning", "context")
 WEIGHT_TOLERANCE = 0.02
 
@@ -20,14 +32,15 @@ def _temizle(raw):
 
 
 def _dogrula(tasks):
-    """Her görevde gerekli alanlar var mı, 4 kategori tam mı ve yetenek ağırlıkları geçerli mi?"""
+    """Her görevde gerekli alanlar var mı, 4 kategori tam mı ve yetenek ağırlıkları geçerli mi?
+    LLM integration görevi de verdiyse kabul edilir (zorunlu değil)."""
     if not isinstance(tasks, list):
         return False
     bulunan = set()
     for t in tasks:
         if not isinstance(t, dict):
             return False
-        if t.get("category") not in CATEGORIES:
+        if t.get("category") not in ALL_CATEGORIES:
             return False
         if not t.get("title"):
             return False
@@ -64,7 +77,14 @@ def _dogrula(tasks):
             return False
 
         bulunan.add(t["category"])
-    return bulunan == set(CATEGORIES)
+    return set(CATEGORIES) <= bulunan
+
+
+def add_integration_task(tasks):
+    """S4-02: integration görevi yoksa listenin sonuna ekler (5. adım)."""
+    if not any(t.get("category") == INTEGRATION for t in tasks):
+        tasks.append(dict(INTEGRATION_TASK, weights=dict(INTEGRATION_TASK["weights"])))
+    return tasks
 
 
 def break_down(llm, requirement, max_retries=3):
@@ -77,7 +97,7 @@ def break_down(llm, requirement, max_retries=3):
             continue  # bozuk JSON, tekrar dene
         if _dogrula(tasks):
             try:
-                return add_dependencies(tasks)  # S3-07
+                return add_dependencies(add_integration_task(tasks))  # S4-02 + S3-07
             except DependencyError:
                 continue  # LLM'in bağımlılıkları tutarsız (ör. döngü), tekrar dene
     raise ValueError("LLM geçerli bir alt görev listesi üretemedi")

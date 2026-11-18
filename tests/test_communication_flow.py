@@ -32,7 +32,8 @@ from seed_agents import seed_agents  # noqa: E402
 import server as panel  # noqa: E402
 
 CATEGORIES = {"agent_melisa": "frontend", "agent_merve": "backend",
-              "agent_esra": "database", "agent_okan": "testing"}
+              "agent_esra": "database", "agent_okan": "testing",
+              "agent_ilayda": "integration"}
 
 
 # ---------------------------------------------------------------- yardımcılar
@@ -365,10 +366,12 @@ def test_uctan_uca_gorev_tamamlanir_ve_ajan_cevrimici_olur(sistem, db_path):
     cc, api = sistem
     sonuc = cc.run("Online kütüphane sistemi geliştir", mode="mock")
     # S3-07: önce yalnızca database gider; diğerleri sonuç geldikçe sırayla gönderilir
-    assert sonuc["sent"] == 1 and sonuc["waiting"] == 3
+    # S4-02: yapım beş adımdır, integration en son
+    assert sonuc["sent"] == 1 and sonuc["waiting"] == 4
     assert bekle(lambda: set(gorev_durumlari(db_path).values()) == {"done"})
     olaylar = [e for e in cc.events.since(0) if e["kind"] == "result"]
-    assert len(olaylar) == 4 and all(e["detail"]["status"] == "done" for e in olaylar)
+    assert len(olaylar) == 5 and all(e["detail"]["status"] == "done" for e in olaylar)
+    assert "integration" in olaylar[-1]["message"]
     assert all("TASK_RESULT" in e["message"] for e in olaylar)
     assert bekle(lambda: all(l.queue_size() == 0 for l in cc.local.values()))
     cc.poll_once()

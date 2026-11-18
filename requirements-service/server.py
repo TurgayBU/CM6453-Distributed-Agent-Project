@@ -74,6 +74,7 @@ DEFAULT_SEED_AGENTS = [
     ("agent_merve", "backend", "online", "gemma3:4b", 76, 73, 73),
     ("agent_esra", "database", "busy", "qwen2.5-coder:7b", 79, 73, 73),
     ("agent_okan", "testing", "offline", "gemma3:4b", 76, 73, 73),
+    ("agent_ilayda", "integration", "offline", "gemma3:4b", 76, 73, 73),
     ("agent_turgay", "scrum_master", "online", "qwen2.5:7b", 72, 77, 73),
 ]
 

@@ -157,7 +157,7 @@ function prependEvents(events) {
 
 // ====== GÖREV VER ======
 const HOW_IT_WORKS = [
-    ["split", "Böl", "Master Agent gereksinimi frontend, backend, database ve testing görevlerine ayırır; her göreve coding / reasoning / context ağırlığı verir."],
+    ["split", "Böl", "Master Agent gereksinimi frontend, backend, database ve testing görevlerine ayırır ve sona integration adımını ekler; her göreve coding / reasoning / context ağırlığı verir."],
     ["scale", "Seç", "Her görev için o kategorideki müsait ajanlar puanlanır: ajanın ölçülmüş skoru × görevin ağırlığı. En yüksek puanlı ajan seçilir."],
     ["send", "Gönder", "Görev TASK_ASSIGN mesajıyla ajana gider; ajan TASK_ACK ile kabul eder ya da sebebiyle reddeder."],
     ["database", "Kaydet", "Sonuç veritabanına yazılır, ajan meşgul olur. Hepsini sağdaki mesaj akışında ve aşağıdaki ajan kartlarında görürsün."],
@@ -241,6 +241,7 @@ const CATEGORY_STYLE = {
     backend: { label: "Backend", icon: "server", color: "text-cyan-400" },
     database: { label: "Database", icon: "database", color: "text-emerald-400" },
     testing: { label: "Testing", icon: "test-tubes", color: "text-amber-400" },
+    integration: { label: "Integration", icon: "git-merge", color: "text-rose-400" },
 };
 
 function weightBars(weights) {

@@ -10,9 +10,10 @@ Tek bilgisayarda deneme yapmak için bunların hiçbiri gerekmez; `python3 start
 |---|---|---|---|---|
 | turgay-macbook-air | 100.76.63.71 | Panel + Master (`start.py --tailscale`) | 8000 | qwen3.5:4b |
 | agent-melisa | 100.99.166.16 | `agent_melisa`, frontend | 8101 | qwen2.5-coder:7b |
-| laptop-9r1nmj0p (Merve) | 100.113.97.119 | `agent_merve`, backend | 8102 | gemma3:4b |
+| merve | 100.113.97.119 | `agent_merve`, backend | 8102 | gemma3:4b |
 | esra | 100.108.87.80 | `agent_esra`, database | 8103 | qwen2.5-coder:7b |
 | (Okan, henüz Tailscale'de değil) | — | `agent_okan`, testing: şimdilik panelin bilgisayarında | 8104 | gemma3:4b |
+| ilayda | 100.113.61.18 | `agent_ilayda`, integration (S4-02) | 8105 | gemma3:4b |
 
 Adresler `shared/config.py` içindeki `TAILSCALE_ENDPOINTS` ve `PANEL_TAILSCALE_IP` değerlerinden gelir. Bir IP değişirse ya da Okan katılırsa yalnızca orayı güncelleyin.
 
@@ -28,7 +29,7 @@ Panel (100.76.63.71:8000)                    Ajan (ör. esra, 100.108.87.80:8103
 
 Panel ajanlara, ajanlar da panele bağlanır. Bu yüzden iki yön de açık olmalı:
 
-- Ajanın portu (8101–8104) panelden erişilebilir olmalı. `agent_server.py` varsayılan olarak `0.0.0.0`'da dinler, ayar gerekmez.
+- Ajanın portu (8101–8105) panelden erişilebilir olmalı. `agent_server.py` varsayılan olarak `0.0.0.0`'da dinler, ayar gerekmez.
 - Panelin portu (8000) ajanlardan erişilebilir olmalı. `start.py --tailscale` paneli otomatik olarak `0.0.0.0`'da açar.
 
 Ollama'yı dışarı açmaya gerek yok; her ajan kendi bilgisayarındaki Ollama'yı `localhost` üzerinden kullanır.
@@ -77,6 +78,12 @@ python3 worker-agents/common/agent_server.py --name agent_merve --category backe
 python3 worker-agents/common/agent_server.py --name agent_melisa --category frontend --port 8101 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
 ```
 
+**İlayda** (integration, S4-02):
+```bash
+python worker-agents/common/agent_server.py --name agent_ilayda --category integration --port 8105 --model gemma3:4b --master-url http://100.76.63.71:8000
+```
+Integration ajanı yapımın son adımıdır: diğer dört ajanın dosyalarını birbirine karşı kontrol eder ve `integration/report.md` raporunu üretir ([ayrıntılar](../worker-agents/integration-agent/README.md)).
+
 Windows'ta `python3` yerine `python` yazın.
 
 `--model` unutulmasın: sahte LLM modunda fark etmez, ama gerçek modda model verilmeyen ajan görevi "ajanın modeli tanımlı değil" hatasıyla başarısız sayar.
@@ -106,10 +113,8 @@ Panelde her uzak ajan için "uzak ajan olarak izleniyor" mesajı görünür. Aja
 
 ## 4. Deneme
 
-1. Önce **Sahte LLM** ile bir gereksinim gönderin. Yapım kartında görevler sırayla uzak ajanlara gitmeli ve 4/4 tamamlanmalı. Bu deneme ağın ve mesajlaşmanın çalıştığını gösterir.
-2. Sonra **Ollama** ile deneyin. Ajanlar kendi modelleriyle kod üretir; üretilen dosyalar yapım kartında görünür.
-
-   Not: database (S3-03) ve frontend (S3-01) rol dosyaları yazılana kadar gerçek modda zincir database adımında "rol henüz yazılmadı" hatasıyla durur. Bu bir ağ sorunu değildir.
+1. Önce **Sahte LLM** ile bir gereksinim gönderin. Yapım kartında görevler sırayla uzak ajanlara gitmeli ve 5/5 tamamlanmalı (database → backend → frontend + testing → integration). Bu deneme ağın ve mesajlaşmanın çalıştığını gösterir.
+2. Sonra **Ollama** ile deneyin. Ajanlar kendi modelleriyle kod üretir; üretilen dosyalar yapım kartında görünür. Son adımda integration ajanı dosyaların birbirine uyup uymadığını raporlar; uyumsuzluk bulursa adım "Başarısız" olur ve sebebi kartta yazar. Bu da bir ağ sorunu değildir, raporun kendisidir.
 
 ## Sorun giderme
 
