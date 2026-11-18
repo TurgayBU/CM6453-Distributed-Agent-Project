@@ -328,3 +328,22 @@ def test_llm_client_think_flag(monkeypatch):
     llm_client.OllamaClient("m", think=False).generate("p")
     assert "think" not in sent[0]
     assert sent[1]["think"] is False
+
+
+def test_smoke_test_survives_locked_temp_file(monkeypatch, tmp_path):
+    """Windows'ta venv'in python.exe'si gerçek yorumlayıcıyı alt süreç olarak başlatır;
+    kill() sonrası o alt süreç app.db'yi bir an daha açık tutabilir ve geçici klasör
+    silinemez (WinError 32). Bu, kodun geçerli olup olmadığını etkilememeli."""
+    import os
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # artıklar pytest klasöründe kalsın
+    real_unlink = os.unlink
+
+    def locked_unlink(path, *args, **kwargs):
+        if str(path).endswith("app.db"):
+            raise PermissionError(13, "Dosya başka bir işlem tarafından kullanılıyor", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", locked_unlink)
+    assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
