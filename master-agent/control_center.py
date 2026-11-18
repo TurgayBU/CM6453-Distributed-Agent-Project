@@ -8,8 +8,10 @@ Kontrol merkezi: tüm sistemi tek süreçte yönetir (start.py ve web paneli iç
   bir olay akışına kaydeder; panel bu akışı canlı gösterir
 - S3-05: ajanlardan gelen TASK_RESULT'ı işler (handle_result) ve
   config.TASK_TIMEOUT içinde sonucu gelmeyen görevleri "failed" sayar
-- S4-05: hataları sınıflandırır (failure_type), panelde "ne yapmalı" ipucu gösterir ve
-  görev tutan ajan art arda 3 yoklamada cevap vermezse görevi agent_offline sayar
+- S4-05: hataları sınıflandırır (failure_type), panelde "ne yapmalı" ipucu gösterir,
+  görev tutan ajan art arda 3 yoklamada cevap vermezse görevi agent_offline sayar ve
+  geçici hatalarda (Ollama kapalı, ajan kapandı, zaman aşımı) görevi aynı ajana
+  artan beklemeyle (10, 20, 40 sn) en fazla MAX_TASK_RETRIES kez yeniden gönderir
 """
 import ipaddress
 import logging
@@ -40,8 +42,10 @@ from result_receiver import ResultError, expire_overdue, receive_result  # noqa:
 from task_runner import TaskRunner, ollama_llm_factory  # noqa: E402
 from project_writer import project_dir, project_files, project_zip, write_project  # noqa: E402
 from progress import requirement_progress  # noqa: E402
-from failure_types import AGENT_OFFLINE, TIMEOUT, classify_failure, hint_for  # noqa: E402
-from failure_tracking import OfflineTracker, fail_offline, holding_tasks, mark_failure_type  # noqa: E402
+from failure_types import AGENT_OFFLINE, TIMEOUT, classify_failure, hint_for, is_transient  # noqa: E402
+from failure_tracking import (OfflineTracker, due_retries, fail_offline, holding_tasks,  # noqa: E402
+                              mark_failure_type, mark_retry_sent, retries_used, schedule_retry)
+from retry import backoff_delay  # noqa: E402
 from migrate_failure_type import add_failure_type  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -219,6 +223,8 @@ class ControlCenter:
         self._poller: Optional[threading.Thread] = None
         # S4-05: görev tutan ajan art arda 3 yoklamada çevrimdışıysa kayıp sayılır
         self.offline_tracker = OfflineTracker(threshold=3)
+        self.max_retries = getattr(config, "MAX_TASK_RETRIES", 3)
+        self.retry_backoff = getattr(config, "RETRY_BACKOFF_SECONDS", 10)
         if self.db_path.exists():  # eski veritabanında failure_type sütunu yoksa ekle
             with self._connect() as conn:
                 add_failure_type(conn)
@@ -422,19 +428,99 @@ class ControlCenter:
         with self._connect() as conn:
             holding = holding_tasks(conn)
             lost = self.offline_tracker.observe(self.status, {h["agent_name"] for h in holding})
+            # Yanlış alarm olmasın: yoklama 1,5 sn'de zaman aşımına uğrar ve Windows'ta
+            # "localhost" isteği bazen ~2 sn sürer. Kayıp ilan etmeden önce uzun süreli
+            # bir heartbeat daha denenir; ajan cevap verirse kayıp sayılmaz.
+            lost = [name for name in lost
+                    if check_agent(self.endpoints.get(name, ""), timeout=5) == "offline"]
             if not lost:
                 return []
             failed = fail_offline(conn, holding, lost)
             for item in failed:
                 item["hint"] = self._record_failure_type(conn, item["task_row"], AGENT_OFFLINE,
                                                          item["agent_name"])
-                item["blocked"] = _fail_dependents(conn, item["task_row"])
+                item["retry"] = self._plan_retry(conn, item["task_row"], AGENT_OFFLINE)
+                item["blocked"] = [] if item["retry"] else _fail_dependents(conn, item["task_row"])
             conn.commit()
         for item in failed:
-            self.events.add("error", f"{item['category']} başarısız [{AGENT_OFFLINE}]: {item['hint']}",
-                            agent=item["agent_name"], task_id=item["task_id"],
-                            failure_type=AGENT_OFFLINE)
+            self._report_failure(item["category"], AGENT_OFFLINE, item["hint"], item["retry"],
+                                 item["blocked"], item["agent_name"], item["task_id"])
         return failed
+
+    # ---------- S4-05: yeniden deneme ----------
+    def _plan_retry(self, conn, task_row: int, failure_type: str) -> Optional[dict]:
+        """Geçici hata ve hak varsa görevi aynı ajana yeniden göndermeyi planlar."""
+        used = retries_used(conn, task_row)
+        if not is_transient(failure_type) or used >= self.max_retries:
+            return None
+        delay = backoff_delay(used + 1, self.retry_backoff)
+        planned = schedule_retry(conn, task_row, failure_type, delay)
+        if planned is None:
+            return None
+        return {**planned, "no": used + 1, "max": self.max_retries, "delay": delay}
+
+    def _report_failure(self, category, failure_type, hint, retry, blocked, agent, task_id) -> None:
+        if retry:
+            self.events.add("retry", f"{category} [{failure_type}]: {agent} ajanına "
+                                     f"{int(retry['delay'])} sn sonra yeniden gönderilecek "
+                                     f"({retry['no']}/{retry['max']}) — {hint}",
+                            agent=agent, task_id=task_id, failure_type=failure_type, hint=hint)
+            return
+        why = " (yeniden deneme hakkı bitti)" if is_transient(failure_type) else ""
+        tail = f"; {len(blocked)} bağımlı görev çalıştırılmayacak" if blocked else ""
+        self.events.add("error", f"{category} başarısız [{failure_type}]{why}: {hint}{tail}",
+                        agent=agent, task_id=task_id, failure_type=failure_type, hint=hint)
+
+    def process_retries(self) -> list[dict]:
+        """Zamanı gelen yeniden denemeleri aynı ajana gönderir. Ajan hâlâ kapalıysa
+        bu da başarısız bir deneme sayılır (agent_offline)."""
+        with self._connect() as conn:
+            due = due_retries(conn)
+        if not due:
+            return []
+        # Ajan görevi çok hızlı bitirirse (ör. Ollama hâlâ kapalı) sonucu, gönderim DB'ye
+        # "sent" yazılmadan gelebilir; dağıtım sürüyor sayılınca sonuç bekletilip sonra işlenir.
+        self._begin_distributing()
+        try:
+            return self._send_retries(due)
+        finally:
+            self._finish_distributing()
+
+    def _send_retries(self, due: list) -> list[dict]:
+        done = []
+        for item in due:
+            try:
+                ok = bool(self._client_for(item["requirement_id"]).send(item["agent_name"],
+                                                                         item["payload"]))
+                error = "" if ok else "Gönderim başarısız oldu"
+            except Exception as exc:
+                ok, error = False, f"{item['agent_name']} ajanına ulaşılamadı: {exc}"
+            with self._connect() as conn:
+                if ok:
+                    mark_retry_sent(conn, item["routing_id"])
+                    conn.commit()
+                    self.events.add("retry", f"{item['category']} görevi {item['agent_name']} "
+                                             "ajanına yeniden gönderildi",
+                                    agent=item["agent_name"], task_id=item["task_id"])
+                    self.status.pop(item["agent_name"], None)
+                    done.append({**item, "ok": True})
+                    continue
+                conn.execute("UPDATE task_routing SET error_message = ? WHERE id = ?",
+                             (error, item["routing_id"]))
+                hint = self._record_failure_type(conn, item["task_row"], AGENT_OFFLINE,
+                                                 item["agent_name"])
+                retry = self._plan_retry(conn, item["task_row"], AGENT_OFFLINE)
+                blocked = []
+                if not retry:
+                    conn.execute("UPDATE task_routing SET dispatch_status = 'failed' WHERE id = ?",
+                                 (item["routing_id"],))
+                    conn.execute("UPDATE tasks SET status = 'failed' WHERE id = ?", (item["task_row"],))
+                    blocked = _fail_dependents(conn, item["task_row"])
+                conn.commit()
+            self._report_failure(item["category"], AGENT_OFFLINE, hint, retry, blocked,
+                                 item["agent_name"], item["task_id"])
+            done.append({**item, "ok": False, "error": error})
+        return done
 
     def start_polling(self) -> None:
         def loop():
@@ -442,6 +528,7 @@ class ControlCenter:
                 try:
                     self.poll_once()
                     self.check_timeouts()
+                    self.process_retries()
                 except Exception as exc:  # izleme döngüsü hiçbir hatada durmasın
                     logger.warning("Heartbeat yoklaması başarısız: %s", exc)
                 self._stop.wait(self.poll_interval)
@@ -492,14 +579,24 @@ class ControlCenter:
         # DB'ye yeniden yazılsın. DB'deki "busy" başka bir süreçten (main.py) gelmiş olabilir.
         self.status.pop(agent, None)
         if info["recorded"]:
-            info["dispatched"] = self._continue_chain(message, info)
-            if info.get("failure_type"):  # S4-05: sonuç kaydedildikten sonra türü yaz
+            ft = info.get("failure_type")
+            row, will_retry = None, False
+            if ft:  # S4-05: geçici hata ve hak varsa bağımlılar failed olmasın
                 with self._connect() as conn:
                     row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
                                        (info["task_id"],)).fetchone()
-                    if row:
-                        self._record_failure_type(conn, row[0], info["failure_type"], agent)
-                        conn.commit()
+                    will_retry = bool(row) and is_transient(ft) and \
+                        retries_used(conn, row[0]) < self.max_retries
+            info["dispatched"] = self._continue_chain(message, info, fail_dependents=not will_retry)
+            if ft and row:  # sonuç kaydedildikten sonra türü yaz, gerekirse yeniden dene
+                with self._connect() as conn:
+                    hint = self._record_failure_type(conn, row[0], ft, agent)
+                    retry = self._plan_retry(conn, row[0], ft) if will_retry else None
+                    conn.commit()
+                info["retry"] = retry
+                # yeniden denenecekse ya da hak bittiyse / kalıcı hataysa: tür + ipucu panele
+                self._report_failure(category, ft, hint, retry, info.get("blocked", []),
+                                     agent, info["task_id"])
             self._write_project(info["requirement_id"])
         return info
 
@@ -568,17 +665,19 @@ class ControlCenter:
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT)
         return client
 
-    def _continue_chain(self, message: dict, info: dict) -> list:
+    def _continue_chain(self, message: dict, info: dict, fail_dependents: bool = True) -> list:
         """S3-07: sonucu task_results'a yazar; başarısızsa bekleyen bağımlı görevleri
         failed yapar, başarılıysa sırası gelen görevleri önceki çıktılarla gönderir."""
         self._begin_distributing()
         try:
             with self._connect() as conn:
                 saved = save_and_dispatch_ready(conn, message,
-                                                send=self._client_for(info["requirement_id"]))
+                                                send=self._client_for(info["requirement_id"]),
+                                                fail_dependents=fail_dependents)
         finally:
             self._finish_distributing()
-        if saved["blocked"]:
+        info["blocked"] = saved["blocked"]
+        if saved["blocked"] and not info.get("failure_type"):  # türlü hata _report_failure ile yazılır
             self.events.add("error", f"{info['category']} başarısız olduğu için "
                                      f"{len(saved['blocked'])} bağımlı görev çalıştırılmayacak",
                             task_id=info["task_id"])
@@ -618,17 +717,16 @@ class ControlCenter:
                 row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
                                    (item["task_id"],)).fetchone()
                 if row:
-                    item["blocked"] = _fail_dependents(conn, row[0])
-                    # S4-05: hata türü + ipucu
+                    # S4-05: hata türü + ipucu; hak varsa aynı ajana yeniden gönderilir
                     item["hint"] = self._record_failure_type(conn, row[0], TIMEOUT,
                                                              item["agent_name"])
+                    item["retry"] = self._plan_retry(conn, row[0], TIMEOUT)
+                    item["blocked"] = [] if item["retry"] else _fail_dependents(conn, row[0])
             if expired:
                 conn.commit()
         for item in expired:
-            self.events.add("error", f"{item['category']} görevi başarısız [{TIMEOUT}]: "
-                                     f"{item['error']} ({item['agent_name']}) — {item.get('hint', '')}",
-                            agent=item["agent_name"], task_id=item["task_id"],
-                            failure_type=TIMEOUT)
+            self._report_failure(item["category"], TIMEOUT, item.get("hint", ""), item.get("retry"),
+                                 item.get("blocked", []), item["agent_name"], item["task_id"])
         return expired
 
     # ---------- LLM ----------

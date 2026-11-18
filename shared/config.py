@@ -22,6 +22,10 @@ REDIS_DB = 0
 HEARTBEAT_INTERVAL = 30  # seconds
 TASK_TIMEOUT = 900  # 15 minutes
 
+# S4-05: geçici hatalarda (Ollama kapalı, ajan kapandı, zaman aşımı) aynı ajana yeniden deneme
+MAX_TASK_RETRIES = 3        # en fazla kaç kez
+RETRY_BACKOFF_SECONDS = 10  # ilk bekleme; her denemede ikiye katlanır (10, 20, 40 sn)
+
 # Task queue names
 TASK_QUEUE = "task_queue"
 RESULT_QUEUE = "result_queue"

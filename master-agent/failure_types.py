@@ -19,13 +19,18 @@ HINTS = {
 
 def classify_failure(error):
     text = str(error).lower()
+    # Rollerin "N denemede geçerli kod üretilemedi; son sebep: ..." mesajı önce bakılır:
+    # son sebep "connection refused" ya da "timeout" içerebilir ama bu üretilen kodun
+    # hatasıdır, Ollama'nın değil; aynı ajanda tekrar denenmemeli.
+    if "denemede geçerli" in text or "üretilemedi" in text:
+        return VALIDATION_FAILED
     if "zaman aşımı" in text or "timeout" in text or "timed out" in text:
         return TIMEOUT
     if ("not found" in text and "model" in text) or "pull" in text:
         return MODEL_MISSING
     if "bağlanılamadı" in text or "connection refused" in text or "ollama" in text:
         return LLM_UNREACHABLE
-    if "offline" in text or "heartbeat" in text:
+    if "offline" in text or "heartbeat" in text or "çevrimdışı" in text or "ulaşılamadı" in text:
         return AGENT_OFFLINE
     if "geçerli bir alt görev" in text or "validation" in text or "doğrulama" in text:
         return VALIDATION_FAILED

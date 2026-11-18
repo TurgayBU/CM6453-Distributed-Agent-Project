@@ -95,9 +95,10 @@ def dispatch_ready(conn, send: Callable, requirement_id=None) -> list:
     return sent
 
 
-def handle_result(conn, message: dict, send: Callable) -> dict:
+def handle_result(conn, message: dict, send: Callable, fail_dependents: bool = True) -> dict:
     """S3-07: ajandan gelen TASK_RESULT'ı kaydeder ve sırası gelen görevleri gönderir.
+    fail_dependents=False (S4-05): başarısız görev yeniden denenecek, bağımlılar bekler.
     Döndürür: save_result() çıktısı + "dispatched" (dispatch_ready çıktısı)."""
-    saved = save_task_result(conn, message)
+    saved = save_task_result(conn, message, fail_dependents=fail_dependents)
     saved["dispatched"] = dispatch_ready(conn, send, saved["requirement_id"])
     return saved

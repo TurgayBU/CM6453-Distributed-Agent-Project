@@ -3,6 +3,12 @@ import time
 from failure_types import classify_failure, is_transient
 
 
+def backoff_delay(attempt, base_delay=1.0):
+    """attempt. yeniden denemeden önce beklenecek süre: base, 2*base, 4*base ...
+    (retry_transient ve Master'ın görev yeniden denemesi aynı formülü kullanır)."""
+    return base_delay * (2 ** (attempt - 1))
+
+
 def retry_transient(func, max_attempts=3, base_delay=1.0, sleep=time.sleep):
     """func'u çalıştırır.
     Geçici hatada (llm_unreachable, agent_offline, timeout) artan beklemeyle
@@ -21,5 +27,5 @@ def retry_transient(func, max_attempts=3, base_delay=1.0, sleep=time.sleep):
             last_error = exc
             if not is_transient(failure_type) or attempt == max_attempts:
                 raise
-            sleep(base_delay * (2 ** (attempt - 1)))
+            sleep(backoff_delay(attempt, base_delay))
     raise last_error
