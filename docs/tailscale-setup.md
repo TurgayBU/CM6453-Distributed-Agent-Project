@@ -93,6 +93,15 @@ python3 start.py --tailscale
 
 Terminal, ekip arkadaşlarının çalıştırması gereken komutları da yazdırır. Panel `http://localhost:8000` adresinde açılır.
 
+**Panelden geçiş:** `python3 start.py` ile normal başlattıysanız, sağ üstteki **Yerel / Tailscale** düğmesiyle yeniden başlatmadan geçebilirsiniz.
+
+- **Tailscale'e geçince:**
+  - Uzaktaki ajanlar bu bilgisayarda durdurulur.
+  - Panel, uzak ajanların sonuç gönderebilmesi için bu bilgisayarın Tailscale IP'sinde de dinlemeye başlar.
+  - "Tailscale bağlantısı" kartında her ajan sahibinin komutu (Kopyala düğmesiyle) ve ajanın bağlanıp bağlanmadığı görünür.
+- **Yerel'e dönünce:** ajanlar yeniden bu bilgisayarda başlar.
+- **Yapım sürerken geçiş yapılamaz.**
+
 Panelde her uzak ajan için "uzak ajan olarak izleniyor" mesajı görünür. Ajanı başlatılmış olanların kartı birkaç saniye içinde **Çevrimiçi** olur.
 
 ## 4. Deneme

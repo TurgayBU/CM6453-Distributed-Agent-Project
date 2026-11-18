@@ -84,6 +84,7 @@ function renderSystemStrip(agents) {
             systemInfo.offline ? "Sunucuya ulaşılamıyor" : "Sistem start.py ile başlatılmadı",
             "Proje klasöründe: python3 start.py");
         renderIcons();
+        if (window.renderNetwork) renderNetwork([]);
         return;
     }
     const workers = (agents || window.LAST_AGENTS || []).filter((a) => a.endpoint);
@@ -99,6 +100,7 @@ function renderSystemStrip(agents) {
         chip(null, "database", "SQLite"),
     ].join("");
     renderIcons();
+    if (window.renderNetwork) renderNetwork(workers);
 }
 
 // ====== MESAJ AKIŞI ======

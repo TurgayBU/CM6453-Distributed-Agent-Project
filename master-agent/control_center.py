@@ -9,7 +9,9 @@ Kontrol merkezi: tüm sistemi tek süreçte yönetir (start.py ve web paneli iç
 - S3-05: ajanlardan gelen TASK_RESULT'ı işler (handle_result) ve
   config.TASK_TIMEOUT içinde sonucu gelmeyen görevleri "failed" sayar
 """
+import ipaddress
 import logging
+import socket
 import sqlite3
 import sys
 import threading
@@ -39,6 +41,37 @@ logger = logging.getLogger(__name__)
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
 WORKER_CATEGORIES = ("frontend", "backend", "database", "testing")
+NETWORK_MODES = ("local", "tailscale")
+TAILSCALE_RANGE = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _assigned_models() -> dict:
+    """Sprint 2'de ajanlara atanan modeller; DB'de model yoksa (puanlar yüklenmemişse) kullanılır."""
+    db_dir = ROOT / "worker-agents" / "database-agent" / "db"
+    if str(db_dir) not in sys.path:
+        sys.path.insert(0, str(db_dir))
+    try:
+        from import_model_scores import AGENT_MODELS
+    except ImportError:
+        return {}
+    return AGENT_MODELS
+
+
+def detect_tailscale_ip() -> Optional[str]:
+    """Bu bilgisayarın Tailscale IP'si; Tailscale bağlı değilse None.
+
+    Tailscale'in sabit adresine (100.100.100.100) giden UDP soketinin yerel adresi,
+    işletim sisteminin o yol için seçtiği arayüzün IP'sidir. connect() paket göndermez."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("100.100.100.100", 53))
+            ip = sock.getsockname()[0]
+    except OSError:
+        return None
+    try:
+        return ip if ipaddress.ip_address(ip) in TAILSCALE_RANGE else None
+    except ValueError:
+        return None
 
 
 def _now() -> str:
@@ -132,15 +165,29 @@ class ControlCenter:
     def __init__(self, db_path: Path, endpoints: Optional[dict] = None,
                  poll_interval: float = 2.0, llm_factory: Optional[Callable] = None,
                  master_url: Optional[str] = None,
-                 task_timeout: Optional[float] = None) -> None:
+                 task_timeout: Optional[float] = None,
+                 network: Optional[str] = None,
+                 network_endpoints: Optional[dict] = None) -> None:
         """master_url : yerel ajanların TASK_RESULT göndereceği panel adresi
                         (ör. http://127.0.0.1:8000); start.py verir.
         task_timeout : sonucu bu kadar saniyede gelmeyen görev "failed" olur
-                        (varsayılan config.TASK_TIMEOUT)."""
+                        (varsayılan config.TASK_TIMEOUT).
+        network      : "local" (hepsi bu bilgisayarda) ya da "tailscale" (ajanlar ekip
+                        arkadaşlarının bilgisayarında); panelden değiştirilebilir.
+        network_endpoints : mod -> ajan adresleri (varsayılan config'teki iki liste)."""
         self.db_path = Path(db_path)
         self.master_url = master_url
         self.task_timeout = task_timeout if task_timeout is not None else config.TASK_TIMEOUT
-        self.endpoints = dict(endpoints if endpoints is not None else config.AGENT_ENDPOINTS)
+        self.network_endpoints = dict(network_endpoints or {
+            "local": config.AGENT_ENDPOINTS, "tailscale": config.TAILSCALE_ENDPOINTS})
+        if network is None:
+            network = "tailscale" if endpoints is not None and \
+                dict(endpoints) == dict(self.network_endpoints["tailscale"]) else "local"
+        self.network = network
+        self.endpoints = dict(endpoints if endpoints is not None else self.network_endpoints[network])
+        # Tailscale modunda panelin Tailscale IP'sinde de dinlemesi için açılan ek
+        # sunucular (requirements-service/server.py yönetir)
+        self.extra_listeners: dict = {}
         self.poll_interval = poll_interval
         self.events = EventLog()
         self.local: dict[str, LocalAgent] = {}
@@ -176,6 +223,8 @@ class ControlCenter:
         info = self._agent_rows()
         started = []
         for name, url in self.endpoints.items():
+            if name in self.local and self.local[name].running:
+                continue  # mod değişirken zaten çalışan yerel ajan
             if urlparse(url).hostname not in LOCAL_HOSTS:
                 self.events.add("system", f"{name} uzak ajan olarak izleniyor ({url})", agent=name)
                 continue
@@ -222,6 +271,71 @@ class ControlCenter:
             tasks = local.agent.list_tasks() if local.agent else []
             info["current_task"] = tasks[0]["task_id"] if tasks else None
         return info
+
+    # ---------- ağ modu (yerel / Tailscale) ----------
+    def _build_in_progress(self) -> bool:
+        if self._distributing:
+            return True
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('pending', 'in_progress')"
+                               ).fetchone()
+        return bool(row and row[0])
+
+    def set_network(self, mode: str) -> dict:
+        """Ajanların nerede çalıştığını değiştirir. Artık uzakta olan yerel ajanlar
+        durdurulur, yerelde olması gerekenler başlatılır; sonra hepsi yoklanır."""
+        if mode not in NETWORK_MODES:
+            raise ValueError(f"Bilinmeyen ağ modu: {mode} (local ya da tailscale)")
+        if mode == self.network:
+            return self.network_info()
+        if self._build_in_progress():
+            raise RuntimeError("Yapım sürerken ağ değiştirilemez. Bitmesini bekleyin "
+                               "ya da Demo'yu sıfırlayın.")
+        new = dict(self.network_endpoints[mode])
+        for name in list(self.local):
+            if urlparse(new.get(name, "")).hostname not in LOCAL_HOSTS:
+                self.local.pop(name).stop()
+                self.events.add("system", f"{name} bu bilgisayarda durduruldu "
+                                          f"(artık {new.get(name)})", agent=name)
+        changed = [n for n in set(self.endpoints) | set(new) if self.endpoints.get(n) != new.get(n)]
+        self.endpoints = new
+        self._clients = {}  # eski adreslerle gönderen istemciler kullanılmasın
+        for name in changed:
+            self.status.pop(name, None)
+            self.last_seen.pop(name, None)
+        self.network = mode
+        label = "Tailscale (ekip bilgisayarları)" if mode == "tailscale" else "Yerel (bu bilgisayar)"
+        self.events.add("system", f"Ağ modu: {label}")
+        self.start_local_agents()
+        self.poll_once()
+        return self.network_info()
+
+    def network_info(self, panel_port: Optional[int] = None) -> dict:
+        """Panelde gösterilecek ağ bilgisi ve uzak ajan sahiplerinin çalıştıracağı komutlar."""
+        port = panel_port or (urlparse(self.master_url).port if self.master_url else None) or 8000
+        detected = detect_tailscale_ip()
+        ip = detected or config.PANEL_TAILSCALE_IP
+        panel_url = f"http://{ip}:{port}"
+        rows = self._agent_rows()
+        agents = []
+        for name, url in self.network_endpoints["tailscale"].items():
+            category, model = rows.get(name, (None, None))
+            model = model or _assigned_models().get(name)
+            remote = urlparse(url).hostname not in LOCAL_HOSTS
+            agents.append({
+                "agent_name": name, "category": category, "model": model,
+                "endpoint": url, "remote": remote,
+                "command": (f"python3 worker-agents/common/agent_server.py --name {name} "
+                            f"--category {category} --port {urlparse(url).port} "
+                            f"--model {model} --master-url {panel_url}") if remote else None,
+            })
+        return {
+            "mode": self.network,
+            "tailscale_ip": detected,
+            "configured_ip": config.PANEL_TAILSCALE_IP,
+            "panel_url": panel_url,
+            "agents": agents,
+        }
 
     def clear_queues(self) -> int:
         cleared = 0
@@ -469,3 +583,7 @@ class ControlCenter:
         self._stop.set()
         for local in self.local.values():
             local.stop()
+        for server in self.extra_listeners.values():
+            server.shutdown()
+            server.server_close()
+        self.extra_listeners.clear()

@@ -13,6 +13,7 @@ Yalnızca Python standart kütüphanesi kullanır (pip install gerekmez).
 - GET  /api/prompts/<id>    tek bir kayıtlı hat
 - GET  /api/health          sağlık kontrolü
 - POST /api/results         S3-05: ajanın TASK_RESULT mesajı (görev done / failed olur)
+- POST /api/network         ağ modu: {"mode": "local" | "tailscale"} (ajanlar nerede çalışıyor)
 - GET  /api/progress        son gereksinimin yapım ilerlemesi (?requirement_id=N ile başkası)
 - GET  /api/output/<task_id> görevin ürettiği dosyalar (kod görüntüleyici için)
 
@@ -31,6 +32,7 @@ from datetime import datetime, timezone
 from functools import partial
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import threading
 from pathlib import Path
 
 SERVICE_DIR = Path(__file__).resolve().parent
@@ -337,7 +339,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
 
-        if path in ("/api/run", "/api/reset", "/api/agents/power"):
+        if path in ("/api/run", "/api/reset", "/api/agents/power", "/api/network"):
             return self._control_post(path)
 
         if path == "/api/results":
@@ -400,11 +402,60 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         if self.control is None:
             return {"managed": False}
         info = {"managed": True, "endpoints": self.control.endpoints,
-                "local_agents": sorted(self.control.local)}
+                "local_agents": sorted(self.control.local),
+                "network": self._network_info()}
         try:
             info["llm"] = self.control.llm_status()
         except Exception as exc:
             info["llm"] = {"ollama": False, "error": str(exc)}
+        return info
+
+    # ---------- ağ modu ----------
+    def _panel_address(self) -> tuple:
+        host, port = self.server.server_address[:2]
+        return str(host), int(port)
+
+    def _update_remote_listener(self) -> None:
+        """Tailscale modunda uzak ajanlar sonuçlarını panelin Tailscale IP'sine gönderir.
+        Panel yalnızca 127.0.0.1'de dinliyorsa o IP'de ikinci bir dinleyici açılır;
+        yerel moda dönünce kapatılır. 0.0.0.0'da dinleyen panelin buna ihtiyacı yok."""
+        control = self.control
+        host, port = self._panel_address()
+        if control.network != "tailscale" or host in ("0.0.0.0", "", "::"):
+            for server in control.extra_listeners.values():
+                server.shutdown()
+                server.server_close()
+            control.extra_listeners.clear()
+            return
+        info = control.network_info(port)
+        ip = info["tailscale_ip"]
+        if not ip or ip in control.extra_listeners:
+            return
+        try:
+            server = ThreadingHTTPServer((ip, port), self.server.RequestHandlerClass)
+        except OSError as exc:
+            control.events.add("error", f"Panel {ip}:{port} adresinde açılamadı: {exc}")
+            return
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        control.extra_listeners[ip] = server
+        control.events.add("system", f"Panel uzak ajanlar için http://{ip}:{port} adresinde de dinliyor")
+
+    def _network_info(self) -> dict:
+        host, port = self._panel_address()
+        info = self.control.network_info(port)
+        if host in ("0.0.0.0", "", "::"):
+            info["reachable"] = True
+        else:
+            info["reachable"] = bool(info["tailscale_ip"]) and info["tailscale_ip"] in self.control.extra_listeners
+        if info["mode"] == "tailscale" and not info["tailscale_ip"]:
+            info["warning"] = ("Bu bilgisayarda Tailscale IP'si bulunamadı. Tailscale uygulaması "
+                               "açık ve bağlı mı? Uzak ajanlar sonuç gönderemez.")
+        elif info["mode"] == "tailscale" and not info["reachable"]:
+            info["warning"] = "Panel Tailscale adresinde açılamadı; olay akışındaki hataya bakın."
+        elif info["tailscale_ip"] and info["tailscale_ip"] != info["configured_ip"]:
+            info["warning"] = (f"Bu bilgisayarın Tailscale IP'si {info['tailscale_ip']}, "
+                               f"config'te {info['configured_ip']} yazıyor. Komutlarda doğru "
+                               "adres kullanılıyor; config.PANEL_TAILSCALE_IP'yi güncelleyin.")
         return info
 
     def _control_post(self, path: str):
@@ -418,6 +469,11 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 return self._send_json(HTTPStatus.OK, result)
             if path == "/api/reset":
                 return self._send_json(HTTPStatus.OK, self.control.reset())
+            if path == "/api/network":
+                mode = str(self._read_json().get("mode", ""))
+                self.control.set_network(mode)
+                self._update_remote_listener()
+                return self._send_json(HTTPStatus.OK, self._network_info())
             data = self._read_json()
             result = self.control.set_power(data.get("agent_name", ""), bool(data.get("on")))
             return self._send_json(HTTPStatus.OK, result)
