@@ -111,7 +111,9 @@ def main(argv=None) -> None:
     db_note = prepare_database(db_path, args.fresh)
 
     # S3-05: yerel ajanlar görev sonuçlarını panelin /api/results adresine gönderir
-    control = ControlCenter(db_path, endpoints=endpoints, master_url=f"http://127.0.0.1:{args.port}")
+    from github_publisher import GitHubSession
+    control = ControlCenter(db_path, endpoints=endpoints, master_url=f"http://127.0.0.1:{args.port}",
+                            github=GitHubSession())
     control.events.add("system", f"Sistem başlatıldı ({db_note})")
     if args.tailscale:
         print(tailscale_instructions(endpoints, args.port))

@@ -356,12 +356,15 @@
                 <div id="build-pipeline" class="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr] items-stretch gap-2 md:gap-0 mb-6"></div>
 
                 <div class="border-t border-surface-600/50 pt-5">
-                    <div class="flex items-center justify-between mb-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                         <h3 class="text-sm font-semibold flex items-center gap-2">
                             <i data-lucide="folder-code" class="w-4 h-4 text-accent-cyan"></i>Üretilen dosyalar
+                            <span id="build-files-count" class="text-[11px] font-normal text-gray-500"></span>
                         </h3>
-                        <span id="build-files-count" class="text-[11px] text-gray-500"></span>
+                        <!-- Proje klasörü, zip indirme ve GitHub (github.js) -->
+                        <div id="build-actions" class="flex flex-wrap items-center gap-2"></div>
                     </div>
+                    <p id="build-project-note" class="hidden text-[11px] text-gray-500 -mt-1 mb-3"></p>
                     <div class="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-3">
                         <div id="build-files" class="space-y-1"></div>
                         <div id="build-viewer" class="min-w-0"></div>
@@ -519,5 +522,21 @@
     <script src="js/control.js"></script>
     <script src="js/progress.js"></script>
     <script src="js/network.js"></script>
+    <script src="js/github.js"></script>
+
+    <!-- GitHub giriş penceresi (github.js) -->
+    <div id="gh-modal" class="hidden fixed inset-0 z-[60] items-center justify-center p-4 bg-black/50" role="dialog" aria-modal="true" aria-labelledby="gh-modal-title">
+        <div class="rounded-xl w-full max-w-md p-6 shadow-2xl border" style="background: var(--sf-800); border-color: var(--card-border);">
+            <div class="flex items-start justify-between gap-3 mb-4">
+                <h2 id="gh-modal-title" class="text-lg font-semibold flex items-center gap-2">
+                    <i data-lucide="github" class="w-5 h-5"></i>GitHub ile giriş
+                </h2>
+                <button onclick="closeGithubModal(true)" aria-label="Kapat" class="p-1 rounded-md text-gray-400 hover:text-white hover:bg-surface-700">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div id="gh-modal-body"></div>
+        </div>
+    </div>
 </body>
 </html>

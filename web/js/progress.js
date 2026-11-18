@@ -71,6 +71,7 @@ async function refreshProgress(force = false) {
     progressState.data = data;
     progressState.fetchedAt = Date.now();
     renderProgress(force);
+    if (window.renderBuildActions && data.requirement) renderBuildActions(data);
     scheduleProgress(data.requirement && !data.finished ? PROGRESS_POLL_RUNNING_MS : PROGRESS_POLL_IDLE_MS);
 }
 

@@ -53,7 +53,7 @@ def test_start_secenekleri(monkeypatch, capsys, argv, endpoints, host):
     seen = {}
 
     class FakeControl:
-        def __init__(self, db_path, endpoints=None, master_url=None):
+        def __init__(self, db_path, endpoints=None, master_url=None, **kwargs):
             seen["endpoints"], seen["master_url"] = endpoints, master_url
             self.events = type("E", (), {"add": lambda *a, **k: None})()
 
