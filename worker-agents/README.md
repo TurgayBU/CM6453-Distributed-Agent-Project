@@ -60,6 +60,6 @@ def run(task, context, llm, max_attempts=3) -> dict  # status, files, error, att
 
 Shared helpers for all roles are in `common/codegen.py`: `extract_code`, `compile_error`, `non_stdlib_imports`, `has_main_guard`, `import_check`. Call `llm.generate(prompt, json_mode=False)` for code; JSON mode wraps code inside a JSON field and breaks it.
 
-Done: `backend-agent/role.py` (S3-02), `testing-agent/role.py` (S3-04). Use them as the reference for S3-01 and S3-03.
+Done: `frontend-agent/role.py` (S3-01), `backend-agent/role.py` (S3-02), `testing-agent/role.py` (S3-04). Use them as the reference for S3-03.
 
 Sprint 2 details: [`docs/sprint-2-implementation.md`](../docs/sprint-2-implementation.md)
