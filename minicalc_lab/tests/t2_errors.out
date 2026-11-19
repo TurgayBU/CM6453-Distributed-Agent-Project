@@ -1,8 +1,0 @@
-line 4: semantic error: undefined variable 'b'
-line 5: semantic error: division by zero
-line 6: semantic error: undefined variable 'c'
-line 8: semantic error: division by zero
-line 8: semantic error: undefined variable 'zz'
-line 9: semantic error: undefined variable 'q'
-10
-6 semantic error(s)

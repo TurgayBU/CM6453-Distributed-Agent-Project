@@ -1,2 +1,0 @@
-line 4: syntax error: expected '+', '-', ';' or ')', found 'print'
-exit code: 1
