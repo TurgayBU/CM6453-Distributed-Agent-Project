@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 def distribute(conn, requirement_text: str, tasks: list, send: Callable,
                endpoints: Optional[dict] = None, refresh: bool = True,
-               config=None) -> dict:
+               config=None, agents: Optional[list] = None) -> dict:
     """Alt görevleri gerçek ajanlara dağıtır ve her şeyi DB'ye kaydeder.
 
     conn      : sqlite3 bağlantısı (schema.sql ile oluşturulmuş DB)
@@ -39,12 +39,14 @@ def distribute(conn, requirement_text: str, tasks: list, send: Callable,
 
     Döndürür: {"requirement_id", "routes", "sent", "waiting", "failed"}
     (waiting: S3-07, bağımlılığı bitmediği için bekleyen görev sayısı)
+    agents    : aday ajanlar; verilmezse DB'deki worker ajanlar (ekip modunda "ekip").
     """
     if refresh and endpoints:
         statuses = refresh_all(conn, endpoints)
         logger.info("Ajan durumları: %s", statuses)
 
-    agents = load_worker_agents(conn)
+    if agents is None:
+        agents = load_worker_agents(conn)
     routes = dispatch(tasks, send=send, agents=agents, config=config,
                       context={"requirement": requirement_text})
     requirement_id = save_run(conn, requirement_text, tasks, routes)
