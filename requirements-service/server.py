@@ -221,7 +221,12 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self._cors()
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # İstemci cevabı beklemeden bağlantıyı kapattı (sekme kapandı, ajan zaman aşımına
+            # uğrayıp sonucu yeniden gönderecek). İşlem zaten yapıldı; hata dökümü basılmaz.
+            self.close_connection = True
 
     def _cors(self) -> None:
         # index.html başka bir sunucudan (ör. Live Server) açılırsa da çalışsın.

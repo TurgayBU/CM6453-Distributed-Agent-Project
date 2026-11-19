@@ -414,7 +414,12 @@ class ControlCenter:
 
     def _record_result(self, message: dict) -> dict:
         with self._result_lock:
-            return self._record_result_locked(message)
+            info = self._record_result_locked(message)
+        # Ajanları yoklamak ağ isteğidir (uzak ajan kapalıysa her biri saniyeler sürer);
+        # kilidin dışında yapılır ki aynı anda gelen diğer sonuç beklemesin.
+        if info.get("dispatched"):
+            self.poll_once()
+        return info
 
     def _record_result_locked(self, message: dict) -> dict:
         with self._connect() as conn:
@@ -527,8 +532,6 @@ class ControlCenter:
             else:
                 self.events.add("error", f"{item['category']} görevi gönderilemedi: {item['error']}",
                                 agent=item["agent_name"], task_id=item["task_id"])
-        if saved["dispatched"]:
-            self.poll_once()
         return saved["dispatched"]
 
     def _begin_distributing(self) -> None:

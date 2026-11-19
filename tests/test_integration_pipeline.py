@@ -86,7 +86,7 @@ def test_break_down_keeps_integration_task_from_llm():
 def test_integration_is_a_worker_category_everywhere():
     assert "integration" in protocol.WORKER_CATEGORIES
     assert AGENTS["agent_ilayda"] == "integration"
-    assert config.AGENT_ENDPOINTS["agent_ilayda"] == "http://localhost:8105"
+    assert config.AGENT_ENDPOINTS["agent_ilayda"] == "http://127.0.0.1:8105"
     assert config.TAILSCALE_ENDPOINTS["agent_ilayda"].endswith(":8105")
     msg = protocol.make_task_assign("t1", "integration", "Entegrasyon", "kontrol")
     assert msg["category"] == "integration"
@@ -304,3 +304,32 @@ def test_results_arriving_together_do_not_lose_files(build, monkeypatch):
     with sqlite3.connect(db_path) as conn:  # integration bir kez gönderildi
         assert conn.execute("""SELECT COUNT(*) FROM task_routing tr JOIN tasks t ON t.id = tr.task_id
                                WHERE t.category = 'integration'""").fetchone()[0] == 1
+
+
+# ---------------------------------------------------------------- Windows: localhost gecikmesi
+def test_local_addresses_use_ipv4_not_localhost():
+    """Windows'ta "localhost" önce IPv6'yı (::1) dener; yalnızca IPv4'te dinleyen ajanlara ve
+    Ollama'ya her istek ~2 sn gecikir. Panel ajanları sürekli yokladığı için sonuç işleme 10 sn'yi
+    aşıyor, ajan sonucu tekrar gönderiyordu. Yerel adresler 127.0.0.1 olmalı."""
+    from urllib.parse import urlparse
+    from llm_client import OllamaClient
+    urls = list(config.AGENT_ENDPOINTS.values()) + list(config.TAILSCALE_ENDPOINTS.values())
+    assert all(urlparse(u).hostname != "localhost" for u in urls)
+    assert urlparse(config.OLLAMA_HOST).hostname == "127.0.0.1"
+    assert urlparse(OllamaClient("m").base_url).hostname == "127.0.0.1"
+
+
+def test_server_ignores_client_that_hung_up():
+    """Ajan zaman aşımına uğrayıp bağlantıyı kapattıysa cevap yazılamaz; bu hata dökümü basmamalı."""
+    class HungUp:
+        def write(self, data):
+            raise ConnectionAbortedError(10053, "bağlantı iptal edildi")
+
+    handler = object.__new__(panel.RequirementHandler)
+    handler.send_response = lambda status: None
+    handler.send_header = lambda *args: None
+    handler.end_headers = lambda: None
+    handler._cors = lambda: None
+    handler.wfile = HungUp()
+    handler._send_json(200, {"ok": True})  # istisna fırlatmamalı
+    assert handler.close_connection is True
