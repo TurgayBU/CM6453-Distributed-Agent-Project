@@ -4,6 +4,45 @@ Bu yönerge, sistemi ekibin bilgisayarlarına dağıtarak çalıştırmak içind
 
 Tek bilgisayarda deneme yapmak için bunların hiçbiri gerekmez; `python3 start.py` yeterli.
 
+## Ekip modu (önerilen)
+
+Herkes projeyi kendi bilgisayarında açar ve tek düğmeyle Master'ın ekibine katılır. Sabit ajan adı, port, `join.py`, `tailscale serve` gerekmez.
+
+**Master (Turgay):**
+
+1. `python3 start.py` ile paneli açın, sağ üstten **Ekip**'i seçin (ya da doğrudan `python3 start.py --ekip`).
+2. Panel bu bilgisayarın Tailscale IP'sinde de dinlemeye başlar. "Ekip bilgisayarları" kartında Master adresi görünür (ör. `http://100.76.63.71:8000`).
+
+**Ekip arkadaşları (Esra, Merve, Melisa, Okan, …):**
+
+1. Tailscale açık ve bağlı olsun, Ollama çalışsın (en az bir model indirilmiş olsun: ör. `ollama pull qwen2.5-coder:7b`).
+2. Proje klasöründe `python3 start.py` (Windows'ta `python start.py`). Panel kendi bilgisayarınızda açılır.
+3. **Ekibe katıl** kartında Tailscale IP'nizi ve cihaz adınızı görürsünüz. Master adresi hazır gelir (`http://100.76.63.71:8000`). Ollama'daki modellerinizden birini seçip **Aktif et**'e basın.
+4. Kartta "Master'a bağlı" yazar. Master'ın panelinde bilgisayarınız birkaç saniye içinde belirir.
+
+**Görevler nasıl dağılır:** Master Agent gereksinimi alt görevlere böler (veritabanı → backend → frontend/test sırası korunur). Her alt görev, o an **boşta** olan bilgisayarlar arasından modeli o işin yetenek ağırlıklarına (kodlama/akıl yürütme/bağlam, Sprint 2 ölçümleri) en uygun olana verilir. Boşta bilgisayar yoksa görev sırada bekler ve ilk boşalan bilgisayar alır. Bir bilgisayar 15 saniye boyunca sormazsa (kapandı, uyudu, Tailscale koptu) elindeki görev başka bilgisayara geçer.
+
+```
+Ekip arkadaşı (ör. esra)                         Master (100.76.63.71:8000)
+  POST /api/pool/next  ── 2 sn'de bir ──▶       "buradayım, bana iş var mı?"
+                       ◀── TASK_ASSIGN ──        boşta + en uygun modelse görev
+  kendi Ollama'sıyla rolü çalıştırır
+  POST /api/results    ── TASK_RESULT ──▶       sonuç kaydedilir, sıradaki görevler açılır
+```
+
+Bağlantıyı her zaman katılan bilgisayar açar; Master'ın ona bağlanması gerekmez. Bu yüzden WSL, Windows güvenlik duvarı ya da `tailscale serve` ayarı gerekmez. Ollama da dışarı açılmaz.
+
+**Sorun giderme (ekip modu):**
+
+- *"Master'a bağlanılamadı: panel kapalı ya da ekip modunda değil"*: Master'ın paneli açık mı, sağ üstte **Ekip** seçili mi?
+- *"Master cevap vermedi"*: iki bilgisayarda da Tailscale bağlı mı? Tarayıcıda `http://100.76.63.71:8000` açılıyor mu?
+- *"Ollama'ya ulaşılamadı"*: Ollama uygulamasını açıp karttaki **yenileyin** bağlantısına basın. WSL'de çalışıp Ollama Windows'taysa Windows'ta `OLLAMA_HOST=0.0.0.0` ayarlayın ya da Ollama'yı WSL'e kurun.
+- Master'da **Görevleri dağıt** "Ekipte aktif bilgisayar yok" diyorsa henüz kimse **Aktif et**'e basmamıştır.
+
+---
+
+Aşağıdaki bölümler **eski yöntem** içindir: her ajan sabit bir adreste ve portta, `join.py` ile (`start.py --tailscale`).
+
 ## Kim nerede çalışıyor
 
 | Cihaz (Tailscale) | IP | Ne çalışıyor | Port | Model |
@@ -125,7 +164,7 @@ python3 start.py --tailscale
 
 Terminal, ekip arkadaşlarının çalıştırması gereken komutları da yazdırır. Panel `http://localhost:8000` adresinde açılır.
 
-**Panelden geçiş:** `python3 start.py` ile normal başlattıysanız, sağ üstteki **Yerel / Tailscale** düğmesiyle yeniden başlatmadan geçebilirsiniz.
+**Panelden geçiş:** `python3 start.py --tailscale` ile başlattıysanız sağ üstteki **Yerel / Tailscale** düğmesiyle yeniden başlatmadan geçebilirsiniz.
 
 - **Tailscale'e geçince:**
   - Uzaktaki ajanlar bu bilgisayarda durdurulur.
