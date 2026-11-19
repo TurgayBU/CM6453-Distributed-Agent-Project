@@ -94,6 +94,25 @@ def ollama_models(url: str = config.OLLAMA_HOST) -> Optional[list]:
         return None
 
 
+def find_ollama() -> tuple:
+    """(adres, modeller). Önce config.OLLAMA_HOST (OLLAMA_HOST ortam değişkeni); WSL'de
+    Ollama Windows'ta kuruluysa Windows'un adresi de denenir (ör. 192.168.176.1)."""
+    candidates = [config.OLLAMA_HOST]
+    try:
+        import join
+        if join.is_wsl():
+            host = join.wsl_windows_host()
+            if host:
+                candidates.append(f"http://{host}:11434")
+    except Exception:  # noqa: BLE001
+        pass
+    for url in candidates:
+        models = ollama_models(url)
+        if models is not None:
+            return url, models
+    return config.OLLAMA_HOST, None
+
+
 def join_defaults(panel_port: int = 8000) -> dict:
     """'Ekibe katıl' kartının varsayılanları."""
     ip = local_tailscale_ip()
@@ -101,9 +120,9 @@ def join_defaults(panel_port: int = 8000) -> dict:
         master = f"http://127.0.0.1:{panel_port}"  # Master bu bilgisayar
     else:
         master = f"http://{config.PANEL_TAILSCALE_IP}:8000"
-    models = ollama_models()
+    url, models = find_ollama()
     return {"device_name": device_name(), "ip": ip, "default_master": master,
-            "models": models or [], "ollama_ok": models is not None,
+            "models": models or [], "ollama_ok": models is not None, "ollama_url": url,
             "platform": _platform.system()}
 
 
@@ -121,7 +140,7 @@ def explain(exc: Exception) -> str:
 class PoolWorker:
     def __init__(self, master_url: str, name: str, model: str, events=None,
                  poll_interval: float = POLL_INTERVAL, llm_factory: Optional[Callable] = None,
-                 http=None) -> None:
+                 http=None, ollama_url: Optional[str] = None) -> None:
         self.master_url = master_url.rstrip("/")
         self.name = clean_name(name)
         if not self.name:
@@ -135,7 +154,8 @@ class PoolWorker:
         self.http = http or requests.Session()
         self.agent = PoolAgent(self.agent_name, model_name=model)
         self.runner = TaskRunner(self.agent, master_url=self.master_url,
-                                 llm_factory=llm_factory or ollama_llm_factory(config.OLLAMA_HOST))
+                                 llm_factory=llm_factory or ollama_llm_factory(ollama_url or config.OLLAMA_HOST))
+        self.ollama_url = ollama_url or config.OLLAMA_HOST
         self.ip = None
         self._stop = threading.Event()
         self._thread = None
@@ -203,7 +223,7 @@ class PoolWorker:
         return {
             "active": not self._stop.is_set(),
             "master_url": self.master_url, "name": self.name, "agent_name": self.agent_name,
-            "model": self.model, "ip": self.ip,
+            "model": self.model, "ip": self.ip, "ollama_url": self.ollama_url,
             "connected": self.connected, "team_mode": self.team_mode, "error": self.error,
             "last_contact_seconds": round(time.time() - self.last_contact, 1) if self.last_contact else None,
             "current_task": ({"title": current.get("title"), "category": current.get("category")}

@@ -265,6 +265,20 @@ def main(argv=None) -> None:
     else:
         print("Uyarı: --master-url verilmedi; görev sonuçları Master'a gönderilmeyecek "
               "(GET /results ile görülebilir).")
+    if args.ollama == config.OLLAMA_HOST and args.model:
+        # Elle başlatmada da Ollama'yı bul: WSL'de Ollama Windows'ta olabilir
+        from pool_worker import find_ollama
+        found, models = find_ollama()
+        if models is None:
+            print(f"Uyarı: Ollama'ya ulaşılamadı ({args.ollama}). Görevler LLM çağrısında hata "
+                  "verir. Ollama'yı açın; WSL'de Ollama Windows'taysa: "
+                  "export OLLAMA_HOST=http://<windows-ip>:11434")
+        else:
+            if found != args.ollama:
+                print(f"Ollama bu adreste bulundu: {found}")
+            args.ollama = found
+            if args.model not in models and f"{args.model}:latest" not in models:
+                print(f"Uyarı: {args.model} modeli Ollama'da yok. İndirin: ollama pull {args.model}")
     runner = TaskRunner(agent, master_url=args.master_url,
                         llm_factory=ollama_llm_factory(args.ollama))
     runner.start()

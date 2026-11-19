@@ -36,7 +36,7 @@ Bağlantıyı her zaman katılan bilgisayar açar; Master'ın ona bağlanması g
 
 - *"Master'a bağlanılamadı: panel kapalı ya da ekip modunda değil"*: Master'ın paneli açık mı, sağ üstte **Ekip** seçili mi?
 - *"Master cevap vermedi"*: iki bilgisayarda da Tailscale bağlı mı? Tarayıcıda `http://100.76.63.71:8000` açılıyor mu?
-- *"Ollama'ya ulaşılamadı"*: Ollama uygulamasını açıp karttaki **yenileyin** bağlantısına basın. WSL'de çalışıp Ollama Windows'taysa Windows'ta `OLLAMA_HOST=0.0.0.0` ayarlayın ya da Ollama'yı WSL'e kurun.
+- *"Ollama'ya ulaşılamadı"*: Ollama uygulamasını açıp karttaki **yenileyin** bağlantısına basın. WSL'de çalışıp Ollama Windows'taysa panel Windows'un adresini (ör. `192.168.176.1`) kendisi dener; bunun için Windows'ta Ollama'nın `OLLAMA_HOST=0.0.0.0` ile dışarı açık olması gerekir. Adres farklıysa WSL terminalinde `export OLLAMA_HOST=http://<windows-ip>:11434` yazıp paneli o terminalden başlatın (`curl http://<windows-ip>:11434/api/tags` ile kontrol edilebilir).
 - Master'da **Görevleri dağıt** "Ekipte aktif bilgisayar yok" diyorsa henüz kimse **Aktif et**'e basmamıştır.
 
 ---
