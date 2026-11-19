@@ -60,26 +60,58 @@ Ollama'yı dışarı açmaya gerek yok; her ajan kendi bilgisayarındaki Ollama'
 
 ## 2. Ajan sahipleri: ajanı başlatın
 
-Kendi satırınızı çalıştırın. Terminal açık kaldığı sürece ajan çalışır, kapatmak için `Ctrl+C`.
+Proje klasöründe (sanal ortam açıkken) tek komut:
 
-**Esra** (database):
 ```bash
-python3 worker-agents/common/agent_server.py --name agent_esra --category database --port 8103 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+python3 join.py
 ```
 
-**Merve** (backend):
+`join.py` sırasıyla şunları yapar, sonra ajanı başlatır:
+
+- **Ajanını bulur:** Tailscale adresinden hangi ajanın sahibi olduğunu anlar. Bulamazsa sorar ve seçimini hatırlar.
+- **WSL ayarı:** WSL içindeysen Windows'taki Tailscale'e "bu porta gelenleri WSL'e ilet" ayarını kendisi yapar (`tailscale serve`).
+- **Ollama:** çalışıyor mu, ajanın modeli indirilmiş mi bakar; model yoksa indirir.
+- **Panel:** ulaşılabiliyor mu bakar. Panel kapalıysa nedenini söyler, ajanı yine de başlatır; panel açılınca ajan kendiliğinden bağlanır.
+
+Terminal açık kaldığı sürece ajan çalışır, kapatmak için `Ctrl+C`.
+
+**Çift tıklamayla başlatmak için** bir kere şunu çalıştır:
+
 ```bash
-python3 worker-agents/common/agent_server.py --name agent_merve --category backend --port 8102 --model gemma3:4b --master-url http://100.76.63.71:8000
+python3 join.py --kisayol
 ```
 
-**Melisa** (frontend):
-```bash
-python3 worker-agents/common/agent_server.py --name agent_melisa --category frontend --port 8101 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
-```
+Masaüstüne bir kısayol konur:
+
+| Sistem | Kısayol |
+|---|---|
+| Windows / WSL | `CM6453 Ajan.bat` |
+| macOS | `CM6453 Ajan.command` |
+
+Bundan sonra ajanı başlatmak için ona çift tıklaman yeterli.
+
+Yalnızca kontrol etmek için (ajanı başlatmadan): `python3 join.py --kontrol`.
 
 Windows'ta `python3` yerine `python` yazın.
 
-`--model` unutulmasın: sahte LLM modunda fark etmez, ama gerçek modda model verilmeyen ajan görevi "ajanın modeli tanımlı değil" hatasıyla başarısız sayar.
+**WSL kullananlar için:** Tailscale Windows'ta, ajan WSL'de çalışıyorsa panel ajana doğrudan ulaşamaz. `join.py` bunu Windows'taki `tailscale.exe` ile kendisi çözer. Çözemezse ekrana Windows PowerShell'de çalıştırılacak tek satırı yazar:
+
+```powershell
+tailscale serve --bg --tcp 8103 tcp://localhost:8103
+```
+
+Komuttaki port senin ajanının portu olmalı. Ollama Windows'ta kuruluysa WSL'den erişilebilmesi için Windows'ta `OLLAMA_HOST=0.0.0.0` ayarlanmalı ya da Ollama WSL'e kurulmalı; `join.py` hangisinin gerektiğini söyler.
+
+<details>
+<summary>Elle başlatma komutları (join.py olmadan)</summary>
+
+```bash
+python3 worker-agents/common/agent_server.py --name agent_esra --category database --port 8103 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+python3 worker-agents/common/agent_server.py --name agent_merve --category backend --port 8102 --model gemma3:4b --master-url http://100.76.63.71:8000
+python3 worker-agents/common/agent_server.py --name agent_melisa --category frontend --port 8101 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+```
+
+</details>
 
 İlk çalıştırmada işletim sistemi ağ izni isteyebilir:
 - **macOS:** "Python gelen bağlantıları kabul etsin mi?" → **İzin Ver**

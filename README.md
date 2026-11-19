@@ -66,6 +66,8 @@ Sonrası panelden yapılır, terminali takip etmek gerekmez:
 | `--tailscale` | Ajanlar ekip arkadaşlarının bilgisayarında çalışır (`config.TAILSCALE_ENDPOINTS`); panel otomatik `0.0.0.0`'da açılır ve her ajan sahibinin çalıştıracağı komutu yazdırır |
 | `--no-browser` | Tarayıcıyı otomatik açmaz |
 
+Ekip arkadaşının bilgisayarında ajanı başlatmak: `python3 join.py` (ajanı Tailscale adresinden bulur, WSL/Ollama/model/panel ayarlarını kontrol eder ve başlatır; `--kisayol` masaüstüne çift tıklanan kısayol koyar).
+
 Ajan adresleri `shared/config.py`'den okunur: varsayılan `AGENT_ENDPOINTS` (hepsi `localhost`, tek bilgisayar), `--tailscale` ile `TAILSCALE_ENDPOINTS`. `localhost` olanlar bu bilgisayarda başlatılır; diğerleri uzak ajan olarak izlenir. Dağıtık kurulum: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 
 Testler (Ollama gerekmez): `python3 -m pytest -q`
