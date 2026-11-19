@@ -32,6 +32,8 @@ Ekip arkadaşı (ör. esra)                         Master (100.76.63.71:8000)
 
 Bağlantıyı her zaman katılan bilgisayar açar; Master'ın ona bağlanması gerekmez. Bu yüzden WSL, Windows güvenlik duvarı ya da `tailscale serve` ayarı gerekmez. Ollama da dışarı açılmaz.
 
+**Tek başına denemek:** Master paneli ekip modunda açıkken ayrı bir terminalde `python3 ekip_deneme.py` çalıştırın. Bu bilgisayarda 3 "ekip arkadaşı" (deneme-esra, deneme-merve, deneme-okan) katılır; panelde belirirler, görevleri bu bilgisayarın Ollama'sıyla yaparlar. `--tailscale` ile Master'a Tailscale adresinden bağlanırlar (ağ yolu da denenmiş olur), `--kisi 2` ile kişi sayısı, `--model` ile model seçilir.
+
 **Sorun giderme (ekip modu):**
 
 - *"Master'a bağlanılamadı: panel kapalı ya da ekip modunda değil"*: Master'ın paneli açık mı, sağ üstte **Ekip** seçili mi?
