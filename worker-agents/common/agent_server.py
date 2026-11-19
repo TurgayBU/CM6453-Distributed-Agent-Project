@@ -199,6 +199,7 @@ class HeartbeatSender:
         self.interval = interval
         self._post = post
         self._stop = threading.Event()
+        self._connected: Optional[bool] = None  # uyarıyı yalnızca durum değişince yaz
 
     def send_once(self) -> bool:
         post = self._post
@@ -208,10 +209,20 @@ class HeartbeatSender:
         try:
             r = post(self.url, json={"agent_name": self.agent.name, "status": self.agent.status},
                      timeout=5)
-            return 200 <= r.status_code < 300
+            sent = 200 <= r.status_code < 300
+            reason = f"HTTP {r.status_code}"
         except Exception as exc:  # Master kapalıysa ajan çalışmaya devam etsin
-            logger.warning("Heartbeat gönderilemedi: %s", exc)
-            return False
+            sent = False
+            text = str(exc)
+            reason = ("bağlantı reddedildi: panel açık değil ya da Tailscale modunda değil"
+                      if "refused" in text.lower() else text[:160])
+        if sent and self._connected is not True:
+            logger.warning("Panele bağlandı: %s", self.url.rsplit("/api/", 1)[0])
+        elif not sent and self._connected is not False:
+            logger.warning("Panele ulaşılamıyor (%s). Ajan çalışmaya devam ediyor, "
+                           "panel açılınca kendiliğinden bağlanır.", reason)
+        self._connected = sent
+        return sent
 
     def start(self) -> threading.Thread:
         def loop():

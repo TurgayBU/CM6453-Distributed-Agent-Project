@@ -59,11 +59,20 @@ function renderNetwork(workers) {
             : `bu bilgisayarda <span class="font-mono">(${escapeHtml(a.endpoint.replace("http://", ""))})</span>`;
         const command = a.command
             ? `<div class="mt-2 flex items-stretch gap-1.5">
-                   <code class="flex-1 min-w-0 overflow-x-auto whitespace-nowrap rounded-md bg-surface-900/70 border border-surface-600/50 px-2.5 py-1.5 text-[11px] text-gray-300">${escapeHtml(a.command)}</code>
-                   <button onclick="copyNetworkCommand(this, '${escapeHtml(a.agent_name)}')" title="Komutu kopyala"
+                   <code class="flex-1 min-w-0 overflow-x-auto whitespace-nowrap rounded-md bg-surface-900/70 border border-surface-600/50 px-2.5 py-1.5 text-[11px] text-gray-300">python3 join.py</code>
+                   <button onclick="copyNetworkCommand(this, '${escapeHtml(a.agent_name)}', true)" title="Komutu kopyala"
                            class="shrink-0 flex items-center gap-1 px-2 rounded-md text-[11px] text-gray-400 hover:text-white bg-surface-600/60 hover:bg-surface-600">
                        <i data-lucide="copy" class="w-3 h-3"></i><span>Kopyala</span></button>
-               </div>`
+               </div>
+               <details class="mt-1.5 text-[11px] text-gray-500">
+                   <summary class="cursor-pointer select-none hover:text-gray-300">Elle başlatma komutu</summary>
+                   <div class="mt-1.5 flex items-stretch gap-1.5">
+                       <code class="flex-1 min-w-0 overflow-x-auto whitespace-nowrap rounded-md bg-surface-900/70 border border-surface-600/50 px-2.5 py-1.5 text-gray-300">${escapeHtml(a.command)}</code>
+                       <button onclick="copyNetworkCommand(this, '${escapeHtml(a.agent_name)}', false)" title="Komutu kopyala"
+                               class="shrink-0 flex items-center gap-1 px-2 rounded-md text-gray-400 hover:text-white bg-surface-600/60 hover:bg-surface-600">
+                           <i data-lucide="copy" class="w-3 h-3"></i><span>Kopyala</span></button>
+                   </div>
+               </details>`
             : "";
         return `
             <div class="rounded-lg border border-surface-600/50 bg-surface-700/30 p-3">
@@ -88,7 +97,7 @@ function renderNetwork(workers) {
                 <h2 class="text-lg font-semibold flex items-center gap-2">
                     <i data-lucide="network" class="w-5 h-5 text-accent-purple"></i>Tailscale bağlantısı
                 </h2>
-                <p class="text-xs text-gray-500 mt-1">Ajan sahipleri kendi bilgisayarlarında aşağıdaki komutu çalıştırır; ajan bağlanınca durumu yeşile döner.</p>
+                <p class="text-xs text-gray-500 mt-1">Ajan sahipleri proje klasöründe <span class="font-mono">python3 join.py</span> çalıştırır (ya da <span class="font-mono">python3 join.py --kisayol</span> ile masaüstüne koyduğu kısayola çift tıklar). Ajan kim olduğunu Tailscale adresinden anlar, gerekli ayarları yapar ve bağlanınca durumu yeşile döner.</p>
             </div>
             <div class="text-xs text-gray-400 sm:text-right shrink-0">
                 <p>Panel adresi: <span class="font-mono text-gray-200">${escapeHtml(net.panel_url)}</span></p>
@@ -122,12 +131,12 @@ async function setNetworkMode(mode) {
     }
 }
 
-async function copyNetworkCommand(btn, name) {
+async function copyNetworkCommand(btn, name, short) {
     const net = networkInfo();
     const agent = net && net.agents.find((a) => a.agent_name === name);
     if (!agent || !agent.command) return;
     try {
-        await navigator.clipboard.writeText(agent.command);
+        await navigator.clipboard.writeText(short ? "python3 join.py" : agent.command);
         const label = btn.querySelector("span");
         if (label) { label.textContent = "Kopyalandı"; setTimeout(() => { label.textContent = "Kopyala"; }, 1500); }
     } catch (e) { /* pano izni yoksa sessizce geç */ }
