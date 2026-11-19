@@ -86,6 +86,9 @@ class TeamPool:
             raise ValueError("Geçerli bir model seçilmeli")
         with self._lock:
             m = self.members.get(name)
+            if m is not None and self._active(m) and ip and m.get("ip") and m["ip"] != ip:
+                raise ValueError(f"'{name}' adı ekipte başka bir bilgisayarda ({m['ip']}) kullanılıyor; "
+                                 "'Görünecek ad' alanına farklı bir ad yazın.")
             new = m is None or not self._active(m)
             if m is None:
                 m = self.members[name] = {"name": name, "outbox": [], "running": None,

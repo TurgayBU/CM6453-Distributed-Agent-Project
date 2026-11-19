@@ -189,7 +189,10 @@ class PoolWorker:
                 "name": self.name, "model": self.model, "ip": self.ip,
                 "platform": _platform.system(), "busy": busy}, timeout=5)
             data = r.json()
-            if r.status_code >= 400:
+            if 400 <= r.status_code < 500:  # Master isteği reddetti (ör. ad başkasında)
+                self.connected, self.error = False, str(data.get("error") or f"HTTP {r.status_code}")
+                return None
+            if r.status_code >= 500:
                 raise requests.RequestException(data.get("error") or f"HTTP {r.status_code}")
         except (requests.RequestException, ValueError) as exc:
             was = self.connected
