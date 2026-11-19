@@ -283,3 +283,22 @@ def test_wslde_windows_ollamasi_bulunur(monkeypatch):
     assert seen[0] == pool_worker.config.OLLAMA_HOST  # önce bu bilgisayar denenir
     w = PoolWorker("http://127.0.0.1:9", "esra", "m", ollama_url="http://192.168.176.1:11434")
     assert w.status()["ollama_url"] == "http://192.168.176.1:11434"
+
+
+def test_ayni_ad_iki_bilgisayarda_kullanilamaz():
+    pool = TeamPool(model_scores=SCORES)
+    pool.touch("laptop", "iyi-model", ip="100.1.1.1")
+    pool.touch("laptop", "iyi-model", ip="100.1.1.1")          # aynı bilgisayar: sorun yok
+    with pytest.raises(ValueError, match="başka bir bilgisayarda"):
+        pool.touch("laptop", "zayif-model", ip="100.2.2.2")
+    assert len(pool.snapshot()["members"]) == 1
+
+
+def test_ad_cakismasi_kartta_gorunur(master):
+    _, url, _ = master
+    a = PoolWorker(url, "laptop", "m", llm_factory=lambda m: None)
+    b = PoolWorker(url, "laptop", "m", llm_factory=lambda m: None)
+    a.ip, b.ip = "100.1.1.1", "100.2.2.2"
+    a.poll_once()
+    assert a.connected
+    assert b.poll_once() is None and not b.connected and "farklı bir ad" in b.error
