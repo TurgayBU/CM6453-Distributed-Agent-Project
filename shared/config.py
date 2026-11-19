@@ -3,8 +3,30 @@ Common configuration
 Responsible: ...
 """
 
-# Ollama settings
-OLLAMA_HOST = "http://localhost:11434"
+import os
+
+
+def _ollama_url(value: str) -> str:
+    """OLLAMA_HOST ortam değişkenini adrese çevirir: "192.168.176.1" →
+    "http://192.168.176.1:11434". Ollama sunucusunun kendi ayarı olan "0.0.0.0"
+    (her yerden dinle) bu bilgisayar demektir."""
+    value = (value or "").strip().rstrip("/")
+    if not value:
+        return "http://localhost:11434"
+    if "://" not in value:
+        value = "http://" + value
+    scheme, rest = value.split("://", 1)
+    host = rest.split("/", 1)[0]
+    if host.startswith("0.0.0.0"):
+        host = "localhost" + host[len("0.0.0.0"):]
+    if ":" not in host.split("]")[-1]:
+        host += ":11434"
+    return f"{scheme}://{host}"
+
+
+# Ollama settings: varsayılan bu bilgisayar; OLLAMA_HOST ortam değişkeniyle değiştirilebilir
+# (ör. WSL'de Ollama Windows'taysa: export OLLAMA_HOST=http://192.168.176.1:11434)
+OLLAMA_HOST = _ollama_url(os.environ.get("OLLAMA_HOST", ""))
 DEFAULT_MODEL = "llama3.2"
 
 # Master Agent settings (S1-05)

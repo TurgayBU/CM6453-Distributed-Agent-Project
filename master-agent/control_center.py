@@ -373,7 +373,9 @@ class ControlCenter:
 
     def join_team(self, master_url: str, name: str, model: str) -> dict:
         from pool_worker import PoolWorker
-        worker = PoolWorker(master_url, name, model, events=self.events)  # ValueError: eksik bilgi
+        defaults = self.join_status()  # Ollama'nın bulunduğu adres (WSL'de Windows olabilir)
+        worker = PoolWorker(master_url, name, model, events=self.events,
+                            ollama_url=defaults.get("ollama_url"))  # ValueError: eksik bilgi
         if self.pool_worker is not None:
             self.pool_worker.stop()
         self.pool_worker = worker

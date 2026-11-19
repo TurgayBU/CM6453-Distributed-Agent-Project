@@ -259,3 +259,27 @@ def test_ulasilamayan_master_anlasilir_hata():
     w = PoolWorker("http://127.0.0.1:9", "esra", "m", llm_factory=lambda m: None)
     assert w.poll_once() is None
     assert not w.connected and "ekip modunda" in w.error
+
+
+def test_ollama_adresi_ortam_degiskeninden():
+    from shared.config import _ollama_url
+    assert _ollama_url("") == "http://localhost:11434"
+    assert _ollama_url("http://192.168.176.1:11434") == "http://192.168.176.1:11434"
+    assert _ollama_url("192.168.176.1") == "http://192.168.176.1:11434"
+    assert _ollama_url("0.0.0.0") == "http://localhost:11434"
+    assert _ollama_url("0.0.0.0:11500/") == "http://localhost:11500"
+
+
+def test_wslde_windows_ollamasi_bulunur(monkeypatch):
+    import join
+    monkeypatch.setattr(join, "is_wsl", lambda: True)
+    monkeypatch.setattr(join, "wsl_windows_host", lambda: "192.168.176.1")
+    seen = []
+    def models(url):
+        seen.append(url)
+        return ["qwen2.5-coder:7b"] if "192.168.176.1" in url else None
+    monkeypatch.setattr(pool_worker, "ollama_models", models)
+    assert pool_worker.find_ollama() == ("http://192.168.176.1:11434", ["qwen2.5-coder:7b"])
+    assert seen[0] == pool_worker.config.OLLAMA_HOST  # önce bu bilgisayar denenir
+    w = PoolWorker("http://127.0.0.1:9", "esra", "m", ollama_url="http://192.168.176.1:11434")
+    assert w.status()["ollama_url"] == "http://192.168.176.1:11434"
