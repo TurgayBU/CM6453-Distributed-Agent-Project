@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lab Report: Attribute Grammars</title>
+<style>
+  @page { size: A4; margin: 18mm 17mm 18mm 17mm; }
+  :root { --ink:#1d1d1d; --muted:#555; --blue:#1f4e79; --red:#c0392b; --syn:#1f5fa8; --rule:#c9d3de; --code:#f4f6f8; }
+  body { background:#fff; color:var(--ink); font: 10.5pt/1.45 "DejaVu Serif", Georgia, serif; margin:0; }
+  h1 { color:var(--blue); font-size:20pt; margin:0 0 4px; text-align:center; }
+  .sub { text-align:center; color:var(--muted); margin-bottom:14px; }
+  h2 { color:var(--blue); font-size:14pt; border-bottom:1.5px solid var(--blue); padding-bottom:3px; margin:22px 0 8px; break-after:avoid; }
+  h3 { font-size:11.5pt; margin:16px 0 6px; break-after:avoid; }
+  p { margin:5px 0 7px; text-align:justify; }
+  code, pre { font-family:"DejaVu Sans Mono", monospace; font-size:8.8pt; }
+  code { background:var(--code); padding:0 3px; border-radius:2px; }
+  pre { background:var(--code); border:1px solid #e1e5ea; border-radius:4px; padding:7px 9px; white-space:pre-wrap; margin:6px 0 9px; break-inside:avoid; }
+  table { border-collapse:collapse; margin:7px 0 10px; width:100%; break-inside:avoid; }
+  th, td { border-top:1px solid var(--rule); border-bottom:1px solid var(--rule); padding:3px 7px; text-align:left; vertical-align:top; font-size:9.6pt; }
+  th { background:#eef2f6; }
+  .info td { border:none; padding:2px 8px; font-size:10.5pt; }
+  .box { border:1px solid var(--rule); border-radius:5px; padding:8px 14px; margin:0 auto 10px; width:75%; }
+  .inh { color:var(--red); } .syn { color:var(--syn); }
+  figure { margin:8px 0 12px; text-align:center; break-inside:avoid; }
+  figure img { max-width:100%; border:0; }
+  figcaption { font-size:9pt; color:var(--muted); margin-top:3px; }
+  .shot img { width:80%; }
+  .key { border-left:3px solid var(--blue); background:#f3f6fa; padding:5px 10px; margin:7px 0; break-inside:avoid; }
+  .pb { break-before:page; }
+  ol li, ul li { margin:2px 0; }
+  .rule { font-family:"DejaVu Serif", serif; font-style:italic; }
+</style>
+</head>
+<body>
+
+<h1>Lab: Attribute Grammars</h1>
+<div class="sub">From a grammar to an interpreter for MiniCalc &mdash; Report</div>
+<div class="box"><table class="info">
+  <tr><td><b>Course</b></td><td>Compiler Design</td></tr>
+  <tr><td><b>Student</b></td><td>________________________ &nbsp; No: ______________</td></tr>
+  <tr><td><b>Submitted</b></td><td><code>report.pdf</code> and <code>code.zip</code></td></tr>
+</table></div>
+
+<p>Production numbers refer to the grammar of Section 3 of the lab sheet (1&ndash;16). The two new productions are
+numbered <b>12b</b> (<span class="rule">TermT &rarr; % Factor TermT</span>, Task 3) and <b>17</b>
+(<span class="rule">Factor &rarr; - Factor</span>, Task 4). <span class="inh">Red</span> marks inherited and
+<span class="syn">blue</span> synthesized attribute values. All outputs below are produced by the program; before any
+change the given solution compiles without warnings and passes the four given tests:</p>
+
+<figure class="shot"><img src="screens/00_baseline.png"><figcaption>Figure 1. The given solution: build and the four given tests.</figcaption></figure>
+
+<!-- ================================================================ TASK 1 -->
+<h2 class="pb">Task 1 &mdash; Trace by hand</h2>
+<p>Statement: <code>print 2 * (7 - 3) / 4;</code></p>
+
+<h3>(a) Annotated parse tree</h3>
+<figure><img src="tree.svg" style="width:100%"><figcaption>Figure 2. Annotated parse tree of <code>print 2 * (7 - 3) / 4;</code>
+(every <code>ok</code> is <code>true</code>, no semantic error occurs).</figcaption></figure>
+
+<p>Evaluation order (depth first, left to right):</p>
+<ol>
+  <li>Production 10: the first <i>Factor</i> gives <code>2</code> (rule 16), so <i>TermT</i>.<span class="inh">inh</span> = 2.</li>
+  <li>Production 11 (<code>*</code>): the right operand is <i>Factor</i> &rarr; <code>( Expr )</code> (rule 14), so the whole inner expression is evaluated first:
+      <i>Term</i> = 7 &rArr; inner <i>ExprT</i>.<span class="inh">inh</span> = 7 (rule 6); production 8: <i>ExprT</i><sub>1</sub>.<span class="inh">inh</span> = 7 &minus; 3 = 4;
+      production 9: <span class="syn">syn</span> = <span class="inh">inh</span> = 4, copied up to <i>Expr</i>.val = 4 = <i>Factor</i>.val.</li>
+  <li>Back in production 11: <i>TermT</i><sub>1</sub>.<span class="inh">inh</span> = 2 &times; 4 = 8.</li>
+  <li>Production 12 (<code>/</code>): <i>TermT</i><sub>2</sub>.<span class="inh">inh</span> = 8 / 4 = 2 (4 &ne; 0, so no error).</li>
+  <li>Production 13 (&epsilon;, lookahead <code>;</code>): <span class="syn">syn</span> = 2, copied up through all <i>TermT</i>s: <i>Term</i>.val = 2.</li>
+  <li>Production 6: outer <i>ExprT</i>.<span class="inh">inh</span> = 2; production 9 (lookahead <code>;</code>): <span class="syn">syn</span> = 2 &rArr; <i>Expr</i>.val = 2; production 5 prints <b>2</b>.</li>
+</ol>
+
+<h3>(b) Sequence of function calls</h3>
+<p>Inherited attributes are the arguments, synthesized attributes the return values (indentation = call depth):</p>
+<table>
+  <tr><th>Call</th><th>Does</th><th>Returns</th></tr>
+  <tr><td><code>Stmt()</code></td><td><code>print</code>: calls <code>Expr()</code>, prints its value</td><td>&mdash; (output 2)</td></tr>
+  <tr><td><code>&nbsp;&nbsp;Expr()</code></td><td><code>Term()</code> gives 2, calls <code>ExprT(2)</code></td><td>2</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;Term()</code></td><td><code>Factor()</code> gives 2, calls <code>TermT(2)</code></td><td>2</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Factor()</code></td><td><code>num</code> 2, emits <code>2</code></td><td>2</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;TermT(2)</code></td><td><code>*</code>: <code>Factor()</code> gives 4, emits <code>*</code>, calls <code>TermT(2*4=8)</code></td><td>2</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Factor()</code></td><td><code>(</code>: calls <code>Expr()</code>, then <code>match(')')</code></td><td>4</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Expr()</code></td><td><code>Term()</code> gives 7, calls <code>ExprT(7)</code></td><td>4</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Term()</code></td><td><code>Factor()</code> gives 7 (emits <code>7</code>), calls <code>TermT(7)</code></td><td>7</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;TermT(7)</code></td><td>sees <code>-</code> &isin; FOLLOW(<i>TermT</i>): &epsilon;</td><td>7</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;ExprT(7)</code></td><td><code>-</code>: <code>Term()</code> gives 3, emits <code>-</code>, calls <code>ExprT(7-3=4)</code></td><td>4</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Term()</code></td><td><code>Factor()</code> gives 3 (emits <code>3</code>), calls <code>TermT(3)</code></td><td>3</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;TermT(3)</code></td><td>sees <code>)</code> &isin; FOLLOW: &epsilon;</td><td>3</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;ExprT(4)</code></td><td>sees <code>)</code> &isin; FOLLOW(<i>ExprT</i>): &epsilon;</td><td>4</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;TermT(8)</code></td><td><code>/</code>: <code>Factor()</code> gives 4 (emits <code>4</code>), 4 &ne; 0, emits <code>/</code>, calls <code>TermT(8/4=2)</code></td><td>2</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;TermT(2)</code></td><td>sees <code>;</code> &isin; FOLLOW: &epsilon;</td><td>2</td></tr>
+  <tr><td><code>&nbsp;&nbsp;&nbsp;&nbsp;ExprT(2)</code></td><td>sees <code>;</code> &isin; FOLLOW(<i>ExprT</i>): &epsilon;</td><td>2</td></tr>
+</table>
+
+<h3>(c) Check with <code>./calc -p</code></h3>
+<figure class="shot"><img src="screens/01_task1.png"><figcaption>Figure 3. The program confirms the hand trace: value 2, postfix <code>2 7 3 - * 4 / = 2</code>.</figcaption></figure>
+<p><b>Why there are no parentheses.</b> Parentheses exist only to override precedence and associativity in infix
+notation. In postfix every operator comes <i>right after its two operands</i>, so the order of the symbols alone fixes
+which operator applies to which operands: <code>7 3 -</code> is computed first and its result is the right operand of
+<code>*</code>. In the translation scheme production 14 (<span class="rule">Factor &rarr; ( Expr )</span>) has no
+<code>emit</code> for <code>(</code> and <code>)</code>; its <i>post</i> is just <i>Expr</i>.post. The grouping is
+already expressed by <i>where</i> the operator is emitted: <code>-</code> is emitted inside <code>Factor()</code>,
+i.e. before the enclosing <code>TermT</code> emits <code>*</code> (rule 11 appends <code>*</code> after
+<i>Factor</i>.post). The structure of the parse tree is encoded in the order, so the parentheses are no longer needed.</p>
+
+<!-- ================================================================ TASK 2 -->
+<h2 class="pb">Task 2 &mdash; Break it and explain</h2>
+<p>Each change was made in a separate copy of the given solution (folders <code>task2a</code> &hellip; <code>task2d</code>),
+the test was run and the change was undone before the next one.</p>
+
+<h3>(a) <code>assign(lexeme, e.v)</code> instead of <code>assign(name, e.v)</code></h3>
+<pre>-        if (e.ok) assign(name, e.v);
++        if (e.ok) assign(lexeme, e.v);</pre>
+<figure class="shot"><img src="screens/02_task2a.png"><figcaption>Figure 4. Task 2(a) with <code>t1_basic</code>.</figcaption></figure>
+<p><b>Under which name is the value stored?</b> Under the name <code>";"</code>. Rule 4 is
+<span class="rule">Stmt.envOut = Stmt.env[id.name &#8614; Expr.val]</span>: <i>id</i>.name is needed only at the
+<i>end</i> of the production, after <i>Expr</i> has been parsed. <code>lexeme</code> is the scanner's buffer and always
+holds the text of the <i>current lookahead</i>. When <code>Expr()</code> returns, the parser has already read the token
+that follows the expression &ndash; the <code>;</code> of production 2 &ndash; so <code>lexeme</code> is
+<code>";"</code>. Every assignment therefore writes the variable <code>";"</code>, which can never be read because
+<code>;</code> is not an identifier. That is exactly why the given code copies <code>lexeme</code> into
+<code>name</code> before <code>next()</code>: the attribute <i>id</i>.name must be saved while <i>id</i> is the lookahead.</p>
+<p><b>Consequences.</b> <code>x</code> and <code>y</code> are never defined, so every use goes through the error branch of
+rule 15: line 4 (<code>print x</code>), line 6 (<code>x</code> in <code>y := x * (3+4) - 2</code>; the assignment is
+skipped because <code>ok = false</code>), line 7 (<code>y</code>), line 10 (<code>x := x + 1</code>) and line 11 &ndash;
+5 semantic errors, exit code 1.</p>
+<p><b>Why some lines are still correct.</b> Lines 5, 8 and 9 (<code>2</code>, <code>-3</code>, <code>12</code>)
+contain only numbers. They use rules 6&ndash;14 and 16 only and never read the environment (rule 15), so the broken
+<i>env</i> does not affect them. Only statements that read a variable are wrong.</p>
+
+<h3>(b) The <code>!inh.ok || !f.ok</code> test after the division-by-zero test</h3>
+<pre>-        if (!inh.ok || !f.ok) {
+-            r = errorValue();
+-        } else if (op == T_DIV &amp;&amp; f.v == 0) {
++        if (op == T_DIV &amp;&amp; f.v == 0) {
+             semanticError(opLine, "division by zero", NULL);
+             r = errorValue();
++        } else if (!inh.ok || !f.ok) {
++            r = errorValue();
+         } else {</pre>
+<figure class="shot"><img src="screens/03_task2b.png"><figcaption>Figure 5. Task 2(b) with <code>t2_errors</code>: one extra line and 7 instead of 6 errors.</figcaption></figure>
+<p><b>Extra message:</b> <code>line 9: semantic error: division by zero</code> for <code>print a / q;</code>.</p>
+<p><b>Why.</b> <code>q</code> is undefined, so rule 15 reports <code>undefined variable 'q'</code> and returns
+<code>errorValue()</code>, i.e. <code>ok = false</code> and <code>v = 0</code>. The field <code>v</code> is
+<i>meaningful only if ok</i>. Now the zero test reads <code>f.v</code> before looking at <code>f.ok</code>, sees the dummy
+0 and reports a division by zero that the program does not contain. One error is reported twice.</p>
+<p><b>Which rule of Step 7 breaks:</b> &ldquo;Everywhere else <code>ok</code> is the AND of the operands' flags. An operator
+with a bad operand produces a bad result <i>silently</i>: the error was already reported where it happened.&rdquo; In
+production 12 the semantic rule must be: if <i>TermT</i>.inh.ok &and; <i>Factor</i>.ok is false, then
+<i>TermT</i><sub>1</sub>.inh.ok = false <i>without any message</i>; the division-by-zero check applies only to a valid
+value. Lines 5 and 8 are not affected because there the right operand really is 0 and is valid.</p>
+
+<h3>(c) <code>emit</code> before <code>Term()</code> in <code>ExprT</code></h3>
+<pre>         next();
+-        Value t = Term();
+         emit(op == T_PLUS ? "+" : "-");
++        Value t = Term();</pre>
+<figure class="shot"><img src="screens/04_task2c.png"><figcaption>Figure 6. Task 2(c) with <code>t3_postfix</code> and <code>-p</code>.</figcaption></figure>
+<p><b>Notation.</b> <code>+</code> and <code>-</code> now come <i>between</i> their operands (<code>20 - 6 - 4</code>):
+infix. <code>*</code> and <code>/</code> are unchanged and still come after their operands, so the result is a
+<b>mixed infix/postfix</b> notation, e.g. <code>x 2 + 3 *</code>. This is not valid postfix: as postfix it would mean
+(x + 2) &times; 3 = 36, not 50.</p>
+<p><b>Why.</b> In a translation scheme the <i>position</i> of an action inside the production is its meaning. The correct
+scheme is <span class="rule">ExprT &rarr; - Term {emit("-")} ExprT<sub>1</sub></span>, i.e.
+<i>ExprT</i><sub>1</sub>.inhPost = <i>ExprT</i>.inhPost &Vert; <i>Term</i>.post &Vert; "-". The change gives
+<span class="rule">ExprT &rarr; - {emit("-")} Term ExprT<sub>1</sub></span>, i.e. inhPost &Vert; "-" &Vert;
+<i>Term</i>.post: the operator is appended before its right operand.</p>
+<p><b>Why the values are unchanged.</b> <code>emit</code> only appends to <code>postBuf</code>; it computes no part of
+<code>val</code>. The value rules (<i>ExprT</i><sub>1</sub>.inh = <i>ExprT</i>.inh &plusmn; <i>Term</i>.val) depend only on
+the <code>val</code>/<code>inh</code> attributes, which still travel as parameters and return values. The attributes
+<i>post</i> and <i>val</i> are independent of each other, so moving an action that computes <i>post</i> cannot change <i>val</i>.</p>
+
+<h3>(d) <code>TermT</code>: plain <code>return inh;</code> for the &epsilon;-branch</h3>
+<pre>-    if (tok == T_PLUS || tok == T_MINUS || tok == T_SEMI || tok == T_RPAR) return inh;  /* eps */
+-    syntaxError("an operator, ';' or ')'");
+-    return inh;
++    return inh;                                               /* eps, no check */</pre>
+<figure class="shot"><img src="screens/05_task2d.png"><figcaption>Figure 7. Task 2(d) with <code>t4_syntax</code>.</figcaption></figure>
+<table>
+  <tr><th>Version</th><th>Output for <code>t4_syntax</code></th></tr>
+  <tr><td>given</td><td><code>line 4: syntax error: expected an operator, ';' or ')', found 'print'</code></td></tr>
+  <tr><td>changed</td><td><code>line 4: syntax error: expected '+', '-', ';' or ')', found 'print'</code></td></tr>
+</table>
+<p><b>Which function reports the error now:</b> <code>ExprT</code>, no longer <code>TermT</code>.</p>
+<p><b>Why.</b> In <code>x := 1</code> (missing <code>;</code>) the token after <code>1</code> is <code>print</code>.
+Originally <code>TermT</code> takes production 13 (&epsilon;) only on FOLLOW(<i>TermT</i>) = {<code>+ - ; )</code>}, so
+it rejects <code>print</code> itself, and its message lists everything that is valid after a factor: an operator
+(<code>* /</code> or <code>+ -</code>), <code>;</code> or <code>)</code>. Without the check, <code>TermT</code> chooses
+&epsilon; on <i>any</i> token that is not <code>*</code> or <code>/</code>. It returns to <code>Term</code> and
+<code>Expr</code>, and the next function that tests the lookahead is <code>ExprT</code>. It accepts only
+FIRST = {<code>+ -</code>} or FOLLOW(<i>ExprT</i>) = {<code>; )</code>} and reports its own expected set. The program is
+still rejected, on the same line and the same token, because no token is consumed in between. But the error is detected
+one level higher and the message is less precise: it no longer mentions that <code>*</code> and <code>/</code> would
+also have been valid there. This is the usual price of applying an &epsilon;-production by default in an LL parser.</p>
+
+<!-- ================================================================ TASK 3 -->
+<h2 class="pb">Task 3 &mdash; Extend: the modulo operator</h2>
+<h3>(a) New production and semantic rules</h3>
+<p><code>%</code> has the precedence and associativity of <code>*</code> and <code>/</code>, so it is a third
+alternative of the tail <i>TermT</i>:</p>
+<table>
+  <tr><th>#</th><th>Production</th><th>Semantic rules</th></tr>
+  <tr><td>12b</td><td class="rule">TermT &rarr; % Factor TermT<sub>1</sub></td><td>
+    <i>Factor</i>.env = <i>TermT</i>.env; &nbsp;<i>TermT</i><sub>1</sub>.env = <i>TermT</i>.env<br>
+    <i>TermT</i><sub>1</sub>.<span class="inh">inh</span>.ok = <i>TermT</i>.<span class="inh">inh</span>.ok &and; <i>Factor</i>.ok &and; <i>Factor</i>.val &ne; 0<br>
+    <i>TermT</i><sub>1</sub>.<span class="inh">inh</span>.val = <i>TermT</i>.<span class="inh">inh</span>.val % <i>Factor</i>.val &nbsp;(only if ok)<br>
+    if <i>TermT</i>.<span class="inh">inh</span>.ok &and; <i>Factor</i>.ok &and; <i>Factor</i>.val = 0: report <code>modulo by zero</code><br>
+    <i>TermT</i>.<span class="syn">syn</span> = <i>TermT</i><sub>1</sub>.<span class="syn">syn</span><br>
+    <i>TermT</i><sub>1</sub>.inhPost = <i>TermT</i>.inhPost &Vert; <i>Factor</i>.post &Vert; "%"</td></tr>
+</table>
+<p>Like <code>/</code>, the error is reported only when both operands are valid (Step 7), so an undefined right operand
+gives only one message. <code>%</code> is a new token, so the grammar stays LL(1): FIRST of the three non-&epsilon;
+alternatives of <i>TermT</i> is {<code>*</code>}, {<code>/</code>}, {<code>%</code>}, all disjoint from each other and
+from FOLLOW(<i>TermT</i>) = {<code>+ - ; )</code>}, which does not change.</p>
+
+<h3>(b) Code changes</h3>
+<pre>/* tokens.h: new token code (T_ERROR stays last) */
+    T_ASSIGN, T_SEMI, T_PLUS, T_MINUS, T_TIMES, T_DIV, T_MOD,
+
+/* scanner.cpp: printable name (same position as in the enum) and the character */
+        "+", "-", "*", "/", "%", "(", ")", "error"
+    case '%': return T_MOD;
+
+/* calc.cpp, TermT: production 12b */
+    if (tok == T_TIMES || tok == T_DIV || tok == T_MOD) {
+        ...
+        emit(op == T_TIMES ? "*" : op == T_DIV ? "/" : "%");
+        Value r;
+        if (!inh.ok || !f.ok) {
+            r = errorValue();                      /* already reported: stay silent */
+        } else if (op == T_DIV &amp;&amp; f.v == 0) {
+            semanticError(opLine, "division by zero", NULL);
+            r = errorValue();
+        } else if (op == T_MOD &amp;&amp; f.v == 0) {
+            semanticError(opLine, "modulo by zero", NULL);
+            r = errorValue();
+        } else if (op == T_TIMES) {
+            r = makeValue(inh.v * f.v);
+        } else if (op == T_DIV) {
+            r = makeValue(inh.v / f.v);
+        } else {
+            r = makeValue(inh.v % f.v);
+        }
+        return TermT(r);
+    }</pre>
+<p>The &epsilon;-branch of <code>TermT</code> does not change. The <code>tokName</code> array is indexed by the token
+code, so <code>"%"</code> has to be inserted at the same position as <code>T_MOD</code> in the enum; otherwise
+<code>(</code>, <code>)</code> and <code>error</code> would print with the wrong name in syntax errors.
+Results (see Figures 8 and 9): <code>print 17 % 5;</code> &rArr; 2, <code>print 20 % 7 * 2;</code> &rArr; 12, with
+<code>-p</code>: <code>20 7 % 2 * = 12</code>, and <code>print 5 % 0;</code> &rArr;
+<code>line 8: semantic error: modulo by zero</code>.</p>
+
+<!-- ================================================================ TASK 4 -->
+<h2 class="pb">Task 4 &mdash; Extend: unary minus</h2>
+<h3>(a) The grammar is still LL(1)</h3>
+<p>New production 17: <span class="rule">Factor &rarr; - Factor</span>.</p>
+<p>FIRST(<i>Factor</i>) = { <code>(</code>, <code>id</code>, <code>num</code>, <code>-</code> } &nbsp;(and therefore also
+FIRST(<i>Term</i>) = FIRST(<i>Expr</i>) = the same set).</p>
+<ul>
+  <li><b><i>Factor</i></b> has four alternatives with FIRST sets {<code>(</code>}, {<code>id</code>}, {<code>num</code>},
+      {<code>-</code>}: pairwise disjoint, and none is nullable.</li>
+  <li><b><i>ExprT</i></b>: FIRST of the alternatives {<code>+</code>}, {<code>-</code>} and FOLLOW(<i>ExprT</i>) =
+      FOLLOW(<i>Expr</i>) = {<code>; )</code>} for &epsilon;. These sets do not change, because nothing new can follow
+      an <i>Expr</i>.</li>
+  <li><b><i>TermT</i></b>: {<code>*</code>}, {<code>/</code>}, {<code>%</code>} against FOLLOW(<i>TermT</i>) =
+      {<code>+ - ; )</code>}: still disjoint. FOLLOW(<i>Factor</i>) gains nothing new either.</li>
+</ul>
+<p>So no cell of the LL(1) table gets two productions. <b>Why the two <code>-</code> never compete:</b> the binary
+<code>-</code> is chosen only in <i>ExprT</i>, i.e. when the parser has just finished an operand and expects an
+operator or the end of the expression. The unary <code>-</code> is chosen only in <i>Factor</i>, i.e. when the parser
+expects an operand (at the start of an expression, after <code>(</code> or after an operator). These are two different
+non-terminals, two different rows of the table and two different functions, so for one lookahead <code>-</code> each of
+them has exactly one choice. In <code>3 - -2</code> the first <code>-</code> is read by <code>ExprT</code> (after the
+operand 3), the second by <code>Factor</code> (an operand is expected after a binary operator).</p>
+
+<h3>(b) Semantic rules</h3>
+<table>
+  <tr><th>#</th><th>Production</th><th>Semantic rules</th></tr>
+  <tr><td>17</td><td class="rule">Factor &rarr; - Factor<sub>1</sub></td><td>
+    <i>Factor</i><sub>1</sub>.env = <i>Factor</i>.env<br>
+    <i>Factor</i>.val = &minus; <i>Factor</i><sub>1</sub>.val<br>
+    <i>Factor</i>.ok = <i>Factor</i><sub>1</sub>.ok &nbsp;(no new error; a bad operand gives a bad result silently)<br>
+    <i>Factor</i>.post = <i>Factor</i><sub>1</sub>.post &Vert; "neg"</td></tr>
+</table>
+<p>All attributes are synthesized, so the grammar is still L-attributed. Because the operand of unary minus is a
+<i>Factor</i>, unary minus binds tighter than every binary operator: <code>-7 % 2</code> = (&minus;7) % 2 = &minus;1, and
+<code>-(2 + 3) * 4</code> = (&minus;5) &times; 4. Like every other operator, <code>neg</code> is emitted right after its operand.</p>
+
+<h3>(c) Implementation and test</h3>
+<pre>/* 17 Factor -> - Factor1   Factor.val = -Factor1.val ; Factor.ok = Factor1.ok ;
+ *                          Factor.post = Factor1.post || "neg"                  [Task 4] */
+    if (tok == T_MINUS) {                          /* 17: unary minus (Task 4) */
+        next();
+        Value f = Factor();
+        emit("neg");                               /* after its operand, like a binary operator */
+        if (f.ok) return makeValue(-f.v);
+        return errorValue();                       /* already reported: stay silent */
+    }
+    syntaxError("'(', '-', id or num");</pre>
+<p>No change to the scanner is needed: <code>-</code> is already the token <code>T_MINUS</code>. The syntax-error message of
+<code>Factor</code> now also lists <code>'-'</code>. The new test <code>tests/t5_ext.mc</code> covers Tasks 3 and 4,
+including the semantic errors:</p>
+<pre>// t5: Task 3 (modulo) and Task 4 (unary minus)
+begin
+  print 17 % 5;            // 2
+  print 20 % 7 * 2;        // 12: same precedence as *, left associative
+  print 7 * 20 % 7;        // 0:  (7 * 20) % 7
+  print 100 / 7 % 4;       // 2:  (100 / 7) % 4 = 14 % 4
+  print 2 + 10 % 4;        // 4:  % binds tighter than +
+  print 5 % 0;             // modulo by zero
+  print 5 % zz;            // only "undefined zz", no modulo message
+  print -(2 + 3) * 4;      // -20
+  print 3 - -2;            // 5
+  print -7 % 2;            // -1: C remainder has the sign of the left operand
+  print -7;                // -7
+  print --4;               // 4
+  print -x;                // undefined x, reported once
+  x := -3;
+  print x * -x;            // -9
+  print 1 - -(-1);         // 0
+  print -(10 % 0);         // modulo by zero, reported once
+end</pre>
+<figure class="shot"><img src="screens/06_task34_plain.png" style="width:70%"><figcaption>Figure 8. Build without warnings and <code>t5_ext</code> (expected output <code>tests/t5_ext.out</code>).</figcaption></figure>
+<figure class="shot"><img src="screens/07_task34_postfix.png" style="width:70%"><figcaption>Figure 9. <code>t5_ext</code> with <code>-p</code> (<code>tests/t5_ext_p.out</code>).</figcaption></figure>
+<p>All expected results of the lab sheet are reproduced: <code>print -(2 + 3) * 4;</code> &rArr; &minus;20 (with
+<code>-p</code>: <code>2 3 + neg 4 * = -20</code>), <code>print 3 - -2;</code> &rArr; 5,
+<code>print -7 % 2;</code> &rArr; &minus;1. The four given tests still pass with the extended interpreter:</p>
+<figure class="shot"><img src="screens/08_final.png"><figcaption>Figure 10. The four given tests with the final code: the output is unchanged
+(<code>make test</code>: 6 passed, 0 failed, including <code>t5_ext</code> and <code>t5_ext -p</code>).</figcaption></figure>
+
+<!-- ================================================================ TASK 5 -->
+<h2 class="pb">Task 5 &mdash; Short questions</h2>
+
+<h3>1. Why does it matter that the grammar is L-attributed?</h3>
+<p>The interpreter never builds a parse tree: it computes every attribute <i>while it parses</i>, in the single
+left-to-right, depth-first pass of recursive descent. An inherited attribute becomes a parameter, so its value must be
+known <i>when the function is called</i>. That is only possible if it depends on the parent and on the siblings to its
+left, which have already been parsed. With an arbitrary attribute grammar an attribute could depend on a sibling to the
+right (not parsed yet) or even be circular; we would have to build the whole tree first and then evaluate it in
+dependency order, possibly in several passes. Output and environment updates also rely on this left-to-right order.</p>
+
+<h3>2. Left-recursive grammar</h3>
+<p><span class="rule">Expr &rarr; Expr<sub>1</sub> - Term</span>: &nbsp;<i>Expr</i>.val = <i>Expr</i><sub>1</sub>.val &minus; <i>Term</i>.val<br>
+<span class="rule">Expr &rarr; Term</span>: &nbsp;<i>Expr</i>.val = <i>Term</i>.val</p>
+<p>The tree now leans to the left, so the left operand is below the operator and the synthesized rule computes
+(20 &minus; 6) &minus; 4 = 10. This grammar needs a bottom-up <b>LR parser</b> (e.g. LALR(1) generated by
+<code>yacc</code>/<code>bison</code>), which evaluates S-attributed rules on each reduction. Recursive descent is
+impossible: <code>Expr()</code> would call <code>Expr()</code> as its first action without consuming a token, an infinite
+recursion; and both alternatives start with FIRST(<i>Term</i>), so the grammar is not LL(1).</p>
+
+<h3>3. <code>ExprT</code> with a <code>while</code> loop</h3>
+<pre>static Value ExprT(Value inh) {
+    Value acc = inh;                                   /* ExprT.inh                */
+    while (tok == T_PLUS || tok == T_MINUS) {          /* productions 7 / 8        */
+        int op = tok;
+        next();
+        Value t = Term();
+        emit(op == T_PLUS ? "+" : "-");
+        if (acc.ok &amp;&amp; t.ok) acc = makeValue(op == T_PLUS ? acc.v + t.v : acc.v - t.v);
+        else                acc = errorValue();        /* ExprT1.inh               */
+    }
+    if (tok == T_SEMI || tok == T_RPAR) return acc;    /* production 9: syn = inh  */
+    syntaxError("'+', '-', ';' or ')'");
+    return acc;
+}</pre>
+<p>The variable <code>acc</code> plays the role of the inherited attribute: at the start of each iteration it is
+<i>ExprT</i>.inh, the value of everything to the left; the assignment computes <i>ExprT</i><sub>1</sub>.inh. When the loop
+ends (production 9) the same variable is returned as <i>ExprT</i>.syn. The tail call <code>return ExprT(r)</code> is
+simply replaced by <code>acc = r</code> and a jump back to the test.</p>
+
+<h3>4. Why is <code>ok</code> synthesized? What if <code>semanticError</code> called <code>exit</code>?</h3>
+<p>Whether a value is valid depends only on its own subexpression, i.e. on the node's children: it is set to
+<code>false</code> at the place where the error happens (rule 15 undefined variable, rule 12 division by zero) and
+travels up as the AND of the operands' flags, until <i>Stmt</i> decides not to print or assign. Information flows
+bottom-up, which is the definition of a synthesized attribute. If <code>semanticError</code> called <code>exit</code>,
+the first semantic error would stop the whole program: later statements would not run, only one error would be
+reported, and <code>ok</code> would be pointless. This contradicts the specification (&ldquo;a semantic error must not
+stop the interpreter&rdquo;); <code>t2_errors</code> would print one line instead of six errors plus <code>10</code>.</p>
+
+<h3>5. When the global symbol table cannot replace <code>env</code></h3>
+<p><b>Nested scopes</b>, e.g. blocks with local variables (<code>begin var x; &hellip; end</code> inside a program) or
+functions with parameters and local variables. A local <code>x</code> may hide an outer <code>x</code>; on leaving the
+block the rule must continue with the <i>older</i> environment, the one from before the block:
+<i>Stmt</i>.envOut = <i>Stmt</i>.env, not the environment produced inside the block. A single table updated in place has
+already overwritten the outer value and cannot bring it back. One needs a stack of scopes (or keep the environment as a
+real attribute value) to restore the old environment.</p>
+
+</body>
+</html>

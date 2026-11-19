@@ -1,0 +1,17 @@
+--- original/calc.cpp	2026-11-19 09:27:00.159580885 +0000
++++ experiments/task2b/calc.cpp	2026-11-19 09:35:15.855783450 +0000
+@@ -177,11 +177,11 @@
+         Value f = Factor();
+         emit(op == T_TIMES ? "*" : "/");
+         Value r;
+-        if (!inh.ok || !f.ok) {
+-            r = errorValue();                      /* already reported: stay silent */
+-        } else if (op == T_DIV && f.v == 0) {
++        if (op == T_DIV && f.v == 0) {
+             semanticError(opLine, "division by zero", NULL);
+             r = errorValue();
++        } else if (!inh.ok || !f.ok) {
++            r = errorValue();                      /* already reported: stay silent */
+         } else {
+             r = makeValue(op == T_TIMES ? inh.v * f.v : inh.v / f.v);
+         }

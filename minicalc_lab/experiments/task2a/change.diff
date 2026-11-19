@@ -1,0 +1,11 @@
+--- original/calc.cpp	2026-11-19 09:27:00.159580885 +0000
++++ experiments/task2a/calc.cpp	2026-11-19 09:35:15.677505430 +0000
+@@ -121,7 +121,7 @@
+         match(T_ASSIGN);
+         postBuf[0] = '\0';
+         Value e = Expr();
+-        if (e.ok) assign(name, e.v);
++        if (e.ok) assign(lexeme, e.v);
+     } else if (tok == T_PRINT) {
+         next();
+         postBuf[0] = '\0';

@@ -14,6 +14,8 @@ check t1_basic
 check t2_errors
 check t3_postfix -p
 check t4_syntax
+check t5_ext
+check t5_ext -p
 rm -f /tmp/calc_$$.out /tmp/calc_$$.diff
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ]

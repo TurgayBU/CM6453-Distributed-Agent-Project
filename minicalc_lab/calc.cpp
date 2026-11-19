@@ -168,22 +168,30 @@ static Value Term(void) {
 
 /* 11 TermT -> * Factor TermT1  TermT1.inh = TermT.inh * Factor.val
  * 12 TermT -> / Factor TermT1  TermT1.inh = TermT.inh / Factor.val  (error if Factor.val == 0)
+ * 12b TermT -> % Factor TermT1 TermT1.inh = TermT.inh % Factor.val  (error if Factor.val == 0)  [Task 3]
  * 13 TermT -> eps              TermT.syn  = TermT.inh            (FOLLOW = { + - ; ) }) */
 static Value TermT(Value inh) {
-    if (tok == T_TIMES || tok == T_DIV) {
+    if (tok == T_TIMES || tok == T_DIV || tok == T_MOD) {
         int op = tok;
         int opLine = lineno;                       /* line of the operator */
         next();
         Value f = Factor();
-        emit(op == T_TIMES ? "*" : "/");
+        emit(op == T_TIMES ? "*" : op == T_DIV ? "/" : "%");
         Value r;
         if (!inh.ok || !f.ok) {
             r = errorValue();                      /* already reported: stay silent */
         } else if (op == T_DIV && f.v == 0) {
             semanticError(opLine, "division by zero", NULL);
             r = errorValue();
+        } else if (op == T_MOD && f.v == 0) {      /* Task 3 */
+            semanticError(opLine, "modulo by zero", NULL);
+            r = errorValue();
+        } else if (op == T_TIMES) {
+            r = makeValue(inh.v * f.v);
+        } else if (op == T_DIV) {
+            r = makeValue(inh.v / f.v);
         } else {
-            r = makeValue(op == T_TIMES ? inh.v * f.v : inh.v / f.v);
+            r = makeValue(inh.v % f.v);
         }
         return TermT(r);
     }
@@ -194,7 +202,9 @@ static Value TermT(Value inh) {
 
 /* 14 Factor -> ( Expr )   Factor.val = Expr.val
  * 15 Factor -> id         Factor.val = lookup(env, id.name)   (error if undefined)
- * 16 Factor -> num        Factor.val = num.lexval */
+ * 16 Factor -> num        Factor.val = num.lexval
+ * 17 Factor -> - Factor1   Factor.val = -Factor1.val ; Factor.ok = Factor1.ok ;
+ *                          Factor.post = Factor1.post || "neg"                  [Task 4] */
 static Value Factor(void) {
     if (tok == T_LPAR) {
         next();
@@ -217,7 +227,14 @@ static Value Factor(void) {
         next();
         return r;
     }
-    syntaxError("'(', id or num");
+    if (tok == T_MINUS) {                          /* 17: unary minus (Task 4) */
+        next();
+        Value f = Factor();
+        emit("neg");                               /* after its operand, like a binary operator */
+        if (f.ok) return makeValue(-f.v);
+        return errorValue();                       /* already reported: stay silent */
+    }
+    syntaxError("'(', '-', id or num");
     return errorValue();                                      /* not reached */
 }
 

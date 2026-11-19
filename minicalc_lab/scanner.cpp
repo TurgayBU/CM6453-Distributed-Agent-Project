@@ -10,7 +10,7 @@ int  lineno = 1;
 const char *tokName(int t) {
     static const char *names[] = {
         "EOF", "begin", "end", "print", "id", "num", ":=", ";",
-        "+", "-", "*", "/", "(", ")", "error"
+        "+", "-", "*", "/", "%", "(", ")", "error"
     };
     return names[t];
 }
@@ -61,6 +61,7 @@ int nextToken(void) {
     case '+': return T_PLUS;
     case '-': return T_MINUS;
     case '*': return T_TIMES;
+    case '%': return T_MOD;                      /* Task 3 */
     case '(': return T_LPAR;
     case ')': return T_RPAR;
     }

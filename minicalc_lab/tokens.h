@@ -4,7 +4,7 @@
 
 enum Token {
     T_EOF, T_BEGIN, T_END, T_PRINT, T_ID, T_NUM,
-    T_ASSIGN, T_SEMI, T_PLUS, T_MINUS, T_TIMES, T_DIV,
+    T_ASSIGN, T_SEMI, T_PLUS, T_MINUS, T_TIMES, T_DIV, T_MOD,
     T_LPAR, T_RPAR, T_ERROR
 };
 

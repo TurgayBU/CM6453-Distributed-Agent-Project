@@ -1,0 +1,17 @@
+17 5 % = 2
+20 7 % 2 * = 12
+7 20 * 7 % = 0
+100 7 / 4 % = 2
+2 10 4 % + = 4
+line 8: semantic error: modulo by zero
+line 9: semantic error: undefined variable 'zz'
+2 3 + neg 4 * = -20
+3 2 neg - = 5
+7 neg 2 % = -1
+7 neg = -7
+4 neg neg = 4
+line 15: semantic error: undefined variable 'x'
+x x neg * = -9
+1 1 neg neg - = 0
+line 19: semantic error: modulo by zero
+4 semantic error(s)
