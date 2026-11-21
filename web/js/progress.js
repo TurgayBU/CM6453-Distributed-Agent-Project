@@ -3,7 +3,7 @@
  * ----------------
  * Son gönderilen gereksinimin yapımını canlı gösterir:
  * - İlerleme çubuğu: her adım bir parça (bekliyor / çalışıyor / bitti / başarısız)
- * - Akış: database → backend → frontend + testing (S3-07 bağımlılık sırası)
+ * - Akış: database → backend → frontend + testing → integration (S3-07 / S4-02 bağımlılık sırası)
  * - Üretilen dosyalar: ajanların TASK_RESULT ile gönderdiği kod, renklendirilmiş
  *
  * Veri: GET /api/progress (adımlar) ve GET /api/output/<task_id> (dosya içerikleri).
@@ -17,6 +17,7 @@ const STEP_STYLE = {
     backend: { icon: "server", color: "text-cyan-400" },
     frontend: { icon: "layout", color: "text-blue-400" },
     testing: { icon: "test-tubes", color: "text-amber-400" },
+    integration: { icon: "git-merge", color: "text-rose-400" },
 };
 
 const STATUS_VIEW = {
@@ -204,10 +205,17 @@ function renderPipeline(p) {
     const by = {};
     p.steps.forEach((s) => { (by[s.category] = by[s.category] || []).push(s); });
     const col = (cats) => `<div class="flex flex-col gap-2">${cats.flatMap((c) => (by[c] || []).map(stepBox)).join("")}</div>`;
-    // database → backend → (frontend + testing); başka kategori gelirse son sütuna eklenir
-    const rest = Object.keys(by).filter((c) => !["database", "backend"].includes(c));
-    document.getElementById("build-pipeline").innerHTML =
-        col(["database"]) + arrow() + col(["backend"]) + arrow() + col(rest);
+    // database → backend → (frontend + testing) → integration; bilinmeyen kategori
+    // gelirse ortadaki sütuna eklenir. Integration adımı yoksa (eski yapım) son ok çizilmez.
+    const fixed = ["database", "backend", "integration"];
+    const middle = Object.keys(by).filter((c) => !fixed.includes(c));
+    let html = col(["database"]) + arrow() + col(["backend"]) + arrow() + col(middle);
+    if (by.integration) html += arrow() + col(["integration"]);
+    const el = document.getElementById("build-pipeline");
+    // 3 sütun + 2 ok ya da (integration varsa) 4 sütun + 3 ok
+    el.classList.toggle("md:grid-cols-[1fr_auto_1fr_auto_1fr]", !by.integration);
+    el.classList.toggle("md:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr]", !!by.integration);
+    el.innerHTML = html;
 }
 
 // ====== ÜRETİLEN DOSYALAR ======

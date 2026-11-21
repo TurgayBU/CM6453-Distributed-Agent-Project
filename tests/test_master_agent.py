@@ -104,8 +104,8 @@ def test_invalid_state_cannot_be_set(agent):
 
 
 def test_categories():
-    assert set(CATEGORIES) == {"frontend", "backend", "database", "testing"}
-    assert len(CATEGORIES) == 4
+    assert set(CATEGORIES) == {"frontend", "backend", "database", "testing", "integration"}
+    assert len(CATEGORIES) == 5
 
 
 def test_dispatch_send_ve_agents_enjekte_edilir(agent):

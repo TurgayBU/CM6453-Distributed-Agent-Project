@@ -63,6 +63,16 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         # S3-07: eski veritabanına task_results / task_dependencies ve eksik sütunlar eklenir
         from migrate_task_results import migrate_database
         migrate_database(db_path, verbose=False)
+        # S4-02: 'integration' kategorisi ve Integration Agent kaydı
+        from migrate_integration import migrate_integration
+        from seed_agents import seed_agents
+        migrate_integration(db_path, verbose=False)
+        with sqlite3.connect(db_path) as conn:
+            added = seed_agents(conn)
+        if added:  # yeni eklenen ajanın (agent_ilayda) ölçülmüş puanları da yazılsın
+            from import_model_scores import import_scores
+            with contextlib.redirect_stdout(io.StringIO()):
+                import_scores()
         return "mevcut veritabanı kullanılıyor"
 
     from seed_agents import seed_agents

@@ -53,7 +53,8 @@ GECERLI = json.dumps({"tasks": [
 def test_gecerli_cevap():
     llm = SahteLLM([GECERLI])
     tasks = break_down(llm, "Kütüphane sistemi")
-    assert len(tasks) == 4
+    assert len(tasks) == 5  # S4-02: LLM'in 4 görevi + integration
+    assert tasks[-1]["category"] == "integration"
     for t in tasks:
         assert "weights" in t
         assert isinstance(t["weights"], dict)
@@ -63,13 +64,15 @@ def test_gecerli_cevap():
 def test_markdown_isaretli_cevap():
     llm = SahteLLM(["```json\n" + GECERLI + "\n```"])
     tasks = break_down(llm, "Kütüphane sistemi")
-    assert len(tasks) == 4
+    assert len(tasks) == 5  # S4-02: LLM'in 4 görevi + integration
+    assert tasks[-1]["category"] == "integration"
 
 
 def test_bozuk_json_sonra_duzgun():
     llm = SahteLLM(["bu json degil", GECERLI])
     tasks = break_down(llm, "Kütüphane sistemi")
-    assert len(tasks) == 4
+    assert len(tasks) == 5  # S4-02: LLM'in 4 görevi + integration
+    assert tasks[-1]["category"] == "integration"
     assert llm.cagri_sayisi == 2
 
 

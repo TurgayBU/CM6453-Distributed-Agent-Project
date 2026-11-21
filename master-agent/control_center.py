@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
-from shared import config  # noqa: E402
+from shared import config, protocol  # noqa: E402
 from agent_client import DispatchError, HttpAgentClient  # noqa: E402
 from agent_status import check_agent, update_status  # noqa: E402
 from distribution import distribute, handle_result as save_and_dispatch_ready  # noqa: E402
@@ -43,7 +43,7 @@ from team_pool import MEMBER_PREFIX, POOL_AGENT, TeamPool, clean_name  # noqa: E
 logger = logging.getLogger(__name__)
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
-WORKER_CATEGORIES = ("frontend", "backend", "database", "testing")
+WORKER_CATEGORIES = protocol.WORKER_CATEGORIES  # S4-02: integration dahil 5 kategori
 NETWORK_MODES = ("local", "tailscale", "team")
 TAILSCALE_RANGE = ipaddress.ip_network("100.64.0.0/10")
 
@@ -223,6 +223,12 @@ class ControlCenter:
         self._early_lock = threading.Lock()
         self._distributing = 0  # sürmekte olan dağıtım sayısı (run + bağımlı görev gönderimi)
         self._early_results: list[dict] = []
+        # S4-02: sonuçlar sırayla işlenir. Görev "done" yapılması (receive_result) ile çıktının
+        # kaydedilmesi (task_results) ayrı adımlar; iki sonuç aynı anda işlenirse biri diğerinin
+        # görevini "done" görüp çıktısı kaydedilmeden bağımlı görevi (ör. frontend + testing'i
+        # bekleyen integration) eksik dosyalarla gönderebilirdi. RLock: erken gelen sonuçlar
+        # aynı thread'de yeniden _record_result'a girer.
+        self._result_lock = threading.RLock()
         self._stop = threading.Event()
         self._poller: Optional[threading.Thread] = None
 
@@ -526,6 +532,15 @@ class ControlCenter:
             return self._record_result(message)  # bu arada kaydedilmiş olabilir
 
     def _record_result(self, message: dict) -> dict:
+        with self._result_lock:
+            info = self._record_result_locked(message)
+        # Ajanları yoklamak ağ isteğidir (uzak ajan kapalıysa her biri saniyeler sürer);
+        # kilidin dışında yapılır ki aynı anda gelen diğer sonuç beklemesin.
+        if info.get("dispatched"):
+            self.poll_once()
+        return info
+
+    def _record_result_locked(self, message: dict) -> dict:
         self._sync_pool_routing()  # ekipten gelen sonuç, ataması DB'ye yazılmadan gelmiş olabilir
         with self._connect() as conn:
             info = receive_result(conn, message)
@@ -641,8 +656,6 @@ class ControlCenter:
             else:
                 self.events.add("error", f"{item['category']} görevi gönderilemedi: {item['error']}",
                                 agent=item["agent_name"], task_id=item["task_id"])
-        if saved["dispatched"]:
-            self.poll_once()
         return saved["dispatched"]
 
     def _begin_distributing(self) -> None:

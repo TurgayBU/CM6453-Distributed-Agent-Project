@@ -126,7 +126,9 @@ def _run_tests(test_code: str, app_code: str, timeout: float = 30) -> Optional[s
     (SyntaxError, ImportError, NameError vb.) bu modele geri bildirilir.
     Sorun yoksa None, varsa kısa bir hata metni döndürür.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: Windows'ta testlerin açtığı app.db bir an daha kilitli
+    # kalabilir; silinemeyen geçici klasör hata sayılmasın.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp_path = Path(tmp)
         (tmp_path / "app.py").write_text(app_code, encoding="utf-8")
         (tmp_path / "test_app.py").write_text(test_code, encoding="utf-8")

@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MOCK_DELAY = 2.0      # sn; sahte modda panelde "Devam ediyor" görünsün
 DELIVERY_RETRIES = 5          # Master'a ulaşılamazsa kaç kez daha denensin (1+2+4+8+16 sn)
-DELIVERY_TIMEOUT = 10         # sn
+DELIVERY_TIMEOUT = 30         # sn; Master sonucu kaydedip sıradaki görevleri gönderene kadar bekler
 LLM_TIMEOUT = 300             # sn; 4 GB VRAM'li makinelerde bir cevap 30-90 sn sürebilir
 RESULT_KEYS = {"status", "files", "summary", "error", "attempts", "output"}
 

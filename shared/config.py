@@ -12,19 +12,21 @@ def _ollama_url(value: str) -> str:
     (her yerden dinle) bu bilgisayar demektir."""
     value = (value or "").strip().rstrip("/")
     if not value:
-        return "http://localhost:11434"
+        return "http://127.0.0.1:11434"
     if "://" not in value:
         value = "http://" + value
     scheme, rest = value.split("://", 1)
     host = rest.split("/", 1)[0]
     if host.startswith("0.0.0.0"):
-        host = "localhost" + host[len("0.0.0.0"):]
+        host = "127.0.0.1" + host[len("0.0.0.0"):]
     if ":" not in host.split("]")[-1]:
         host += ":11434"
     return f"{scheme}://{host}"
 
 
-# Ollama settings: varsayılan bu bilgisayar; OLLAMA_HOST ortam değişkeniyle değiştirilebilir
+# Ollama settings: varsayılan bu bilgisayar (127.0.0.1, "localhost" değil: Windows'ta localhost
+# önce IPv6 (::1) denenir; yalnızca IPv4'te dinleyen Ollama'ya her bağlantı ~2 sn gecikir);
+# OLLAMA_HOST ortam değişkeniyle değiştirilebilir
 # (ör. WSL'de Ollama Windows'taysa: export OLLAMA_HOST=http://192.168.176.1:11434)
 OLLAMA_HOST = _ollama_url(os.environ.get("OLLAMA_HOST", ""))
 DEFAULT_MODEL = "llama3.2"
@@ -66,14 +68,16 @@ GITHUB_TOPIC = "cm6453-generated"
 
 # Worker agent adresleri (S2-05 / S2-08)
 # Anahtar = agents tablosundaki agent_name, değer = ajanın agent_server.py adresi.
-# Tek bilgisayarda demo için localhost; ekipte her ajan kendi bilgisayarında
-# çalışacaksa localhost yerine o kişinin Tailscale IP'si yazılır
-# (ör. "http://100.64.12.34:8101").
+# Tek bilgisayarda demo için bu bilgisayar (127.0.0.1); ekipte her ajan kendi bilgisayarında
+# çalışacaksa o kişinin Tailscale IP'si yazılır (ör. "http://100.64.12.34:8101").
+# "localhost" yazılmaz: Windows'ta her istek önce IPv6'yı dener ve ~2 sn gecikir; panel
+# ajanları sürekli yokladığı için sonuç işleme yavaşlar (bkz. OLLAMA_HOST).
 AGENT_ENDPOINTS = {
-    "agent_melisa": "http://localhost:8101",  # frontend
-    "agent_merve": "http://localhost:8102",   # backend
-    "agent_esra": "http://localhost:8103",    # database
-    "agent_okan": "http://localhost:8104",    # testing
+    "agent_melisa": "http://127.0.0.1:8101",  # frontend
+    "agent_merve": "http://127.0.0.1:8102",   # backend
+    "agent_esra": "http://127.0.0.1:8103",    # database
+    "agent_okan": "http://127.0.0.1:8104",    # testing
+    "agent_ilayda": "http://127.0.0.1:8105",  # integration (S4-02)
 }
 
 # Ekip Tailscale ağında çalışırken (python3 start.py --tailscale) kullanılan adresler.
@@ -86,7 +90,8 @@ TAILSCALE_ENDPOINTS = {
     "agent_esra": "http://100.108.87.80:8103",     # esra              database
     # Okan'ın cihazı henüz Tailscale'de yok; o katılana kadar testing ajanı
     # paneli çalıştıran bilgisayarda başlar. Katılınca IP'sini yazın.
-    "agent_okan": "http://localhost:8104",         # testing
+    "agent_okan": "http://127.0.0.1:8104",         # testing
+    "agent_ilayda": "http://100.113.61.18:8105",   # ilayda            integration (S4-02)
 }
 
 DISPATCH_TIMEOUT = 10  # seconds, ajana görev gönderme zaman aşımı

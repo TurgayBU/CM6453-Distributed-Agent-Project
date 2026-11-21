@@ -13,7 +13,7 @@ from dispatcher import dispatch as _dispatch
 
 logger = logging.getLogger(__name__)
 
-CATEGORIES = ("frontend", "backend", "database", "testing")
+CATEGORIES = ("frontend", "backend", "database", "testing", "integration")
 
 STATES = ("idle", "planning", "dispatching", "done", "error")
 

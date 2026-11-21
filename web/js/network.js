@@ -119,7 +119,7 @@ function renderNetwork(workers) {
     renderIcons();
 }
 
-const CATEGORY_LABEL = { database: "Veritabanı", backend: "Backend", frontend: "Frontend", testing: "Test" };
+const CATEGORY_LABEL = { database: "Veritabanı", backend: "Backend", frontend: "Frontend", testing: "Test", integration: "Entegrasyon" };
 
 function renderTeamCard(card, net) {
     const pool = net.pool || { members: [], waiting: 0, active: 0 };

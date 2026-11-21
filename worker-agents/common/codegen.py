@@ -128,7 +128,9 @@ def import_check(code: str, timeout: float = 10) -> Optional[str]:
     modül seviyesinde çalışan hatalı kod) yakalar. Sorun yoksa None, varsa
     kısa bir hata metni döndürür. Kod ana süreçte çalıştırılmaz.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: Windows'ta zaman aşımında öldürülen süreç dosyayı
+    # bir an daha kilitli tutabilir; silinemeyen geçici klasör hata sayılmasın.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         path = Path(tmp) / "generated_module.py"
         path.write_text(code, encoding="utf-8")
         cmd = [sys.executable, "-I", "-c",

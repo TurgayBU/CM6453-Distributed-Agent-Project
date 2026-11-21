@@ -263,11 +263,11 @@ def test_ulasilamayan_master_anlasilir_hata():
 
 def test_ollama_adresi_ortam_degiskeninden():
     from shared.config import _ollama_url
-    assert _ollama_url("") == "http://localhost:11434"
+    assert _ollama_url("") == "http://127.0.0.1:11434"
     assert _ollama_url("http://192.168.176.1:11434") == "http://192.168.176.1:11434"
     assert _ollama_url("192.168.176.1") == "http://192.168.176.1:11434"
-    assert _ollama_url("0.0.0.0") == "http://localhost:11434"
-    assert _ollama_url("0.0.0.0:11500/") == "http://localhost:11500"
+    assert _ollama_url("0.0.0.0") == "http://127.0.0.1:11434"
+    assert _ollama_url("0.0.0.0:11500/") == "http://127.0.0.1:11500"
 
 
 def test_wslde_windows_ollamasi_bulunur(monkeypatch):

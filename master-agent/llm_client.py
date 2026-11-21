@@ -6,7 +6,7 @@ class LLMError(Exception):
 
 
 class OllamaClient:
-    def __init__(self, model, base_url="http://localhost:11434", timeout=120, think=None):
+    def __init__(self, model, base_url="http://127.0.0.1:11434", timeout=120, think=None):
         """think: False/True ise Ollama'ya "think" alanı gönderilir (qwen3.5 gibi
         düşünen modeller için); None ise hiç gönderilmez."""
         self.model = model

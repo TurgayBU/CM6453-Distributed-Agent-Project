@@ -79,6 +79,7 @@ DEFAULT_SEED_AGENTS = [
     ("agent_merve", "backend", "online", "gemma3:4b", 76, 73, 73),
     ("agent_esra", "database", "busy", "qwen2.5-coder:7b", 79, 73, 73),
     ("agent_okan", "testing", "offline", "gemma3:4b", 76, 73, 73),
+    ("agent_ilayda", "integration", "offline", "gemma3:4b", 76, 73, 73),
     ("agent_turgay", "scrum_master", "online", "qwen2.5:7b", 72, 77, 73),
 ]
 
@@ -225,7 +226,12 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self._cors()
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # İstemci cevabı beklemeden bağlantıyı kapattı (sekme kapandı, ajan zaman aşımına
+            # uğrayıp sonucu yeniden gönderecek). İşlem zaten yapıldı; hata dökümü basılmaz.
+            self.close_connection = True
 
     def _cors(self) -> None:
         # index.html başka bir sunucudan (ör. Live Server) açılırsa da çalışsın.
