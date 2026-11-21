@@ -278,10 +278,14 @@ def test_build_reports_concrete_mismatch(build):
     report = _wait_integration(db_path, projects, result["requirement_id"])
     status, summary, error = _integration_result(db_path)
     assert status == "failed" and summary == "4/5 kontrol geçti, 1 uyumsuzluk"
-    assert error == "frontend GET /api/authors çağırıyor, backend'de böyle bir endpoint yok"
+    # S4-05: hata mesajı türü ve ipucuyla birlikte kaydedilir
+    assert error.startswith("[integration_mismatch] frontend GET /api/authors çağırıyor, "
+                            "backend'de böyle bir endpoint yok")
+    assert "integration/report.md" in error
     assert "frontend GET /api/authors çağırıyor" in report
     events = [e["message"] for e in cc.events.since(0) if e["kind"] == "result"]
-    assert any("integration başarısız: frontend GET /api/authors" in m for m in events)
+    assert any("integration başarısız [integration_mismatch]: frontend GET /api/authors" in m
+               for m in events)
 
 
 def test_results_arriving_together_do_not_lose_files(build, monkeypatch):
@@ -292,9 +296,9 @@ def test_results_arriving_together_do_not_lose_files(build, monkeypatch):
     cc, db_path, files, seen, projects = build
     real = control_center.save_and_dispatch_ready
 
-    def slow_save(conn, message, send):
+    def slow_save(conn, message, send, **kwargs):  # kwargs: S4-05 fail_dependents
         time.sleep(0.3)
-        return real(conn, message, send)
+        return real(conn, message, send, **kwargs)
 
     monkeypatch.setattr(control_center, "save_and_dispatch_ready", slow_save)
     result = cc.run("Online kütüphane sistemi geliştir", mode=REAL_ROLES)

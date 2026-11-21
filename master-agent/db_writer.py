@@ -158,8 +158,10 @@ def _duration(started_at, finished_at):
 
 def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
                  error=None, attempts=None, summary=None, file_path=None,
-                 started_at=None, finished_at=None, duration_seconds=None):
+                 started_at=None, finished_at=None, duration_seconds=None,
+                 fail_dependents=True):
     """save_result'ın ayrıntılı sonuç döndüren hâli (handle_result kullanır).
+    fail_dependents=False (S4-05): görev yeniden denenecek, bağımlılar beklemeye devam eder.
     Döndürür: {"result_id", "requirement_id", "blocked": [başarısız sayılan task_id'ler]}"""
     if status not in ("done", "failed"):
         raise DBWriteError(f"Geçersiz sonuç durumu: {status!r}")
@@ -216,7 +218,8 @@ def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
         conn.execute(
             "UPDATE tasks SET status = ? WHERE id = ?", (status, tasks_row_id)
         )
-        blocked = _fail_dependents(conn, tasks_row_id) if status == "failed" else []
+        blocked = (_fail_dependents(conn, tasks_row_id)
+                   if status == "failed" and fail_dependents else [])
         conn.commit()
         return {"result_id": cur.lastrowid, "requirement_id": requirement_id,
                 "blocked": blocked}
@@ -244,7 +247,7 @@ def save_result(conn, task_uuid, agent_name, model_name, status,
                         started_at, finished_at, duration_seconds)["result_id"]
 
 
-def save_task_result(conn, message):
+def save_task_result(conn, message, fail_dependents=True):
     """S3-07: Ajandan gelen TASK_RESULT mesajını (shared.protocol) kaydeder.
     Mesajda isteğe bağlı files, model_name, attempts, summary, file_path,
     started_at, finished_at, duration_seconds da olabilir
@@ -265,6 +268,7 @@ def save_task_result(conn, message):
         started_at=msg.get("started_at"),
         finished_at=msg.get("finished_at"),
         duration_seconds=duration,
+        fail_dependents=fail_dependents,
     )
 
 

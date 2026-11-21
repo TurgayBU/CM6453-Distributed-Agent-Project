@@ -302,3 +302,48 @@ def test_ad_cakismasi_kartta_gorunur(master):
     a.poll_once()
     assert a.connected
     assert b.poll_once() is None and not b.connected and "farklı bir ad" in b.error
+
+
+def test_ekipte_gecici_hata_yeniden_denenir_ve_baska_bilgisayar_alabilir(master):
+    """S4-05 + ekip modu: Ollama'ya ulaşamayan bilgisayarın görevi (geçici hata) havuza
+    yeniden gönderilir; o an boşta olan bilgisayar alır ve zincir tamamlanır."""
+    from types import SimpleNamespace
+    center, url, db_path = master
+    center.retry_backoff = 0.1
+    calls = {"backend": 0}
+
+    def rol(category):
+        def run(t, ctx, llm):
+            if category == "backend":
+                calls["backend"] += 1
+                if calls["backend"] == 1:
+                    return {"status": "failed", "error": "Ollama'ya bağlanılamadı (connection refused)"}
+            return {"status": "done", "files": {f"{category}/x.txt": "ok"}}
+        return SimpleNamespace(run=run)
+
+    workers = [worker(url, "esra", "qwen2.5-coder:7b"), worker(url, "merve", "gemma3:4b")]
+    for w in workers:
+        w.runner.role_loader = rol
+        w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 2)
+        info = center.run("Basit bir not uygulaması", mode="ollama_yok")
+        req_id = info["requirement_id"]
+
+        def statuses():
+            with sqlite3.connect(db_path) as conn:
+                return dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
+                                         (req_id,)).fetchall())
+        assert wait_for(lambda: set(statuses().values()) == {"done"}, 40), statuses()
+        assert calls["backend"] == 2
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute(
+                """SELECT tr.dispatch_status, tr.failure_type, a.agent_name FROM task_routing tr
+                   JOIN tasks t ON t.id = tr.task_id JOIN agents a ON a.id = tr.agent_id
+                   WHERE t.requirement_id = ? AND t.category = 'backend' ORDER BY tr.id""",
+                (req_id,)).fetchall()
+        assert len(rows) == 2 and rows[0][:2] == ("failed", "llm_unreachable")
+        assert all(r[2].startswith("ekip/") for r in rows)   # sanal "ekip" değil, gerçek bilgisayar
+    finally:
+        for w in workers:
+            w.stop()
