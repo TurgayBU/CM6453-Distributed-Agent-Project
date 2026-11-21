@@ -41,9 +41,9 @@ class HttpAgentClient:
             raise DispatchError(f"{agent_name} için adres tanımlı değil (config.AGENT_ENDPOINTS)")
         return url.rstrip("/")
 
-    def send(self, target_agent: str, payload: dict) -> bool:
-        url = self.url_for(target_agent) + "/task"
-        message = protocol.make_task_assign(
+    def build_message(self, payload: dict) -> dict:
+        """dispatcher payload'ından ajana gidecek TASK_ASSIGN mesajı."""
+        return protocol.make_task_assign(
             task_id=payload["task_id"],
             category=payload["task_type"],
             title=payload.get("title") or payload["description"],
@@ -51,6 +51,10 @@ class HttpAgentClient:
             weights=payload.get("requirements") or {},
             context={**self.context, **(payload.get("context") or {})} or None,
         )
+
+    def send(self, target_agent: str, payload: dict) -> bool:
+        url = self.url_for(target_agent) + "/task"
+        message = self.build_message(payload)
         try:
             response = self._post(url, json=message, timeout=self.timeout)
         except requests.RequestException as exc:

@@ -19,6 +19,7 @@ AGENTS = {
     "agent_merve": "backend",
     "agent_esra": "database",
     "agent_okan": "testing",
+    "agent_ilayda": "integration",   # S4-02
     "agent_mahmut": "master",
 }
 

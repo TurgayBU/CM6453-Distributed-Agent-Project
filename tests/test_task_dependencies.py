@@ -66,9 +66,12 @@ def test_sira_prompt_hattiyla_ayni():
         "prompt_builder", root / "requirements-service" / "prompt_builder.py")
     pb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pb)
+    stages = {step["stage"] for step in pb.PIPELINE_ORDER}
     for step in pb.PIPELINE_ORDER:
         if step["stage"] in td.CATEGORY_DEPENDENCIES:
-            assert td.CATEGORY_DEPENDENCIES[step["stage"]] == step["depends_on"]
+            # prompt hattında testing aşaması yok; integration ayrıca testing'i de bekler
+            ours = [d for d in td.CATEGORY_DEPENDENCIES[step["stage"]] if d in stages]
+            assert ours == step["depends_on"]
 
 
 # ---------------------------------------------------------------- S3-07 doğrulama

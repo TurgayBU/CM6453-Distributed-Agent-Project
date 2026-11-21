@@ -15,8 +15,10 @@ Seçenekler:
     --fresh        Veritabanını silip sıfırdan kurar
     --port 8000    Panelin portu
     --host 0.0.0.0 Paneli ekipteki diğer bilgisayarlara (Tailscale) açar
-    --tailscale    Ajanlar ekip arkadaşlarının bilgisayarında (config.TAILSCALE_ENDPOINTS);
+    --ekip         Ekip modunda açar: görevler ekip arkadaşlarının panellerindeki
+                   "Ekibe katıl" ile eklenen bilgisayarlarda çalışır (panelden de seçilebilir);
                    panel otomatik 0.0.0.0'da açılır. Kurulum: docs/tailscale-setup.md
+    --tailscale    (eski) Ajanlar sabit adreslerde (config.TAILSCALE_ENDPOINTS, join.py)
     --no-browser   Tarayıcıyı otomatik açmaz
 """
 import argparse
@@ -61,6 +63,16 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         # S3-07: eski veritabanına task_results / task_dependencies ve eksik sütunlar eklenir
         from migrate_task_results import migrate_database
         migrate_database(db_path, verbose=False)
+        # S4-02: 'integration' kategorisi ve Integration Agent kaydı
+        from migrate_integration import migrate_integration
+        from seed_agents import seed_agents
+        migrate_integration(db_path, verbose=False)
+        with sqlite3.connect(db_path) as conn:
+            added = seed_agents(conn)
+        if added:  # yeni eklenen ajanın (agent_ilayda) ölçülmüş puanları da yazılsın
+            from import_model_scores import import_scores
+            with contextlib.redirect_stdout(io.StringIO()):
+                import_scores()
         return "mevcut veritabanı kullanılıyor"
 
     from seed_agents import seed_agents
@@ -102,9 +114,13 @@ def main(argv=None) -> None:
     parser.add_argument("--no-browser", action="store_true", help="Tarayıcıyı açma")
     parser.add_argument("--tailscale", action="store_true",
                         help="Ajanlar Tailscale'deki bilgisayarlarda (config.TAILSCALE_ENDPOINTS)")
+    parser.add_argument("--ekip", action="store_true",
+                        help="Ekip modu: görevler 'Ekibe katıl' ile eklenen bilgisayarlara gider")
     args = parser.parse_args(argv)
+    if args.ekip and args.tailscale:
+        parser.error("--ekip ve --tailscale birlikte kullanılamaz")
     endpoints = config.TAILSCALE_ENDPOINTS if args.tailscale else config.AGENT_ENDPOINTS
-    if args.tailscale and args.host == "127.0.0.1":
+    if (args.tailscale or args.ekip) and args.host == "127.0.0.1":
         args.host = "0.0.0.0"  # uzaktaki ajanlar sonuçlarını panele gönderebilsin
 
     db_path = Path(config.DB_PATH)
@@ -117,8 +133,13 @@ def main(argv=None) -> None:
     control.events.add("system", f"Sistem başlatıldı ({db_note})")
     if args.tailscale:
         print(tailscale_instructions(endpoints, args.port))
-    control.start_local_agents()
-    control.poll_once()
+    if args.ekip:
+        control.set_network("team")  # yerel ajan başlatılmaz; ekip bilgisayarları beklenir
+        print(f"Ekip modu: ekip arkadaşları kendi panellerinde 'Ekibe katıl' kartından "
+              f"Master adresi olarak http://{config.PANEL_TAILSCALE_IP}:{args.port} girer.")
+    else:
+        control.start_local_agents()
+        control.poll_once()
     control.start_polling()
 
     try:

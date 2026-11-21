@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
-from shared import config  # noqa: E402
+from shared import config, protocol  # noqa: E402
 from agent_client import DispatchError, HttpAgentClient  # noqa: E402
 from agent_status import check_agent, update_status  # noqa: E402
 from distribution import distribute, handle_result as save_and_dispatch_ready  # noqa: E402
@@ -47,12 +47,13 @@ from failure_tracking import (OfflineTracker, due_retries, fail_offline, holding
                               mark_failure_type, mark_retry_sent, retries_used, schedule_retry)
 from retry import backoff_delay  # noqa: E402
 from migrate_failure_type import add_failure_type  # noqa: E402
+from team_pool import MEMBER_PREFIX, POOL_AGENT, TeamPool, clean_name, is_pool_agent  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
-WORKER_CATEGORIES = ("frontend", "backend", "database", "testing")
-NETWORK_MODES = ("local", "tailscale")
+WORKER_CATEGORIES = protocol.WORKER_CATEGORIES  # S4-02: integration dahil 5 kategori
+NETWORK_MODES = ("local", "tailscale", "team")
 TAILSCALE_RANGE = ipaddress.ip_network("100.64.0.0/10")
 
 
@@ -155,11 +156,16 @@ class LocalAgent:
 class _LoggingClient(HttpAgentClient):
     """HttpAgentClient + her mesajı olay akışına yazar."""
 
-    def __init__(self, events: EventLog, *args, **kwargs) -> None:
+    def __init__(self, events: EventLog, *args, pool_assign: Optional[Callable] = None,
+                 **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.events = events
+        self.pool_assign = pool_assign
 
     def send(self, target_agent: str, payload: dict) -> bool:
+        if target_agent == POOL_AGENT and self.pool_assign is not None:
+            # Ekip modu: görevi o an boşta olan bilgisayara ver (yoksa sıraya koy)
+            return self.pool_assign(self.build_message(payload))
         title = payload.get("title") or payload.get("task_type")
         self.events.add("assign", f"TASK_ASSIGN → {target_agent}: {title}", agent=target_agent,
                         category=payload.get("task_type"), task_id=payload.get("task_id"))
@@ -195,6 +201,7 @@ class ControlCenter:
         self.task_timeout = task_timeout if task_timeout is not None else config.TASK_TIMEOUT
         self.network_endpoints = dict(network_endpoints or {
             "local": config.AGENT_ENDPOINTS, "tailscale": config.TAILSCALE_ENDPOINTS})
+        self.network_endpoints.setdefault("team", {})  # ekip modunda sabit ajan yok
         if network is None:
             network = "tailscale" if endpoints is not None and \
                 dict(endpoints) == dict(self.network_endpoints["tailscale"]) else "local"
@@ -205,6 +212,12 @@ class ControlCenter:
         self.extra_listeners: dict = {}
         self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
         self.github = github
+        # Ekip modu: "Ekibe katıl" ile eklenen bilgisayarlar (team_pool.py)
+        self.pool = TeamPool(on_event=lambda kind, msg, **kw: self.events.add(kind, msg, **kw))
+        self._unsynced: dict = {}          # task_id -> bilgisayar (DB'ye yazılacak atamalar)
+        self._sync_lock = threading.Lock()
+        # Bu panelin kendisi bir ekibe katıldıysa (pool_worker.py)
+        self.pool_worker = None
         self.poll_interval = poll_interval
         self.events = EventLog()
         self.local: dict[str, LocalAgent] = {}
@@ -219,6 +232,12 @@ class ControlCenter:
         self._early_lock = threading.Lock()
         self._distributing = 0  # sürmekte olan dağıtım sayısı (run + bağımlı görev gönderimi)
         self._early_results: list[dict] = []
+        # S4-02: sonuçlar sırayla işlenir. Görev "done" yapılması (receive_result) ile çıktının
+        # kaydedilmesi (task_results) ayrı adımlar; iki sonuç aynı anda işlenirse biri diğerinin
+        # görevini "done" görüp çıktısı kaydedilmeden bağımlı görevi (ör. frontend + testing'i
+        # bekleyen integration) eksik dosyalarla gönderebilirdi. RLock: erken gelen sonuçlar
+        # aynı thread'de yeniden _record_result'a girer.
+        self._result_lock = threading.RLock()
         self._stop = threading.Event()
         self._poller: Optional[threading.Thread] = None
         # S4-05: görev tutan ajan art arda 3 yoklamada çevrimdışıysa kayıp sayılır
@@ -296,6 +315,104 @@ class ControlCenter:
             info["current_task"] = tasks[0]["task_id"] if tasks else None
         return info
 
+    # ---------- ekip modu: katılan bilgisayarlar ----------
+    def _ensure_pool_agent(self, conn) -> None:
+        """Görevlerin atandığı sanal 'ekip' ajanı (agents tablosunda bir satır olmalı)."""
+        conn.execute("INSERT OR IGNORE INTO agents (agent_name, category, status, model_name) "
+                     "VALUES (?, 'master', 'online', 'ekip')", (POOL_AGENT,))
+
+    def _pool_assign(self, message: dict) -> bool:
+        """'ekip' ajanına gelen görevi o an boşta olan bilgisayara verir; yoksa sıraya koyar.
+        Bilgisayar görevi bir sonraki sorusunda (/api/pool/next) alır."""
+        title = message.get("title") or message.get("category")
+        member = self.pool.assign(message)
+        if member:
+            self.events.add("assign", f"TASK_ASSIGN → {MEMBER_PREFIX}{member}: {title}",
+                            agent=MEMBER_PREFIX + member, category=message.get("category"),
+                            task_id=message.get("task_id"))
+            self._unsynced[message["task_id"]] = member
+        else:
+            self.events.add("assign", f"{title}: ekipte boşta bilgisayar yok, görev sırada bekliyor",
+                            category=message.get("category"), task_id=message.get("task_id"))
+        return True
+
+    def _sync_pool_routing(self) -> None:
+        """Görevi alan bilgisayarı task_routing'e yazar (gösterim ve sonuç kontrolü için).
+        Görev satırı henüz yoksa (dağıtım sürüyor) sonraki çağrıda tekrar denenir."""
+        if not self._unsynced:
+            return
+        with self._sync_lock, self._connect() as conn:
+            for task_id, member in list(self._unsynced.items()):
+                row = conn.execute("SELECT id, category FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+                if row is None:
+                    continue
+                name = MEMBER_PREFIX + member
+                info = next((m for m in self.pool.snapshot()["members"] if m["name"] == member), {})
+                existing = conn.execute("SELECT id FROM agents WHERE agent_name = ?", (name,)).fetchone()
+                if existing:
+                    agent_id = existing[0]
+                    conn.execute("UPDATE agents SET model_name = ? WHERE id = ?", (info.get("model"), agent_id))
+                else:
+                    agent_id = conn.execute(
+                        "INSERT INTO agents (agent_name, category, status, model_name) VALUES (?, ?, 'online', ?)",
+                        (name, row[1], info.get("model"))).lastrowid
+                conn.execute("UPDATE task_routing SET agent_id = ? WHERE id = "
+                             "(SELECT MAX(id) FROM task_routing WHERE task_id = ?)", (agent_id, row[0]))
+                self._unsynced.pop(task_id, None)
+            conn.commit()
+
+    def pool_next(self, name: str, model: str, ip: Optional[str] = None,
+                  platform: Optional[str] = None, busy: Optional[bool] = None) -> dict:
+        """Katılan bilgisayar soruyor: 'bana iş var mı?'. Aynı zamanda varlık sinyalidir."""
+        if self.network != "team":
+            return {"team_mode": False, "task": None,
+                    "message": "Master ekip modunda değil; panelde sağ üstten 'Ekip' seçilmeli."}
+        member = self.pool.touch(name, model, ip=ip, platform=platform)
+        payload, from_queue = self.pool.next_for(member["name"], busy=busy)
+        if payload is not None and from_queue:
+            self.events.add("assign", f"TASK_ASSIGN → {MEMBER_PREFIX}{member['name']}: "
+                                      f"{payload.get('title') or payload.get('category')} (sıradan)",
+                            agent=MEMBER_PREFIX + member["name"], category=payload.get("category"),
+                            task_id=payload.get("task_id"))
+            self._unsynced[payload["task_id"]] = member["name"]
+            self._sync_pool_routing()
+        return {"team_mode": True, "name": member["name"], "agent_name": MEMBER_PREFIX + member["name"],
+                "task": payload}
+
+    def pool_leave(self, name: str) -> None:
+        self.pool.leave(name)
+
+    # ---------- bu panelin ekibe katılması (pool_worker.py) ----------
+    def join_status(self, refresh: bool = False) -> dict:
+        """'Ekibe katıl' kartı: IP, cihaz adı, Ollama modelleri (20 sn önbellek) + durum."""
+        import pool_worker
+        cached = getattr(self, "_join_defaults", None)
+        if refresh or cached is None or time.monotonic() - cached[0] > 20:
+            port = (urlparse(self.master_url).port if self.master_url else None) or 8000
+            cached = self._join_defaults = (time.monotonic(), pool_worker.join_defaults(port))
+        status = self.pool_worker.status() if self.pool_worker else {"active": False}
+        return {**cached[1], **status}
+
+    def join_team(self, master_url: str, name: str, model: str) -> dict:
+        from pool_worker import PoolWorker
+        defaults = self.join_status()  # Ollama'nın bulunduğu adres (WSL'de Windows olabilir)
+        worker = PoolWorker(master_url, name, model, events=self.events,
+                            ollama_url=defaults.get("ollama_url"))  # ValueError: eksik bilgi
+        if self.pool_worker is not None:
+            self.pool_worker.stop()
+        self.pool_worker = worker
+        self.pool_worker.start()
+        self.events.add("system", f"Bu bilgisayar ekibe katıldı: {self.pool_worker.agent_name} "
+                                  f"({model}) → {master_url}")
+        return self.join_status()
+
+    def leave_team(self) -> dict:
+        if self.pool_worker is not None:
+            self.pool_worker.stop()
+            self.events.add("system", "Bu bilgisayar ekipten ayrıldı")
+            self.pool_worker = None
+        return self.join_status()
+
     # ---------- ağ modu (yerel / Tailscale) ----------
     def _build_in_progress(self) -> bool:
         if self._distributing:
@@ -309,7 +426,7 @@ class ControlCenter:
         """Ajanların nerede çalıştığını değiştirir. Artık uzakta olan yerel ajanlar
         durdurulur, yerelde olması gerekenler başlatılır; sonra hepsi yoklanır."""
         if mode not in NETWORK_MODES:
-            raise ValueError(f"Bilinmeyen ağ modu: {mode} (local ya da tailscale)")
+            raise ValueError(f"Bilinmeyen ağ modu: {mode} (local, team ya da tailscale)")
         if mode == self.network:
             return self.network_info()
         if self._build_in_progress():
@@ -327,8 +444,14 @@ class ControlCenter:
         for name in changed:
             self.status.pop(name, None)
             self.last_seen.pop(name, None)
+        dropped = [n for n in changed if n not in new]  # ör. ekip modunda sabit ajan yok
+        if dropped:
+            with self._connect() as conn:
+                for name in dropped:
+                    update_status(conn, name, "offline")
         self.network = mode
-        label = "Tailscale (ekip bilgisayarları)" if mode == "tailscale" else "Yerel (bu bilgisayar)"
+        label = {"tailscale": "Tailscale (sabit ajan adresleri)",
+                 "team": "Ekip (katılan bilgisayarlar)"}.get(mode, "Yerel (bu bilgisayar)")
         self.events.add("system", f"Ağ modu: {label}")
         self.start_local_agents()
         self.poll_once()
@@ -355,6 +478,8 @@ class ControlCenter:
             })
         return {
             "mode": self.network,
+            "modes": ["local", "team"] + (["tailscale"] if self.network == "tailscale" else []),
+            "pool": self.pool.snapshot(),
             "tailscale_ip": detected,
             "configured_ip": config.PANEL_TAILSCALE_IP,
             "panel_url": panel_url,
@@ -490,8 +615,10 @@ class ControlCenter:
         done = []
         for item in due:
             try:
-                ok = bool(self._client_for(item["requirement_id"]).send(item["agent_name"],
-                                                                         item["payload"]))
+                # Ekip modunda görev, onu yapan bilgisayara değil yine havuza gider: o an
+                # boşta olan en uygun bilgisayar alır (kapanan bilgisayarı beklemez)
+                target = POOL_AGENT if is_pool_agent(item["agent_name"]) else item["agent_name"]
+                ok = bool(self._client_for(item["requirement_id"]).send(target, item["payload"]))
                 error = "" if ok else "Gönderim başarısız oldu"
             except Exception as exc:
                 ok, error = False, f"{item['agent_name']} ajanına ulaşılamadı: {exc}"
@@ -499,6 +626,7 @@ class ControlCenter:
                 if ok:
                     mark_retry_sent(conn, item["routing_id"])
                     conn.commit()
+                    self._sync_pool_routing()
                     self.events.add("retry", f"{item['category']} görevi {item['agent_name']} "
                                              "ajanına yeniden gönderildi",
                                     agent=item["agent_name"], task_id=item["task_id"])
@@ -556,6 +684,16 @@ class ControlCenter:
             return self._record_result(message)  # bu arada kaydedilmiş olabilir
 
     def _record_result(self, message: dict) -> dict:
+        with self._result_lock:
+            info = self._record_result_locked(message)
+        # Ajanları yoklamak ağ isteğidir (uzak ajan kapalıysa her biri saniyeler sürer);
+        # kilidin dışında yapılır ki aynı anda gelen diğer sonuç beklemesin.
+        if info.get("dispatched"):
+            self.poll_once()
+        return info
+
+    def _record_result_locked(self, message: dict) -> dict:
+        self._sync_pool_routing()  # ekipten gelen sonuç, ataması DB'ye yazılmadan gelmiş olabilir
         with self._connect() as conn:
             info = receive_result(conn, message)
         agent, category = info["agent_name"], info["category"]
@@ -568,7 +706,7 @@ class ControlCenter:
                             agent=agent, task_id=info["task_id"], status="done",
                             files=info["files"], duration_ms=info["duration_ms"])
         else:
-            failure_type = message.get("failure_type") or classify_failure(info["error"])
+            failure_type = message.get("failure_type") or classify_failure(info["error"], category)
             info["failure_type"] = failure_type
             self.events.add("result", f"TASK_RESULT ← {agent}: {category} başarısız "
                                       f"[{failure_type}]: {info['error']}",
@@ -578,6 +716,8 @@ class ControlCenter:
         # Görev bitti: ajanın gerçek durumu (kuyruk boşsa online) bir sonraki yoklamada
         # DB'ye yeniden yazılsın. DB'deki "busy" başka bir süreçten (main.py) gelmiş olabilir.
         self.status.pop(agent, None)
+        if info["recorded"] and str(agent).startswith(MEMBER_PREFIX):
+            self.pool.complete(agent, info["task_id"], info["status"] == "done")
         if info["recorded"]:
             ft = info.get("failure_type")
             row, will_retry = None, False
@@ -662,7 +802,8 @@ class ControlCenter:
     def _client_for(self, requirement_id) -> "_LoggingClient":
         client = self._clients.get(requirement_id)
         if client is None:  # ör. sistem yeniden başlatıldıktan sonra gelen sonuç
-            client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT)
+            client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
+                                    pool_assign=self._pool_assign)
         return client
 
     def _continue_chain(self, message: dict, info: dict, fail_dependents: bool = True) -> list:
@@ -674,6 +815,7 @@ class ControlCenter:
                 saved = save_and_dispatch_ready(conn, message,
                                                 send=self._client_for(info["requirement_id"]),
                                                 fail_dependents=fail_dependents)
+            self._sync_pool_routing()
         finally:
             self._finish_distributing()
         info["blocked"] = saved["blocked"]
@@ -689,8 +831,6 @@ class ControlCenter:
             else:
                 self.events.add("error", f"{item['category']} görevi gönderilemedi: {item['error']}",
                                 agent=item["agent_name"], task_id=item["task_id"])
-        if saved["dispatched"]:
-            self.poll_once()
         return saved["dispatched"]
 
     def _begin_distributing(self) -> None:
@@ -759,17 +899,30 @@ class ControlCenter:
         try:
             llm_label = "Ollama" if mode == "ollama" else "sahte LLM"
             self.events.add("run", f"Yeni gereksinim alındı ({llm_label}): {text[:80]}")
+            team = self.network == "team"
+            if team and not self.pool.has_active():
+                raise RuntimeError("Ekipte aktif bilgisayar yok. Ekip arkadaşları kendi panellerindeki "
+                                   "'Ekibe katıl' kartından modellerini seçip Aktif et'e basmalı.")
             tasks = break_down(self._make_llm(mode), text)
             self.events.add("run", f"Gereksinim {len(tasks)} alt göreve bölündü")
             # S3-05: ajan görevi çalıştırırken gereksinimi ve LLM modunu bilsin
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
-                                    context={"requirement": text, "llm": mode})
+                                    context={"requirement": text, "llm": mode},
+                                    pool_assign=self._pool_assign)
             self._begin_distributing()
             try:
                 with self._connect() as conn:
-                    result = distribute(conn, text, tasks, send=client, endpoints=self.endpoints,
-                                        config=config)
+                    if team:
+                        self._ensure_pool_agent(conn)
+                        candidates = [{"agent_id": POOL_AGENT, "category": None, "status": "online",
+                                       "skills": self.pool.best_skills()}]
+                        result = distribute(conn, text, tasks, send=client, endpoints=None,
+                                            refresh=False, config=config, agents=candidates)
+                    else:
+                        result = distribute(conn, text, tasks, send=client, endpoints=self.endpoints,
+                                            config=config)
                 self._clients[result["requirement_id"]] = client
+                self._sync_pool_routing()
             finally:
                 self._finish_distributing()
             for route in result["routes"]:
@@ -829,3 +982,6 @@ class ControlCenter:
             server.shutdown()
             server.server_close()
         self.extra_listeners.clear()
+        if self.pool_worker is not None:
+            self.pool_worker.stop()
+            self.pool_worker = None

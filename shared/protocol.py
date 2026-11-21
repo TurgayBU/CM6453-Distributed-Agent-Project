@@ -39,7 +39,7 @@ HEARTBEAT = "HEARTBEAT"
 TASK_RESULT = "TASK_RESULT"
 
 MESSAGE_TYPES = (TASK_ASSIGN, TASK_ACK, HEARTBEAT, TASK_RESULT)
-WORKER_CATEGORIES = ("frontend", "backend", "database", "testing")
+WORKER_CATEGORIES = ("frontend", "backend", "database", "testing", "integration")
 AGENT_STATUSES = ("online", "busy", "offline")
 RESULT_STATUSES = ("done", "failed")
 

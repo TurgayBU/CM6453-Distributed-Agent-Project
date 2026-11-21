@@ -238,7 +238,10 @@ def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optio
     if not list_paths:
         return "ENDPOINTS içinde parametresiz bir GET endpoint'i yok (ör. GET /api/books)"
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # Windows'ta venv'in python.exe'si gerçek yorumlayıcıyı alt süreç olarak başlatır;
+    # kill() sonrası o süreç app.db'yi bir an daha açık tutabilir ve klasör silinemez
+    # (WinError 32). Silinemeyen geçici klasör sonucu etkilemesin.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         app = Path(tmp) / "app.py"
         app.write_text(code, encoding="utf-8")
         port = _free_port()

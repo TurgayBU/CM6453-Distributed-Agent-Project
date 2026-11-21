@@ -6,7 +6,11 @@ context) ve S2-06'nın güncellediği `status` alanı, agent_selector'ın
 beklediği formata çevrilir. Böylece seçim artık kod içindeki sabit
 AGENT_PROFILES listesine değil gerçek ölçüm sonuçlarına dayanır.
 """
-WORKER_CATEGORIES = ("frontend", "backend", "database", "testing")
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from shared.protocol import WORKER_CATEGORIES  # noqa: E402  (S4-02: integration dahil)
 
 
 def load_worker_agents(conn) -> list[dict]:

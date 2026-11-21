@@ -34,3 +34,11 @@ def test_gecici_hatalar():
 
 def test_ipucu_var():
     assert "ollama pull" in hint_for(MODEL_MISSING)
+
+
+def test_integration_uyumsuzlugu_rol_hatasi_sayilmaz():
+    from failure_types import INTEGRATION_MISMATCH, ROLE_ERROR, TIMEOUT, classify_failure
+    msg = "frontend GET /api/authors çağırıyor, backend'de böyle bir endpoint yok"
+    assert classify_failure(msg, "integration") == INTEGRATION_MISMATCH
+    assert classify_failure(msg) == ROLE_ERROR
+    assert classify_failure("zaman aşımı", "integration") == TIMEOUT

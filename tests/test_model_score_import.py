@@ -38,6 +38,7 @@ def test_database(tmp_path, monkeypatch):
             ("agent_melisa", "backend"),
             ("agent_okan", "testing"),
             ("agent_merve", "frontend"),
+            ("agent_ilayda", "integration"),
             ("agent_mahmut", "master"),
             ("agent_turgay", "scrum_master"),
         ]
@@ -122,5 +123,5 @@ def test_import_can_run_twice(test_database):
             """
         ).fetchone()[0]
 
-    assert count == 6
-    assert scored == 5
+    assert count == 7
+    assert scored == 6

@@ -4,6 +4,7 @@ VALIDATION_FAILED = "validation_failed"
 TIMEOUT = "timeout"
 AGENT_OFFLINE = "agent_offline"
 ROLE_ERROR = "role_error"
+INTEGRATION_MISMATCH = "integration_mismatch"  # S4-02: parçalar birbirine uymuyor
 
 TRANSIENT = (LLM_UNREACHABLE, AGENT_OFFLINE, TIMEOUT)
 
@@ -14,10 +15,21 @@ HINTS = {
     TIMEOUT: "Ajandan zamanında sonuç gelmedi: ajan yavaş ya da kapalı olabilir.",
     AGENT_OFFLINE: "Ajan görev sırasında kapandı: ajanın bilgisayarını kontrol edin.",
     ROLE_ERROR: "Ajanın rol kodunda beklenmeyen hata: ajan loglarına bakın.",
+    INTEGRATION_MISMATCH: "Üretilen parçalar birbirine uymuyor: ayrıntılar projedeki "
+                          "integration/report.md raporunda.",
 }
 
 
-def classify_failure(error):
+def classify_failure(error, category=None):
+    result = _classify(error)
+    # Integration Agent'ın "başarısız" sonucu çoğunlukla bulduğu uyumsuzluklardır (ör.
+    # "frontend GET /api/authors çağırıyor, backend'de böyle bir endpoint yok"); rol hatası değil
+    if category == "integration" and result == ROLE_ERROR:
+        return INTEGRATION_MISMATCH
+    return result
+
+
+def _classify(error):
     text = str(error).lower()
     # Rollerin "N denemede geçerli kod üretilemedi; son sebep: ..." mesajı önce bakılır:
     # son sebep "connection refused" ya da "timeout" içerebilir ama bu üretilen kodun
