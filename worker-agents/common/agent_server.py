@@ -199,6 +199,7 @@ class HeartbeatSender:
         self.interval = interval
         self._post = post
         self._stop = threading.Event()
+        self._connected: Optional[bool] = None  # uyarıyı yalnızca durum değişince yaz
 
     def send_once(self) -> bool:
         post = self._post
@@ -208,10 +209,20 @@ class HeartbeatSender:
         try:
             r = post(self.url, json={"agent_name": self.agent.name, "status": self.agent.status},
                      timeout=5)
-            return 200 <= r.status_code < 300
+            sent = 200 <= r.status_code < 300
+            reason = f"HTTP {r.status_code}"
         except Exception as exc:  # Master kapalıysa ajan çalışmaya devam etsin
-            logger.warning("Heartbeat gönderilemedi: %s", exc)
-            return False
+            sent = False
+            text = str(exc)
+            reason = ("bağlantı reddedildi: panel açık değil ya da Tailscale modunda değil"
+                      if "refused" in text.lower() else text[:160])
+        if sent and self._connected is not True:
+            logger.warning("Panele bağlandı: %s", self.url.rsplit("/api/", 1)[0])
+        elif not sent and self._connected is not False:
+            logger.warning("Panele ulaşılamıyor (%s). Ajan çalışmaya devam ediyor, "
+                           "panel açılınca kendiliğinden bağlanır.", reason)
+        self._connected = sent
+        return sent
 
     def start(self) -> threading.Thread:
         def loop():
@@ -254,6 +265,20 @@ def main(argv=None) -> None:
     else:
         print("Uyarı: --master-url verilmedi; görev sonuçları Master'a gönderilmeyecek "
               "(GET /results ile görülebilir).")
+    if args.ollama == config.OLLAMA_HOST and args.model:
+        # Elle başlatmada da Ollama'yı bul: WSL'de Ollama Windows'ta olabilir
+        from pool_worker import find_ollama
+        found, models = find_ollama()
+        if models is None:
+            print(f"Uyarı: Ollama'ya ulaşılamadı ({args.ollama}). Görevler LLM çağrısında hata "
+                  "verir. Ollama'yı açın; WSL'de Ollama Windows'taysa: "
+                  "export OLLAMA_HOST=http://<windows-ip>:11434")
+        else:
+            if found != args.ollama:
+                print(f"Ollama bu adreste bulundu: {found}")
+            args.ollama = found
+            if args.model not in models and f"{args.model}:latest" not in models:
+                print(f"Uyarı: {args.model} modeli Ollama'da yok. İndirin: ollama pull {args.model}")
     runner = TaskRunner(agent, master_url=args.master_url,
                         llm_factory=ollama_llm_factory(args.ollama))
     runner.start()

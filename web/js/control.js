@@ -91,10 +91,15 @@ function renderSystemStrip(agents) {
     const workers = (agents || window.LAST_AGENTS || []).filter((a) => a.endpoint);
     const up = workers.filter((a) => a.status !== "offline").length;
     const llm = systemInfo.llm || {};
+    const net = systemInfo.network || {};
+    const pool = net.pool || {};
+    const agentChip = net.mode === "team"
+        ? chip(pool.active > 0 ? true : false, "users", `Ekip: ${pool.active || 0} bilgisayar bağlı`)
+        : chip(workers.length > 0 && up === workers.length ? true : (up === 0 ? false : null),
+            "bot", `Ajanlar: ${up}/${workers.length} ayakta`);
     strip.innerHTML = [
         chip(true, "server", "Panel çalışıyor"),
-        chip(workers.length > 0 && up === workers.length ? true : (up === 0 ? false : null),
-            "bot", `Ajanlar: ${up}/${workers.length} ayakta`),
+        agentChip,
         chip(llm.ollama ? true : null, "brain",
             llm.ollama ? `Ollama hazır (${llm.model})` : "Ollama kapalı · sahte LLM kullanılır",
             llm.ollama ? "" : "Gerçek LLM için Ollama'yı açın ve modeli indirin: ollama pull " + (llm.model || "")),

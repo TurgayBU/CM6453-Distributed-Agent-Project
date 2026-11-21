@@ -242,6 +242,11 @@
                                 class="net-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors">
                             <i data-lucide="laptop" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Yerel</span>
                         </button>
+                        <button data-mode="team" role="radio" onclick="setNetworkMode('team')"
+                                title="Görevler, 'Ekibe katıl' ile eklenen bilgisayarlarda çalışır"
+                                class="net-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors">
+                            <i data-lucide="users" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Ekip</span>
+                        </button>
                         <button data-mode="tailscale" role="radio" onclick="setNetworkMode('tailscale')"
                                 title="Ajanlar ekip arkadaşlarının bilgisayarlarında (Tailscale)"
                                 class="net-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors">
@@ -284,6 +289,9 @@
 
             <!-- Tailscale modunda: uzak ajanlar ve sahiplerinin çalıştıracağı komutlar (network.js) -->
             <div id="network-card" class="hidden glass-card rounded-xl p-5 sm:p-6 mb-8"></div>
+
+            <!-- Ekibe katıl: bu bilgisayarı bir Master'ın ekibine ekler (join.js) -->
+            <div id="join-card" class="hidden glass-card rounded-xl p-5 sm:p-6 mb-8"></div>
 
             <!-- Görev ver + Mesaj akışı -->
             <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-8">
@@ -522,6 +530,7 @@
     <script src="js/control.js"></script>
     <script src="js/progress.js"></script>
     <script src="js/network.js"></script>
+    <script src="js/join.js"></script>
     <script src="js/github.js"></script>
 
     <!-- GitHub giriş penceresi (github.js) -->

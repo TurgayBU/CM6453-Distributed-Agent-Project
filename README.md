@@ -63,8 +63,13 @@ Sonrası panelden yapılır, terminali takip etmek gerekmez:
 | `--fresh` | Veritabanını silip sıfırdan kurar |
 | `--port 8080` | Paneli başka portta açar |
 | `--host 0.0.0.0` | Paneli ekipteki diğer bilgisayarlara (Tailscale) açar |
-| `--tailscale` | Ajanlar ekip arkadaşlarının bilgisayarında çalışır (`config.TAILSCALE_ENDPOINTS`); panel otomatik `0.0.0.0`'da açılır ve her ajan sahibinin çalıştıracağı komutu yazdırır |
+| `--ekip` | Ekip modunda açar (panelin sağ üstündeki **Ekip** düğmesiyle aynı): görevler ekip arkadaşlarının "Ekibe katıl" ile eklediği bilgisayarlarda çalışır |
+| `--tailscale` | (eski yöntem) Ajanlar ekip arkadaşlarının bilgisayarında çalışır (`config.TAILSCALE_ENDPOINTS`); panel otomatik `0.0.0.0`'da açılır ve her ajan sahibinin çalıştıracağı komutu yazdırır |
 | `--no-browser` | Tarayıcıyı otomatik açmaz |
+
+**Ekip modu (önerilen):** Her ekip arkadaşı projeyi kendi bilgisayarında `python3 start.py` ile açar, paneldeki **Ekibe katıl** kartında Tailscale IP'sini ve cihaz adını görür, Ollama'daki modellerinden birini seçip **Aktif et**'e basar. Master'ın panelinde (sağ üstte **Ekip** seçili) bilgisayarı birkaç saniye içinde belirir. Master Agent gereksinimi böler ve her alt görevi o an boşta olan, modeli o işe en uygun bilgisayara verir; boşta bilgisayar yoksa görev sırada bekler, bağlantısı kopan bilgisayarın görevi başka bilgisayara geçer. Bağlantıyı katılan bilgisayar açar ("iş var mı?" diye sorar), bu yüzden WSL/güvenlik duvarı ayarı gerekmez.
+
+Eski yöntem, sabit ajan adresleriyle: `python3 join.py` (ajanı Tailscale adresinden bulur, WSL/Ollama/model/panel ayarlarını kontrol eder ve başlatır; `--kisayol` masaüstüne çift tıklanan kısayol koyar).
 
 Ajan adresleri `shared/config.py`'den okunur: varsayılan `AGENT_ENDPOINTS` (hepsi `localhost`, tek bilgisayar), `--tailscale` ile `TAILSCALE_ENDPOINTS`. `localhost` olanlar bu bilgisayarda başlatılır; diğerleri uzak ajan olarak izlenir. Dağıtık kurulum: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 

@@ -4,6 +4,47 @@ Bu yönerge, sistemi ekibin bilgisayarlarına dağıtarak çalıştırmak içind
 
 Tek bilgisayarda deneme yapmak için bunların hiçbiri gerekmez; `python3 start.py` yeterli.
 
+## Ekip modu (önerilen)
+
+Herkes projeyi kendi bilgisayarında açar ve tek düğmeyle Master'ın ekibine katılır. Sabit ajan adı, port, `join.py`, `tailscale serve` gerekmez.
+
+**Master (Turgay):**
+
+1. `python3 start.py` ile paneli açın, sağ üstten **Ekip**'i seçin (ya da doğrudan `python3 start.py --ekip`).
+2. Panel bu bilgisayarın Tailscale IP'sinde de dinlemeye başlar. "Ekip bilgisayarları" kartında Master adresi görünür (ör. `http://100.76.63.71:8000`).
+
+**Ekip arkadaşları (Esra, Merve, Melisa, Okan, …):**
+
+1. Tailscale açık ve bağlı olsun, Ollama çalışsın (en az bir model indirilmiş olsun: ör. `ollama pull qwen2.5-coder:7b`).
+2. Proje klasöründe `python3 start.py` (Windows'ta `python start.py`). Panel kendi bilgisayarınızda açılır.
+3. **Ekibe katıl** kartında Tailscale IP'nizi ve cihaz adınızı görürsünüz. Master adresi hazır gelir (`http://100.76.63.71:8000`). Ollama'daki modellerinizden birini seçip **Aktif et**'e basın.
+4. Kartta "Master'a bağlı" yazar. Master'ın panelinde bilgisayarınız birkaç saniye içinde belirir.
+
+**Görevler nasıl dağılır:** Master Agent gereksinimi alt görevlere böler (veritabanı → backend → frontend/test sırası korunur). Her alt görev, o an **boşta** olan bilgisayarlar arasından modeli o işin yetenek ağırlıklarına (kodlama/akıl yürütme/bağlam, Sprint 2 ölçümleri) en uygun olana verilir. Boşta bilgisayar yoksa görev sırada bekler ve ilk boşalan bilgisayar alır. Bir bilgisayar 15 saniye boyunca sormazsa (kapandı, uyudu, Tailscale koptu) elindeki görev başka bilgisayara geçer.
+
+```
+Ekip arkadaşı (ör. esra)                         Master (100.76.63.71:8000)
+  POST /api/pool/next  ── 2 sn'de bir ──▶       "buradayım, bana iş var mı?"
+                       ◀── TASK_ASSIGN ──        boşta + en uygun modelse görev
+  kendi Ollama'sıyla rolü çalıştırır
+  POST /api/results    ── TASK_RESULT ──▶       sonuç kaydedilir, sıradaki görevler açılır
+```
+
+Bağlantıyı her zaman katılan bilgisayar açar; Master'ın ona bağlanması gerekmez. Bu yüzden WSL, Windows güvenlik duvarı ya da `tailscale serve` ayarı gerekmez. Ollama da dışarı açılmaz.
+
+**Tek başına denemek:** Master paneli ekip modunda açıkken ayrı bir terminalde `python3 ekip_deneme.py` çalıştırın. Bu bilgisayarda 3 "ekip arkadaşı" (deneme-esra, deneme-merve, deneme-okan) katılır; panelde belirirler, görevleri bu bilgisayarın Ollama'sıyla yaparlar. `--tailscale` ile Master'a Tailscale adresinden bağlanırlar (ağ yolu da denenmiş olur), `--kisi 2` ile kişi sayısı, `--model` ile model seçilir.
+
+**Sorun giderme (ekip modu):**
+
+- *"Master'a bağlanılamadı: panel kapalı ya da ekip modunda değil"*: Master'ın paneli açık mı, sağ üstte **Ekip** seçili mi?
+- *"Master cevap vermedi"*: iki bilgisayarda da Tailscale bağlı mı? Tarayıcıda `http://100.76.63.71:8000` açılıyor mu?
+- *"Ollama'ya ulaşılamadı"*: Ollama uygulamasını açıp karttaki **yenileyin** bağlantısına basın. WSL'de çalışıp Ollama Windows'taysa panel Windows'un adresini (ör. `192.168.176.1`) kendisi dener; bunun için Windows'ta Ollama'nın `OLLAMA_HOST=0.0.0.0` ile dışarı açık olması gerekir. Adres farklıysa WSL terminalinde `export OLLAMA_HOST=http://<windows-ip>:11434` yazıp paneli o terminalden başlatın (`curl http://<windows-ip>:11434/api/tags` ile kontrol edilebilir).
+- Master'da **Görevleri dağıt** "Ekipte aktif bilgisayar yok" diyorsa henüz kimse **Aktif et**'e basmamıştır.
+
+---
+
+Aşağıdaki bölümler **eski yöntem** içindir: her ajan sabit bir adreste ve portta, `join.py` ile (`start.py --tailscale`).
+
 ## Kim nerede çalışıyor
 
 | Cihaz (Tailscale) | IP | Ne çalışıyor | Port | Model |
@@ -61,22 +102,37 @@ Ollama'yı dışarı açmaya gerek yok; her ajan kendi bilgisayarındaki Ollama'
 
 ## 2. Ajan sahipleri: ajanı başlatın
 
-Kendi satırınızı çalıştırın. Terminal açık kaldığı sürece ajan çalışır, kapatmak için `Ctrl+C`.
+Proje klasöründe (sanal ortam açıkken) tek komut:
 
-**Esra** (database):
 ```bash
-python3 worker-agents/common/agent_server.py --name agent_esra --category database --port 8103 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+python3 join.py
 ```
 
-**Merve** (backend):
+`join.py` sırasıyla şunları yapar, sonra ajanı başlatır:
+
+- **Ajanını bulur:** Tailscale adresinden hangi ajanın sahibi olduğunu anlar. Bulamazsa sorar ve seçimini hatırlar.
+- **WSL ayarı:** WSL içindeysen Windows'taki Tailscale'e "bu porta gelenleri WSL'e ilet" ayarını kendisi yapar (`tailscale serve`).
+- **Ollama:** çalışıyor mu, ajanın modeli indirilmiş mi bakar; model yoksa indirir.
+- **Panel:** ulaşılabiliyor mu bakar. Panel kapalıysa nedenini söyler, ajanı yine de başlatır; panel açılınca ajan kendiliğinden bağlanır.
+
+Terminal açık kaldığı sürece ajan çalışır, kapatmak için `Ctrl+C`.
+
+**Çift tıklamayla başlatmak için** bir kere şunu çalıştır:
+
 ```bash
-python3 worker-agents/common/agent_server.py --name agent_merve --category backend --port 8102 --model gemma3:4b --master-url http://100.76.63.71:8000
+python3 join.py --kisayol
 ```
 
-**Melisa** (frontend):
-```bash
-python3 worker-agents/common/agent_server.py --name agent_melisa --category frontend --port 8101 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
-```
+Masaüstüne bir kısayol konur:
+
+| Sistem | Kısayol |
+|---|---|
+| Windows / WSL | `CM6453 Ajan.bat` |
+| macOS | `CM6453 Ajan.command` |
+
+Bundan sonra ajanı başlatmak için ona çift tıklaman yeterli.
+
+Yalnızca kontrol etmek için (ajanı başlatmadan): `python3 join.py --kontrol`.
 
 **İlayda** (integration, S4-02):
 ```bash
@@ -86,7 +142,24 @@ Integration ajanı yapımın son adımıdır: diğer dört ajanın dosyalarını
 
 Windows'ta `python3` yerine `python` yazın.
 
-`--model` unutulmasın: sahte LLM modunda fark etmez, ama gerçek modda model verilmeyen ajan görevi "ajanın modeli tanımlı değil" hatasıyla başarısız sayar.
+**WSL kullananlar için:** Tailscale Windows'ta, ajan WSL'de çalışıyorsa panel ajana doğrudan ulaşamaz. `join.py` bunu Windows'taki `tailscale.exe` ile kendisi çözer. Çözemezse ekrana Windows PowerShell'de çalıştırılacak tek satırı yazar:
+
+```powershell
+tailscale serve --bg --tcp 8103 tcp://localhost:8103
+```
+
+Komuttaki port senin ajanının portu olmalı. Ollama Windows'ta kuruluysa WSL'den erişilebilmesi için Windows'ta `OLLAMA_HOST=0.0.0.0` ayarlanmalı ya da Ollama WSL'e kurulmalı; `join.py` hangisinin gerektiğini söyler.
+
+<details>
+<summary>Elle başlatma komutları (join.py olmadan)</summary>
+
+```bash
+python3 worker-agents/common/agent_server.py --name agent_esra --category database --port 8103 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+python3 worker-agents/common/agent_server.py --name agent_merve --category backend --port 8102 --model gemma3:4b --master-url http://100.76.63.71:8000
+python3 worker-agents/common/agent_server.py --name agent_melisa --category frontend --port 8101 --model qwen2.5-coder:7b --master-url http://100.76.63.71:8000
+```
+
+</details>
 
 İlk çalıştırmada işletim sistemi ağ izni isteyebilir:
 - **macOS:** "Python gelen bağlantıları kabul etsin mi?" → **İzin Ver**
@@ -100,7 +173,7 @@ python3 start.py --tailscale
 
 Terminal, ekip arkadaşlarının çalıştırması gereken komutları da yazdırır. Panel `http://localhost:8000` adresinde açılır.
 
-**Panelden geçiş:** `python3 start.py` ile normal başlattıysanız, sağ üstteki **Yerel / Tailscale** düğmesiyle yeniden başlatmadan geçebilirsiniz.
+**Panelden geçiş:** `python3 start.py --tailscale` ile başlattıysanız sağ üstteki **Yerel / Tailscale** düğmesiyle yeniden başlatmadan geçebilirsiniz.
 
 - **Tailscale'e geçince:**
   - Uzaktaki ajanlar bu bilgisayarda durdurulur.
