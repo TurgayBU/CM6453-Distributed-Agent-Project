@@ -347,3 +347,62 @@ def test_ekipte_gecici_hata_yeniden_denenir_ve_baska_bilgisayar_alabilir(master)
     finally:
         for w in workers:
             w.stop()
+
+
+def test_ekipte_kod_incelemesi_ve_geri_gonderme(master):
+    """S4-04 + ekip modu: incelemeler de havuza gider; ciddi sorun bulunan görev yorumlarla
+    yeniden havuza gider, düzeltilip tekrar incelenir ve yapım tamamlanır."""
+    from types import SimpleNamespace
+    center, url, db_path = master
+    seen = {"backend": 0, "reviews": 0, "feedback": None}
+
+    def rol(category):
+        def run(t, ctx, llm):
+            if category == "review":
+                seen["reviews"] += 1
+                bad = ("backend/app.py" in str(t) + str(ctx)) and seen["backend"] == 1
+                if bad:
+                    return {"status": "done", "summary": "1 ciddi sorun",
+                            "files": {"review/backend.md": "# SQL injection"},
+                            # rolün ek alanları TASK_RESULT.details'e gider
+                            "verdict": "changes_requested", "serious": 1,
+                            "feedback": "backend/app.py:3 SQL injection: ? kullanın"}
+                return {"status": "done", "summary": "Onaylandı",
+                        "files": {"review/x.md": "ok"}, "verdict": "approved", "serious": 0}
+            if category == "backend":
+                seen["backend"] += 1
+                if seen["backend"] == 2:
+                    seen["feedback"] = t.get("description", "")
+            return {"status": "done", "files": {f"{category}/app.py" if category == "backend"
+                                                else f"{category}/x.txt": "ok"}}
+        return SimpleNamespace(run=run)
+
+    workers = [worker(url, "esra", "qwen2.5-coder:7b"), worker(url, "melisa", "qwen2.5-coder:7b")]
+    for w in workers:
+        w.runner.role_loader = rol
+        w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 2)
+        req_id = center.run("Basit bir not uygulaması", mode="ollama_yok")["requirement_id"]
+
+        def statuses():
+            with sqlite3.connect(db_path) as conn:
+                return dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
+                                         (req_id,)).fetchall())
+        assert wait_for(lambda: set(statuses().values()) == {"done"}, 60), statuses()
+        assert seen["backend"] == 2 and "SQL injection" in (seen["feedback"] or "")
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute(
+                """SELECT t.category, r.status, r.agent_name FROM code_reviews r
+                   JOIN tasks t ON t.id = r.task_id WHERE t.requirement_id = ? ORDER BY r.id""",
+                (req_id,)).fetchall()
+        backend = [r[1] for r in rows if r[0] == "backend"]
+        assert backend == ["changes_requested", "approved"], rows
+        assert {r[0] for r in rows} == {"database", "backend", "frontend", "testing"}
+        assert all(r[2].startswith("ekip/") for r in rows), rows   # incelemeyi yapan bilgisayar
+        assert not center._unsynced                                # takılı kalan atama yok
+        # 5 görev + 1 düzeltme + 5 inceleme (4 + backend tekrar)
+        assert sum(m["done"] for m in center.pool.snapshot()["members"]) == 5 + 1 + 5
+    finally:
+        for w in workers:
+            w.stop()
