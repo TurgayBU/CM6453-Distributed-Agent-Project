@@ -82,6 +82,7 @@ AGENT_ENDPOINTS = {
     "agent_esra": "http://127.0.0.1:8103",    # database
     "agent_okan": "http://127.0.0.1:8104",    # testing
     "agent_ilayda": "http://127.0.0.1:8105",  # integration (S4-02)
+    "agent_melisa_review": "http://127.0.0.1:8106",  # code review (S4-04)
 }
 
 # Ekip Tailscale ağında çalışırken (python3 start.py --tailscale) kullanılan adresler.
@@ -96,6 +97,7 @@ TAILSCALE_ENDPOINTS = {
     # paneli çalıştıran bilgisayarda başlar. Katılınca IP'sini yazın.
     "agent_okan": "http://127.0.0.1:8104",         # testing
     "agent_ilayda": "http://100.113.61.18:8105",   # ilayda            integration (S4-02)
+    "agent_melisa_review": "http://100.99.166.16:8106",  # agent-melisa  code review (S4-04)
 }
 
 DISPATCH_TIMEOUT = 10  # seconds, ajana görev gönderme zaman aşımı
@@ -103,3 +105,12 @@ DISPATCH_TIMEOUT = 10  # seconds, ajana görev gönderme zaman aşımı
 # S3-07: görev bağımlılıkları. True ise bağımlı görev (ör. backend), bağımlı
 # olduğu görev (ör. database) "done" olarak kaydedilmeden ajana gönderilmez.
 ENFORCE_TASK_DEPENDENCIES = True
+
+# S4-04: Code Review Agent. Bu adımların çıktısı, bağımlı görevler çalışmadan önce
+# incelenir. Ciddi sorun bulunursa görev, yorumlarla birlikte kodu yazan ajana geri
+# gönderilir; en fazla REVIEW_MAX_ROUNDS kez. Hak bitince görev sorunlar raporlanarak
+# kabul edilir (yapım durmaz). Review ajanı yoksa / kapalıysa inceleme atlanır.
+CODE_REVIEW_ENABLED = True
+REVIEW_CATEGORIES = ("database", "backend", "frontend", "testing")
+REVIEW_MAX_ROUNDS = 2       # kodu yazan ajana en fazla kaç kez geri gönderilir
+REVIEW_TIMEOUT = 600        # sn; inceleme sonucu gelmezse görev incelenmeden kabul edilir
