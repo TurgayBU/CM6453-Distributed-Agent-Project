@@ -91,10 +91,12 @@ def _routing_history(conn, row_id: int, routing_cols: set[str]):
         for r in rows
     ]
     reassigned_from = None
+    reassigned_to = None
     for idx, r in enumerate(rows):
         if (r[3] == "reassign") or (idx > 0 and r[0] != rows[idx - 1][0]):
             reassigned_from = r[5] or (rows[idx - 1][0] if idx > 0 else None)
-    return history, reassigned_from
+            reassigned_to = r[0]
+    return history, reassigned_from, reassigned_to
 
 
 def requirement_progress(conn, requirement_id: Optional[int] = None,
@@ -155,7 +157,7 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
                            if category_by_row[r] == c)]
 
         started = _parse(sent_at) if dispatch == "sent" else None
-        history, reassigned_from = _routing_history(conn, row_id, routing_cols)
+        history, reassigned_from, reassigned_to = _routing_history(conn, row_id, routing_cols)
         step = {
             "task_id": task_id,
             "category": category,
@@ -166,6 +168,7 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
             "agent": agent if dispatch in ("sent", "pending") else None,
             "model": model,
             "reassigned_from": reassigned_from,
+            "reassigned_to": reassigned_to,
             "history": history,
             "depends_on": depends_on,
             "waiting_for": waiting_for,

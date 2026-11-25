@@ -331,6 +331,18 @@ class ControlCenter:
         conn.execute("INSERT OR IGNORE INTO agents (agent_name, category, status, model_name) "
                      "VALUES (?, 'master', 'online', 'ekip')", (POOL_AGENT,))
 
+    def _emit_pool_reassign(self, message: dict, member: str) -> None:
+        reassigned_from = (message.get("context") or {}).get("reassigned_from")
+        if not reassigned_from:
+            return
+        to_agent = MEMBER_PREFIX + member
+        self.events.add(
+            "reassign",
+            f"{message.get('category')} görevi {reassigned_from}'den {to_agent}'a aktarıldı",
+            agent=to_agent, from_agent=reassigned_from, to_agent=to_agent,
+            task_id=message.get("task_id"),
+        )
+
     def _pool_assign(self, message: dict) -> bool:
         """'ekip' ajanına gelen görevi o an boşta olan bilgisayara verir; yoksa sıraya koyar.
         Bilgisayar görevi bir sonraki sorusunda (/api/pool/next) alır."""
@@ -340,6 +352,7 @@ class ControlCenter:
             self.events.add("assign", f"TASK_ASSIGN → {MEMBER_PREFIX}{member}: {title}",
                             agent=MEMBER_PREFIX + member, category=message.get("category"),
                             task_id=message.get("task_id"))
+            self._emit_pool_reassign(message, member)
             self._unsynced[message["task_id"]] = member
         else:
             self.events.add("assign", f"{title}: ekipte boşta bilgisayar yok, görev sırada bekliyor",
@@ -384,6 +397,7 @@ class ControlCenter:
                                       f"{payload.get('title') or payload.get('category')} (sıradan)",
                             agent=MEMBER_PREFIX + member["name"], category=payload.get("category"),
                             task_id=payload.get("task_id"))
+            self._emit_pool_reassign(payload, member["name"])
             self._unsynced[payload["task_id"]] = member["name"]
             self._sync_pool_routing()
         return {"team_mode": True, "name": member["name"], "agent_name": MEMBER_PREFIX + member["name"],
@@ -712,10 +726,14 @@ class ControlCenter:
     def _report_failure(self, category, failure_type, hint, recovery, blocked, agent, task_id) -> None:
         if recovery and recovery.get("kind") == "reassign":
             to_agent = recovery["to_agent"]
+            if to_agent == POOL_AGENT:
+                msg = (f"{category} görevi {agent} bilgisayarından başka ekip bilgisayarına "
+                       f"aktarılıyor [{failure_type}] ({recovery['no']}/{recovery['max']}) — {hint}")
+            else:
+                msg = (f"{category} görevi {agent}'den {to_agent}'a aktarıldı [{failure_type}] "
+                       f"({recovery['no']}/{recovery['max']}) — {hint}")
             self.events.add(
-                "reassign",
-                f"{category} görevi {agent}'den {to_agent}'a aktarıldı [{failure_type}] "
-                f"({recovery['no']}/{recovery['max']}) — {hint}",
+                "reassign", msg,
                 agent=to_agent, from_agent=agent, to_agent=to_agent,
                 task_id=task_id, failure_type=failure_type, hint=hint,
             )
@@ -844,8 +862,9 @@ class ControlCenter:
     def _record_result(self, message: dict) -> dict:
         with self._result_lock:
             info = self._record_result_locked(message)
-        # Aktarılan görev hemen yeni ajana gönderilir (yoklama aralığını beklemez).
-        if info.get("reassign"):
+        # Aktarılan görev (sonuç hatası veya bağımlı görev gönderim hatası) hemen gönderilir.
+        has_reassigned_dep = any(d.get("reassigned") for d in (info.get("dispatched") or []))
+        if info.get("reassign") or has_reassigned_dep:
             self.process_retries()
         # Ajanları yoklamak ağ isteğidir (uzak ajan kapalıysa her biri saniyeler sürer);
         # kilidin dışında yapılır ki aynı anda gelen diğer sonuç beklemesin.
@@ -977,7 +996,8 @@ class ControlCenter:
             with self._connect() as conn:
                 saved = save_and_dispatch_ready(conn, message,
                                                 send=self._client_for(info["requirement_id"]),
-                                                fail_dependents=fail_dependents)
+                                                fail_dependents=fail_dependents,
+                                                fail_on_dispatch_error=False)
             self._sync_pool_routing()
         finally:
             self._finish_distributing()
@@ -991,9 +1011,27 @@ class ControlCenter:
                 self.events.add("run", f"Sıra {item['category']} görevinde: önceki çıktılarla "
                                        f"{item['agent_name']} ajanına gönderildi",
                                 agent=item["agent_name"], task_id=item["task_id"])
-            else:
-                self.events.add("error", f"{item['category']} görevi gönderilemedi: {item['error']}",
-                                agent=item["agent_name"], task_id=item["task_id"])
+                continue
+            with self._connect() as conn:
+                task_row = item.get("task_row_id")
+                if task_row is None:
+                    row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
+                                       (item["task_id"],)).fetchone()
+                    task_row = row[0] if row else None
+                rec, blocked, hint = None, [], self._hint(AGENT_OFFLINE, item["agent_name"])
+                if task_row is not None:
+                    hint = self._record_failure_type(conn, task_row, AGENT_OFFLINE, item["agent_name"])
+                    rec = self._plan_reassign(
+                        conn, task_row, AGENT_OFFLINE, item["agent_name"], error=item["error"] or ""
+                    )
+                    if rec is None:
+                        rec = self._plan_retry(conn, task_row, AGENT_OFFLINE)
+                    if rec is None:
+                        blocked = _fail_dependents(conn, task_row)
+                conn.commit()
+            self._report_failure(item["category"], AGENT_OFFLINE, hint, rec, blocked,
+                                 item["agent_name"], item["task_id"])
+            item["reassigned"] = bool(rec and rec.get("kind") == "reassign")
         return saved["dispatched"]
 
     def _begin_distributing(self) -> None:

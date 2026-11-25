@@ -203,4 +203,15 @@ def test_yeniden_atama_gecmisi_progress_cikisinda_gorunur(conn):
     be_step = next(s for s in p["steps"] if s["category"] == "backend")
     assert be_step["agent"] == fallback
     assert be_step["reassigned_from"] == be_ag
+    assert be_step["reassigned_to"] == fallback
     assert [h["kind"] for h in be_step["history"]] == ["initial", "reassign"]
+
+    # Son aktarma da failed olsa bile reassigned_to korunur (rozet kaybolmaz)
+    conn.execute("UPDATE task_routing SET dispatch_status = 'failed' WHERE id = "
+                 "(SELECT MAX(id) FROM task_routing WHERE task_id = ?)", (be_row,))
+    conn.commit()
+    p_failed = requirement_progress(conn)
+    be_failed = next(s for s in p_failed["steps"] if s["category"] == "backend")
+    assert be_failed["agent"] is None
+    assert be_failed["reassigned_from"] == be_ag
+    assert be_failed["reassigned_to"] == fallback

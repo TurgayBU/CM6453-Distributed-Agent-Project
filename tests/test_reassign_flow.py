@@ -256,6 +256,48 @@ def test_gonderim_hatasinda_siradaki_yedek_ajana_gecer(db_path):
     cc.shutdown()
 
 
+def test_bagimli_gorev_gonderilirken_ajan_kapaliysa_ikinci_ajana_aktarilir(db_path):
+    """database biterken backend ajanı (agent_merve) ulaşılamazsa bağımlılar failed
+    olmadan backend hemen agent_okan'a aktarılır ve zincir devam eder."""
+    _, ids = _setup_run(db_path)
+    sent = []
+
+    def send(agent, payload):
+        sent.append((agent, payload))
+        if agent == "agent_merve":
+            raise ConnectionError("agent_merve kapalı")
+        return True
+
+    cc = ControlCenter(db_path, master_url="http://127.0.0.1:8000")
+    cc._client_for = lambda rid: send
+    cc.poll_once = lambda: {}
+
+    db_tid, db_ag = ids["database"]
+    cc._record_result(protocol.make_task_result(
+        db_tid, db_ag, "done", files={"database/schema.sql": "CREATE TABLE b(id INT);"},
+    ))
+
+    dur = gorev_durumlari(db_path)
+    assert dur["backend"] == "in_progress"
+    assert dur["frontend"] == "pending"
+    assert dur["testing"] == "pending"
+    routes = _routes(db_path, "backend")
+    assert [(r[0], r[1], r[3]) for r in routes] == [
+        ("agent_merve", "failed", "initial"),
+        ("agent_okan", "sent", "reassign"),
+    ]
+    assert any(ag == "agent_okan" and p["context"].get("reassigned_from") == "agent_merve"
+               for ag, p in sent)
+
+    be_tid, _ = ids["backend"]
+    cc._record_result(protocol.make_task_result(
+        be_tid, "agent_okan", "done", files={"backend/app.py": "print('ok')\n"},
+    ))
+    assert gorev_durumlari(db_path)["backend"] == "done"
+    assert gorev_durumlari(db_path)["frontend"] == "in_progress"
+    cc.shutdown()
+
+
 # ---------------------------------------------------------------- Ekip modu (TeamPool)
 
 def test_ekip_modunda_basarisiz_bilgisayar_haric_tutulur(db_path):
@@ -304,6 +346,9 @@ def test_ekip_modunda_basarisiz_bilgisayar_haric_tutulur(db_path):
         assert be_rows[0][1:] == ("failed", "initial")
         assert be_rows[1][1:] == ("sent", "reassign")
         assert be_rows[0][0] != be_rows[1][0]  # başka bilgisayar aldı
+        events = [e for e in cc.events.since(0) if e["kind"] == "reassign"]
+        assert any(be_rows[0][0] in e["message"] and be_rows[1][0] in e["message"] and "aktarıldı" in e["message"]
+                   for e in events)
     finally:
         w1.stop()
         w2.stop()
@@ -358,8 +403,59 @@ def test_uctan_uca_basarisiz_gorev_ikinci_ajana_aktarilir(db_path, tmp_path):
         be_step = next(s for s in prog["steps"] if s["category"] == "backend")
         assert be_step["agent"] == "agent_okan"
         assert be_step["reassigned_from"] == "agent_merve"
+        assert be_step["reassigned_to"] == "agent_okan"
         assert len(be_step["history"]) == 2
     finally:
+        cc.shutdown()
+        srv.shutdown()
+        srv.server_close()
+        panel.RequirementHandler.control = None
+
+
+def test_uctan_uca_bagimli_gorev_sirasinda_kapanan_ajan_ikinci_ajana_aktarilir(db_path, tmp_path):
+    """database sürerken agent_merve kapatılır; database bitince backend agent_okan'a aktarılır."""
+    endpoints = {n: f"http://127.0.0.1:{_bos_port()}" for n in CATEGORIES}
+    cc = ControlCenter(db_path, endpoints=endpoints, poll_interval=0.1, projects_dir=tmp_path / "projects")
+    srv = panel.make_server("127.0.0.1", 0, db_path=db_path, control=cc)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cc.master_url = f"http://127.0.0.1:{srv.server_port}"
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE agents SET coding_score=95, reasoning_score=80, context_score=80 WHERE agent_name='agent_merve'")
+        conn.execute("UPDATE agents SET coding_score=88, reasoning_score=80, context_score=75 WHERE agent_name='agent_okan'")
+
+    db_started = threading.Event()
+    allow_db_finish = threading.Event()
+    try:
+        assert sorted(cc.start_local_agents()) == sorted(CATEGORIES)
+        cc.poll_once()
+
+        def rol(category):
+            def run(t, ctx, llm):
+                if category == "database":
+                    db_started.set()
+                    allow_db_finish.wait(10)
+                return {"status": "done", "files": {f"{category}/out.txt": f"ok:{category}"}}
+            return SimpleNamespace(run=run)
+
+        for local in cc.local.values():
+            local.runner.role_loader = rol
+            local.runner.llm_factory = lambda model: None
+
+        cc.start_polling()
+        cc.run(REQ, mode="ollama_yok")
+        assert db_started.wait(10)
+        cc.set_power("agent_merve", False)  # database bitmeden backend ajanı kapandı
+        allow_db_finish.set()
+
+        assert bekle(lambda: set(gorev_durumlari(db_path).values()) == {"done"}, sure=25), gorev_durumlari(db_path)
+        routes = _routes(db_path, "backend")
+        assert [(r[0], r[1], r[3]) for r in routes] == [
+            ("agent_merve", "failed", "initial"),
+            ("agent_okan", "sent", "reassign"),
+        ]
+    finally:
+        allow_db_finish.set()
         cc.shutdown()
         srv.shutdown()
         srv.server_close()
