@@ -69,6 +69,8 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         migrate_integration(db_path, verbose=False)
         with sqlite3.connect(db_path) as conn:
             added = seed_agents(conn)
+            from migrate_reassign import add_reassign_columns
+            add_reassign_columns(conn)
         if added:  # yeni eklenen ajanın (agent_ilayda) ölçülmüş puanları da yazılsın
             from import_model_scores import import_scores
             with contextlib.redirect_stdout(io.StringIO()):
@@ -77,11 +79,13 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
 
     from seed_agents import seed_agents
     from import_model_scores import import_scores
+    from migrate_reassign import add_reassign_columns
 
     with sqlite3.connect(db_path) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript((DB_DIR / "schema.sql").read_text(encoding="utf-8"))
         seed_agents(conn)
+        add_reassign_columns(conn)
     with contextlib.redirect_stdout(io.StringIO()):  # import betiğinin satır satır çıktısını gizle
         import_scores()
     return "veritabanı sıfırdan kuruldu"

@@ -50,6 +50,11 @@ TASK_TIMEOUT = 900  # 15 minutes
 MAX_TASK_RETRIES = 3        # en fazla kaç kez
 RETRY_BACKOFF_SECONDS = 10  # ilk bekleme; her denemede ikiye katlanır (10, 20, 40 sn)
 
+# S4-06: başarısız görevi en uygun ikinci ajana yeniden atama
+MAX_REASSIGNMENTS = 2               # bir görev en fazla kaç kez başka ajana aktarılır
+ALLOW_CROSS_CATEGORY_REASSIGN = True
+MIN_FALLBACK_SCORE = 0              # 0 = taban puan filtresi kapalı
+
 # Task queue names
 TASK_QUEUE = "task_queue"
 RESULT_QUEUE = "result_queue"
