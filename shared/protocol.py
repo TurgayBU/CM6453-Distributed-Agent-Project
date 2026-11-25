@@ -39,7 +39,9 @@ HEARTBEAT = "HEARTBEAT"
 TASK_RESULT = "TASK_RESULT"
 
 MESSAGE_TYPES = (TASK_ASSIGN, TASK_ACK, HEARTBEAT, TASK_RESULT)
-WORKER_CATEGORIES = ("frontend", "backend", "database", "testing", "integration")
+# S4-04: "review" görevleri tasks tablosunda değil code_reviews'ta tutulur; Master her kod
+# görevinin çıktısını review ajanına TASK_ASSIGN(category="review") ile gönderir.
+WORKER_CATEGORIES = ("frontend", "backend", "database", "testing", "integration", "review")
 AGENT_STATUSES = ("online", "busy", "offline")
 RESULT_STATUSES = ("done", "failed")
 

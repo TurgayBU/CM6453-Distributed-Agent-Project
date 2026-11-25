@@ -71,6 +71,7 @@ CATEGORY_META = {
     "database": {"role": "Database Agent", "icon": "database", "color": "emerald"},
     "testing": {"role": "Testing Agent", "icon": "test-tubes", "color": "amber"},
     "integration": {"role": "Integration Agent", "icon": "git-merge", "color": "rose"},
+    "review": {"role": "Code Review Agent", "icon": "shield-check", "color": "blue"},
 }
 
 DEFAULT_SEED_AGENTS = [
@@ -80,6 +81,7 @@ DEFAULT_SEED_AGENTS = [
     ("agent_esra", "database", "busy", "qwen2.5-coder:7b", 79, 73, 73),
     ("agent_okan", "testing", "offline", "gemma3:4b", 76, 73, 73),
     ("agent_ilayda", "integration", "offline", "gemma3:4b", 76, 73, 73),
+    ("agent_melisa_review", "review", "offline", "qwen2.5-coder:7b", 79, 73, 73),
     ("agent_turgay", "scrum_master", "online", "qwen2.5:7b", 72, 77, 73),
 ]
 

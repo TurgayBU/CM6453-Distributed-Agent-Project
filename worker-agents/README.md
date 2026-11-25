@@ -9,6 +9,7 @@ Specialized task-executing agents.
 - `database-agent/`: Database operations
 - `testing-agent/`: Test automation
 - `integration-agent/`: Code integration
+- `review-agent/`: Code review (S4-04): security and error-handling review of every code step; sends serious problems back to the author agent
 
 ## Agent Communication Protocol (S2-08)
 
