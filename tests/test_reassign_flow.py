@@ -352,6 +352,13 @@ def test_uctan_uca_basarisiz_gorev_ikinci_ajana_aktarilir(db_path, tmp_path):
         events = [e for e in cc.events.since(0) if e["kind"] == "reassign"]
         assert any("agent_merve" in e["message"] and "agent_okan" in e["message"] for e in events)
         assert (tmp_path / "projects" / "1" / "backend" / "out.txt").read_text(encoding="utf-8") == "ok:backend"
+        from progress import requirement_progress
+        with sqlite3.connect(db_path) as conn:
+            prog = requirement_progress(conn)
+        be_step = next(s for s in prog["steps"] if s["category"] == "backend")
+        assert be_step["agent"] == "agent_okan"
+        assert be_step["reassigned_from"] == "agent_merve"
+        assert len(be_step["history"]) == 2
     finally:
         cc.shutdown()
         srv.shutdown()

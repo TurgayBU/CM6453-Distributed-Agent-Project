@@ -177,3 +177,30 @@ def test_ajanin_gonderdigi_ms_suresi_kaydedilir(conn):
     ids = baslat(conn)
     sonuc(conn, ids, "database", duration_ms=48500)
     assert requirement_progress(conn)["steps"][0]["elapsed_seconds"] == 48.5
+
+
+def test_yeniden_atama_gecmisi_progress_cikisinda_gorunur(conn):
+    from failure_tracking import schedule_reassign
+    from failure_types import VALIDATION_FAILED
+    from migrate_failure_type import add_failure_type
+    from migrate_reassign import add_reassign_columns
+
+    add_failure_type(conn)
+    add_reassign_columns(conn)
+    ids = baslat(conn)
+    sonuc(conn, ids, "database")
+    be_tid, be_ag = ids["backend"]
+    be_row = conn.execute("SELECT id FROM tasks WHERE task_id = ?", (be_tid,)).fetchone()[0]
+    fallback = conn.execute(
+        "SELECT agent_name FROM agents WHERE category = 'testing' LIMIT 1"
+    ).fetchone()[0]
+    schedule_reassign(conn, be_row, fallback, VALIDATION_FAILED)
+    conn.execute("UPDATE task_routing SET dispatch_status = 'sent' WHERE id = "
+                 "(SELECT MAX(id) FROM task_routing WHERE task_id = ?)", (be_row,))
+    conn.commit()
+
+    p = requirement_progress(conn)
+    be_step = next(s for s in p["steps"] if s["category"] == "backend")
+    assert be_step["agent"] == fallback
+    assert be_step["reassigned_from"] == be_ag
+    assert [h["kind"] for h in be_step["history"]] == ["initial", "reassign"]

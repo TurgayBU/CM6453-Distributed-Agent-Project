@@ -233,3 +233,13 @@ Test: `python3 -m pytest tests/test_communication_flow.py -v`
 - `distribution.handle_result(conn, task_result_msg, send)`: sonucu kaydeder, bağımlılığı tamamlanan görevleri gönderir. Gönderilen `TASK_ASSIGN` mesajında isteğe bağlı `context` alanı var: gereksinim metni + önceki görevlerin dosyaları (ör. backend'e `context["files"]["database/schema.sql"]`). S3-05'in `/api/results` ucu bu fonksiyonu çağırmalı.
 - Migration: `worker-agents/database-agent/db/migrate_task_results.py` mevcut veritabanını bozmadan yeni tabloları/sütunları ekler (`start.py` bunu otomatik çalıştırır).
 - Testler: `tests/test_task_dependencies.py`, `tests/test_db_writer_results.py`, `tests/test_dependency_flow.py`, `tests/test_task_results_migration.py`.
+
+## S4-06 — Başarısız görevi yeniden atama
+
+- `shared/config.py`: `MAX_REASSIGNMENTS = 2`, `ALLOW_CROSS_CATEGORY_REASSIGN = True`, `MIN_FALLBACK_SCORE = 0`.
+- `agent_selector.select_fallback()`: daha önce denenmiş ajanları (`exclude`) hariç tutarak önce aynı kategorideki, yoksa diğer kategorilerdeki en yüksek puanlı çevrimiçi ajanı seçer.
+- `failure_tracking.schedule_reassign()` ve `migrate_reassign.py`: her denemeyi `task_routing`'de ayrı satırda tutar (`reassigned_from_agent_id`, `attempt_kind = 'reassign'`).
+- `ControlCenter._plan_recovery()`: geçici hatalarda önce S4-05 yeniden denemesi yapar; hak bitince ya da `validation_failed` / `model_missing` / `role_error` hatalarında görevi hemen ikinci ajana aktarır (`integration_mismatch` aktarılmaz). Ekip modunda başarısız bilgisayar `excluded_agents` ile hariç tutulur.
+- Worker (`worker-agents/common/agent_server.py`, `task_runner.py`): `context.reassigned_from` içeren görevler kategori dışı da olsa kabul edilir ve görevin `category` alanına göre rol yüklenir.
+- Panel (`progress.py`, `web/js/progress.js`, `web/js/control.js`): adım kartında `kimden → kime aktarıldı` rozeti ve mesaj akışında `AKTARILDI` olayı gösterilir.
+- Testler: `tests/test_reassign_tracking.py`, `tests/test_reassign_flow.py`.

@@ -57,6 +57,46 @@ def _table_exists(conn, name: str) -> bool:
                         (name,)).fetchone() is not None
 
 
+def _table_columns(conn, table: str) -> set[str]:
+    return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _routing_history(conn, row_id: int, routing_cols: set[str]):
+    ft_col = "tr.failure_type" if "failure_type" in routing_cols else "NULL"
+    kind_col = "COALESCE(tr.attempt_kind, 'initial')" if "attempt_kind" in routing_cols else "'initial'"
+    from_join = (
+        "LEFT JOIN agents fa ON fa.id = tr.reassigned_from_agent_id"
+        if "reassigned_from_agent_id" in routing_cols
+        else "LEFT JOIN agents fa ON 0 = 1"
+    )
+    from_col = "fa.agent_name" if "reassigned_from_agent_id" in routing_cols else "NULL"
+    rows = conn.execute(
+        f"""SELECT a.agent_name, tr.dispatch_status, {ft_col}, {kind_col},
+                   tr.error_message, {from_col}
+            FROM task_routing tr
+            JOIN agents a ON a.id = tr.agent_id
+            {from_join}
+            WHERE tr.task_id = ?
+            ORDER BY tr.id""",
+        (row_id,),
+    ).fetchall()
+    history = [
+        {
+            "agent": r[0],
+            "status": r[1],
+            "failure_type": r[2],
+            "kind": r[3] or "initial",
+            "error": r[4] or "",
+        }
+        for r in rows
+    ]
+    reassigned_from = None
+    for idx, r in enumerate(rows):
+        if (r[3] == "reassign") or (idx > 0 and r[0] != rows[idx - 1][0]):
+            reassigned_from = r[5] or (rows[idx - 1][0] if idx > 0 else None)
+    return history, reassigned_from
+
+
 def requirement_progress(conn, requirement_id: Optional[int] = None,
                          now: Optional[datetime] = None) -> Optional[dict]:
     """Gereksinimin adım adım durumu. Gereksinim yoksa None."""
@@ -74,6 +114,7 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
 
     has_results = _table_exists(conn, "task_results")
     has_deps = _table_exists(conn, "task_dependencies")
+    routing_cols = _table_columns(conn, "task_routing")
 
     tasks = conn.execute(
         """SELECT t.id, t.task_id, t.category, t.title, t.description, t.status,
@@ -114,6 +155,7 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
                            if category_by_row[r] == c)]
 
         started = _parse(sent_at) if dispatch == "sent" else None
+        history, reassigned_from = _routing_history(conn, row_id, routing_cols)
         step = {
             "task_id": task_id,
             "category": category,
@@ -123,6 +165,8 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
             "status": status,
             "agent": agent if dispatch in ("sent", "pending") else None,
             "model": model,
+            "reassigned_from": reassigned_from,
+            "history": history,
             "depends_on": depends_on,
             "waiting_for": waiting_for,
             "elapsed_seconds": None,

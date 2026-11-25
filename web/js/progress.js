@@ -101,7 +101,7 @@ function renderProgress(force) {
     }
 
     // Değişmeyen kısımları her yoklamada yeniden çizme (seçim, kaydırma bozulmasın)
-    const key = JSON.stringify(p.steps.map((s) => [s.status, s.agent, s.summary, s.error, s.files.length, s.attempts]));
+    const key = JSON.stringify(p.steps.map((s) => [s.status, s.agent, s.reassigned_from, s.summary, s.error, s.files.length, s.attempts]));
     if (!force && key === progressState.renderedKey) {
         tickProgress();
         return;
@@ -181,6 +181,9 @@ function stepBox(s) {
         : "";
     const meta = [s.agent ? `<span class="font-mono">${escapeHtml(s.agent)}</span>` : "", s.attempts > 1 ? `${s.attempts}. denemede` : "", time]
         .filter(Boolean).join(" · ");
+    const reassignedBadge = s.reassigned_from && s.agent
+        ? `<p class="text-[11px] text-cyan-400/90 mt-1 flex items-center gap-1"><i data-lucide="arrow-right-left" class="w-3 h-3 shrink-0"></i><span>${escapeHtml(s.reassigned_from)} → ${escapeHtml(s.agent)} aktarıldı</span></p>`
+        : "";
     return `
         <div class="rounded-lg border bg-surface-700/40 p-3 transition-all duration-300 ${v.box}">
             <div class="flex items-center justify-between gap-2">
@@ -190,7 +193,7 @@ function stepBox(s) {
             </div>
             <p class="text-xs text-gray-300 mt-1.5 truncate" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</p>
             <p class="text-[11px] text-gray-500 mt-0.5">${meta || "&nbsp;"}</p>
-            ${detail}${files}
+            ${reassignedBadge}${detail}${files}
         </div>`;
 }
 

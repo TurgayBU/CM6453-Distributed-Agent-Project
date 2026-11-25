@@ -11,7 +11,7 @@ A Master Agent takes a software requirement, breaks it into subtasks and sends e
 | 1 | Core Infrastructure + Requirements | ✅ Completed | [Sprint 1 Report](docs/sprint-reports/Sprint%201%20Report%20(EN).md) |
 | 2 | Agent Management | ✅ Completed | [Sprint 2 Report](docs/sprint-reports/Sprint%202%20Report%20(EN).md) |
 | 3 | Distributed Development | ✅ Completed | [Sprint 3 Report](docs/sprint-reports/Sprint%203%20Report%20(EN).md) |
-| 4 | Integration + Testing | ⏳ In progress (S4-01, S4-02, S4-05 merged) | — |
+| 4 | Integration + Testing | ⏳ In progress (S4-01, S4-02, S4-05, S4-06) | — |
 | 5 | Final + Demo | — | — |
 
 ## 🏗 Project Structure
