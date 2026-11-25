@@ -463,3 +463,24 @@ def test_ekipte_cakisma_cozumu(master):
     finally:
         for w in workers:
             w.stop()
+
+
+def test_macte_tailscale_ip_arayuzden_bulunur(monkeypatch):
+    """macOS'taki Tailscale uygulamasında UDP yolu Wi-Fi adresini verir; IP ağ
+    arayüzlerinden (ifconfig) bulunur. Bulunamazsa ekip arkadaşları panele ulaşamazdı."""
+    import subprocess
+    monkeypatch.setattr(control_center, "_udp_tailscale_ip", lambda: None)
+    control_center._ts_cache.update(at=0.0, ip=None)
+    ifconfig = ("en0: flags=8863<UP,BROADCAST> mtu 1500\n\tinet 192.168.1.34 netmask 0xffffff00\n"
+                "utun4: flags=8051<UP,POINTOPOINT> mtu 1280\n"
+                "\tinet 100.76.63.71 --> 100.76.63.71 netmask 0xffffffff\n")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, stdout=ifconfig if cmd[0] == "ifconfig" else "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert control_center.detect_tailscale_ip() == "100.76.63.71"
+    assert control_center.detect_tailscale_ip() == "100.76.63.71"
+    assert calls == ["ifconfig"]                         # 30 sn saklanır
+    control_center._ts_cache.update(at=0.0, ip=None)

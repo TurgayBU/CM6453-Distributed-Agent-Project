@@ -262,7 +262,21 @@ function renderAgentCards(agents) {
         rose: { bg: "bg-rose-500/15", text: "text-rose-400", border: "border-rose-500/20" },
     };
 
-    grid.innerHTML = agents
+    // Ekip modunda görevler "Ekip bilgisayarları" kartındaki bilgisayarlara gider; sabit
+    // ajanlar (agent_esra, agent_merve, ...) kullanılmaz, eski durumlarıyla yanıltmasınlar
+    const net = (typeof systemInfo !== "undefined" && systemInfo && systemInfo.network) || {};
+    const teamMode = net.mode === "team";
+    const shown = teamMode ? agents.filter((a) => a.category === "master") : agents;
+    const teamNote = teamMode ? `
+        <div class="sm:col-span-2 lg:col-span-2 glass-card rounded-xl p-5 flex items-start gap-3 text-sm text-gray-400">
+            <i data-lucide="users" class="w-5 h-5 text-accent-purple shrink-0 mt-0.5"></i>
+            <div>
+                <p class="text-gray-200 font-medium">Ekip modu açık</p>
+                <p class="mt-1 text-xs">Görevler yukarıdaki <span class="text-gray-300">Ekip bilgisayarları</span> kartında görünen bilgisayarlara gider (şu an ${(net.pool && net.pool.active) || 0} bilgisayar bağlı). Sabit ajanlar (agent_esra, agent_merve, …) bu modda kullanılmadığı için gizlendi; görmek için sağ üstten <span class="text-gray-300">Yerel</span>'e geçin.</p>
+            </div>
+        </div>` : "";
+
+    grid.innerHTML = shown
         .map((agent, idx) => {
             const cat = agent.category || "backend";
             const meta = CATEGORY_MAP[cat] || { role: agent.agent_name, icon: "bot", color: "purple" };
@@ -339,8 +353,12 @@ function renderAgentCards(agents) {
             const displayTitle = agent.role && agent.role !== agent.agent_name
                 ? agent.role
                 : (meta.role || agentIdentifier);
-            const displaySubtitle = agent.agent_name && agent.agent_name !== displayTitle
-                ? `${agent.agent_name} · ${agent.model_name || "llama3.2"}`
+            // Master Agent, panelin çalıştığı bilgisayarda çalışır (veritabanındaki ajan adı
+            // agent_mahmut olsa da): o bilgisayarın adı gösterilir
+            const masterHere = cat === "master" && agent.managed !== undefined;
+            const ownerName = masterHere ? `bu panel${net.device_name ? " (" + net.device_name + ")" : ""}` : agent.agent_name;
+            const displaySubtitle = ownerName && ownerName !== displayTitle
+                ? `${ownerName} · ${agent.model_name || "llama3.2"}`
                 : (agent.model_name || "llama3.2");
 
             return `
@@ -376,7 +394,7 @@ function renderAgentCards(agents) {
                 </div>
             `;
         })
-        .join("");
+        .join("") + teamNote;
 
     renderIcons();
 }
@@ -391,7 +409,7 @@ function agentControlRow(agent, agentIdentifier, manualStatusRow) {
     if (agent.managed === undefined) return manualStatusRow();
     if (agent.category === "master") {
         return `<div class="flex items-center justify-between pt-1 text-[10px] text-gray-500">
-            <span>Bu panel Master Agent'ı çalıştırıyor</span></div>`;
+            <span>Master Agent bu panelin çalıştığı bilgisayarda çalışır</span></div>`;
     }
     if (!agent.managed) {
         return `<div class="flex items-center justify-between pt-1 text-[10px] text-gray-500">
