@@ -101,7 +101,7 @@ function renderProgress(force) {
     }
 
     // Değişmeyen kısımları her yoklamada yeniden çizme (seçim, kaydırma bozulmasın)
-    const key = JSON.stringify(p.steps.map((s) => [s.status, s.agent, s.summary, s.error, s.files.length, s.attempts]));
+    const key = JSON.stringify([p.steps.map((s) => [s.task_id, s.status, s.agent, s.summary, s.error, s.files.length, s.attempts]), p.conflicts || []]);
     if (!force && key === progressState.renderedKey) {
         tickProgress();
         return;
@@ -121,6 +121,14 @@ function renderProgress(force) {
 
     renderBar(p);
     renderPipeline(p);
+    let conflicts = document.getElementById("build-conflicts");
+    if (!conflicts) {
+        conflicts = document.createElement("section");
+        conflicts.id = "build-conflicts";
+        conflicts.className = "mt-3 text-sm";
+        card.appendChild(conflicts);
+    }
+    conflicts.innerHTML = (p.conflicts || []).length ? '<h3 class="font-semibold mb-2">Conflict resolution (S4-07)</h3>' + p.conflicts.map(c => `<p class="mb-1"><strong>${escapeHtml(c.status)}</strong> · ${escapeHtml(c.category)} · ${escapeHtml(c.problem)} <span class="text-gray-400">(${escapeHtml(c.history.join(" → "))})</span></p>`).join("") : "";
     renderFiles(p);
     tickProgress();
     renderIcons();

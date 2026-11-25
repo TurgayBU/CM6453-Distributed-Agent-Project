@@ -570,7 +570,18 @@ class ControlCenter:
         for item in failed:
             self._report_failure(item["category"], AGENT_OFFLINE, item["hint"], item["retry"],
                                  item["blocked"], item["agent_name"], item["task_id"])
+        for item in failed:
+            if not item["retry"]:
+                self._finalize_conflicts_for_task(item["task_id"])
         return failed
+
+    def _finalize_conflicts_for_task(self, task_id):
+        from conflict_resolution import finalize_if_stopped
+        with self._connect() as conn:
+            row = conn.execute("SELECT requirement_id FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            changed = bool(row) and finalize_if_stopped(conn, row[0])
+        if changed:
+            self._write_project(row[0])
 
     # ---------- S4-05: yeniden deneme ----------
     def _plan_retry(self, conn, task_row: int, failure_type: str) -> Optional[dict]:
@@ -647,6 +658,8 @@ class ControlCenter:
                 conn.commit()
             self._report_failure(item["category"], AGENT_OFFLINE, hint, retry, blocked,
                                  item["agent_name"], item["task_id"])
+            if not retry:
+                self._finalize_conflicts_for_task(item["task_id"])
             done.append({**item, "ok": False, "error": error})
         return done
 
@@ -729,6 +742,13 @@ class ControlCenter:
                         retries_used(conn, row[0]) < self.max_retries
             info["dispatched"] = self._continue_chain(message, info, fail_dependents=not will_retry)
             if ft and row:  # sonuç kaydedildikten sonra türü yaz, gerekirse yeniden dene
+                with self._connect() as conn:
+                    # S4-07 may have replaced the failed integration task's wire ID.
+                    still_current = conn.execute("SELECT 1 FROM tasks WHERE task_id=?", (info["task_id"],)).fetchone()
+                if not still_current:
+                    self.events.add("run", "S4-07: conflict revision scheduled", task_id=info["task_id"])
+                    self._write_project(info["requirement_id"])
+                    return info
                 with self._connect() as conn:
                     hint = self._record_failure_type(conn, row[0], ft, agent)
                     retry = self._plan_retry(conn, row[0], ft) if will_retry else None
@@ -867,6 +887,9 @@ class ControlCenter:
         for item in expired:
             self._report_failure(item["category"], TIMEOUT, item.get("hint", ""), item.get("retry"),
                                  item.get("blocked", []), item["agent_name"], item["task_id"])
+        for item in expired:
+            if not item.get("retry"):
+                self._finalize_conflicts_for_task(item["task_id"])
         return expired
 
     # ---------- LLM ----------

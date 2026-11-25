@@ -41,6 +41,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -465,12 +466,51 @@ def check_tables(context: dict) -> Check:
         if table.lower() not in lower:
             check.fail(f"backend '{table}' tablosunu kullanıyor, schema.sql'de böyle bir tablo yok "
                        f"(şemadaki tablolar: {', '.join(defined)})")
+    for problem in missing_columns(app, schema):
+        check.fail(problem)
     check.detail = (f"backend'in kullandığı tablolar: {', '.join(used)}" if used
                     else "backend'in SQL'inde tablo adı bulunamadı")
     unused = [t for t in defined if t.lower() not in {u.lower() for u in used}]
     if unused:
         check.notes.append("Backend'in kullanmadığı şema tabloları: " + ", ".join(unused))
     return check
+
+
+def missing_columns(app, schema):
+    problems = []
+    try:
+        tree = ast.parse(app)
+    except SyntaxError:
+        return problems
+    # Prepare literal queries against an in-memory schema; do not execute backend queries.
+    with sqlite3.connect(':memory:') as conn:
+        conn.set_authorizer(lambda action, a, b, db, src: sqlite3.SQLITE_DENY
+                            if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH,
+                                          sqlite3.SQLITE_PRAGMA)
+                            else sqlite3.SQLITE_OK)
+        schema = re.sub(r'/\*.*?\*/|--[^\n]*', '', schema, flags=re.S)
+        for statement in schema.split(';'):
+            if not re.match(r'^\s*CREATE\s+TABLE\b', statement, re.I) or re.search(r'\bAS\s+SELECT\b', statement, re.I):
+                continue
+            try:
+                conn.execute(statement)
+            except sqlite3.Error:
+                continue
+        conn.set_authorizer(None)
+        docstrings = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in docstrings:
+                continue
+            sql = node.value
+            if not re.match(r'^\s*(SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH)\b', sql, re.I):
+                continue
+            try:
+                conn.execute('EXPLAIN ' + sql)
+            except sqlite3.Error as exc:
+                msg = str(exc)
+                if ('no such column:' in msg or 'has no column named' in msg) and msg not in problems:
+                    problems.append(msg)
+    return [f'backend SQL/schema.sql column mismatch: {p}' for p in problems]
 
 
 def check_port(context: dict) -> Check:
@@ -638,6 +678,65 @@ def parse_unittest_output(output: str) -> dict:
             "failed_line": (_FAILED_RE.search(output or "") or [None, ""])[1]}
 
 
+def test_contract_problems(app_code, test_code):
+    """Find literal calls to absent endpoints and directly imported missing symbols."""
+    try:
+        app_tree, tests = ast.parse(app_code), ast.parse(test_code)
+    except SyntaxError:
+        return []  # runtime check reports the syntax error
+    names = set()
+    for node in app_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(alias.asname or alias.name.split('.')[0] for alias in node.names)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names.update(n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name))
+    endpoints = backend_endpoints(app_code)
+    problems = []
+    app_aliases = {a.asname or 'app' for n in ast.walk(tests) if isinstance(n, ast.Import)
+                   for a in n.names if a.name == 'app'}
+    for node in ast.walk(tests):
+        if isinstance(node, ast.ImportFrom) and node.module == 'app':
+            for alias in node.names:
+                if alias.name != '*' and alias.name not in names:
+                    problems.append(f'testing missing app symbol: {alias.name}')
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id in app_aliases and fn.attr not in names:
+            problems.append(f'testing missing function: app.{fn.attr}')
+        call_name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ''
+        if endpoints is None or call_name.lower() not in ('urlopen', 'request', 'get', 'post', 'put', 'patch', 'delete', 'api'):
+            continue
+        # Only complete literal API paths are checked. Dynamic paths are covered at runtime.
+        for arg in node.args[:2]:
+            # self.base + "/api/books" is the generated agents' common HTTP idiom.
+            literal = arg.right if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add) else arg
+            if not isinstance(literal, ast.Constant) or not isinstance(literal.value, str):
+                continue
+            match = re.search(r'/api/[A-Za-z0-9_/-]+', literal.value)
+            if not match:
+                continue
+            path = match.group(0)
+            candidates = [ep for ep in endpoints if paths_match(path, ep['path']) or
+                          (len(segments(path)) == len(segments(ep['path'])) and all(
+                           a == b or PARAM_SEGMENT_RE.fullmatch(b) for a, b in zip(segments(path), segments(ep['path']))))]
+            if not candidates:
+                problems.append(f'testing missing endpoint: {path}; backend endpoints: ' + ', '.join(f"{ep['method']} {ep['path']}" for ep in endpoints))
+                continue
+            method = next((kw.value.value.upper() for kw in node.keywords if kw.arg == 'method' and
+                           isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)), None)
+            if call_name.upper() in HTTP_METHODS:
+                method = call_name.upper()
+            if node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in HTTP_METHODS:
+                method = node.args[0].value
+            if method and all(ep['method'] != method for ep in candidates):
+                problems.append(f'testing wrong HTTP method: {method} {path}; backend accepts ' + ', '.join(sorted({ep['method'] for ep in candidates})))
+    return list(dict.fromkeys(problems))
+
+
 def check_tests(context: dict, timeout: float = 60) -> Check:
     """Üretilen testleri birleştirilmiş backend'e karşı çalıştırır. Proje README'sindeki
     komutla aynı: backend klasöründe PYTHONPATH=. python -m unittest discover -s ../testing"""
@@ -647,6 +746,7 @@ def check_tests(context: dict, timeout: float = 60) -> Check:
         check.status = "skip"
         check.detail = f"{TEST_FILE if files.get(APP_FILE) else APP_FILE} yok"
         return check
+    contract_problems = test_contract_problems(files[APP_FILE], files[TEST_FILE])
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         _write_project(tmp, files)
@@ -680,6 +780,8 @@ def check_tests(context: dict, timeout: float = 60) -> Check:
     if proc.returncode != 0 and not failed:
         check.fail(f"testler başarısız bitti ({result['failed_line'] or f'çıkış kodu {proc.returncode}'})")
     check.detail = f"{total} testten {passed} tanesi geçti"
+    for problem in contract_problems:
+        check.fail(problem)
     return check
 
 
@@ -860,6 +962,7 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 2, runtime: boo
         "attempts": attempts,
         "checks": [asdict(c) for c in checks],
         "mismatches": problems,
+        "file_collisions": context.get("file_collisions", []),
     }
     if not counted:
         return {**result, "status": "failed",
