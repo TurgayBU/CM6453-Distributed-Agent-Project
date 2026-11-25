@@ -201,7 +201,8 @@ def build(tmp_path):
     """Panel + beş yerel ajan. Dört ajanın rolü sahte (hazır dosya döner); integration
     ajanı gerçek role.py'yi çalıştırır."""
     db_path = _db(tmp_path)
-    names = [n for n, c in AGENTS.items() if c in protocol.WORKER_CATEGORIES]
+    # S4-04: review ajanı başlatılmaz (inceleme atlanır); inceleme akışı test_review_pipeline.py'de
+    names = [n for n, c in AGENTS.items() if c in protocol.WORKER_CATEGORIES and c != "review"]
     cc = ControlCenter(db_path, endpoints={n: f"http://localhost:{_free_port()}" for n in names},
                        projects_dir=tmp_path / "projects")
     srv = panel.make_server("127.0.0.1", 0, db_path=db_path, control=cc)

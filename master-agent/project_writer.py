@@ -11,6 +11,7 @@ Her TASK_RESULT geldiğinde (ControlCenter) o gereksinimin klasörü güncelleni
         frontend/index.html
         testing/test_app.py
         integration/report.md    S4-02: dosyalar birbirine uyuyor mu (uyumsuzluk varsa da yazılır)
+        review/<adım>.md         S4-04: kod incelemesi raporları (güvenlik, hata yönetimi)
 
     collect_files(conn, requirement_id) -> {"yol": "içerik"}   (veritabanındaki son sonuçlardan)
     write_project(conn, requirement_id, root) -> dict | None    (dosya yoksa None)
@@ -25,6 +26,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
+from code_review import review_reports
 from progress import PIPELINE, requirement_progress
 
 GENERATED_NAMES = ("README.md", "run.py")
@@ -130,6 +132,11 @@ def collect_files(conn, requirement_id: int) -> dict:
             safe = safe_path(path)
             if safe is not None and isinstance(content, str):
                 files[str(safe)] = content
+    if files:  # S4-04: kod incelemesi raporları (kodun yanında, ayrı klasörde)
+        for path, content in review_reports(conn, requirement_id).items():
+            safe = safe_path(path)
+            if safe is not None and isinstance(content, str):
+                files[str(safe)] = content
     return files
 
 
@@ -182,6 +189,10 @@ def build_readme(progress: dict, files: dict) -> str:
     if "integration/report.md" in files:
         lines += ["", "Entegrasyon raporu (dosyaların birbirine uyup uymadığı): "
                       "[`integration/report.md`](integration/report.md)"]
+    reviews = sorted(p for p in files if p.startswith("review/"))
+    if reviews:
+        lines += ["", "Kod incelemesi raporları (güvenlik açıkları, eksik hata yönetimi): "
+                      + ", ".join(f"[`{p}`]({p})" for p in reviews)]
     if progress["state"] != "done":
         lines += ["", f"> Not: yapım tamamlanmadan yazıldı ({progress['done']}/{progress['total']} "
                       "adım). Eksik adımların dosyaları yok."]

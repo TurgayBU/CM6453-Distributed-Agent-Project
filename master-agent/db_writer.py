@@ -159,9 +159,11 @@ def _duration(started_at, finished_at):
 def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
                  error=None, attempts=None, summary=None, file_path=None,
                  started_at=None, finished_at=None, duration_seconds=None,
-                 fail_dependents=True):
+                 fail_dependents=True, hold=False):
     """save_result'ın ayrıntılı sonuç döndüren hâli (handle_result kullanır).
     fail_dependents=False (S4-05): görev yeniden denenecek, bağımlılar beklemeye devam eder.
+    hold=True (S4-04): başarılı sonuç kaydedilir ama görev 'in_progress' kalır; kod
+    incelemesi bitmeden bağımlı görevler gönderilmez (code_review.accept_task 'done' yapar).
     Döndürür: {"result_id", "requirement_id", "blocked": [başarısız sayılan task_id'ler]}"""
     if status not in ("done", "failed"):
         raise DBWriteError(f"Geçersiz sonuç durumu: {status!r}")
@@ -215,8 +217,9 @@ def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
                 duration_seconds,
             ),
         )
+        task_status = "in_progress" if hold and status == "done" else status
         conn.execute(
-            "UPDATE tasks SET status = ? WHERE id = ?", (status, tasks_row_id)
+            "UPDATE tasks SET status = ? WHERE id = ?", (task_status, tasks_row_id)
         )
         blocked = (_fail_dependents(conn, tasks_row_id)
                    if status == "failed" and fail_dependents else [])
@@ -247,7 +250,7 @@ def save_result(conn, task_uuid, agent_name, model_name, status,
                         started_at, finished_at, duration_seconds)["result_id"]
 
 
-def save_task_result(conn, message, fail_dependents=True):
+def save_task_result(conn, message, fail_dependents=True, hold=False):
     """S3-07: Ajandan gelen TASK_RESULT mesajını (shared.protocol) kaydeder.
     Mesajda isteğe bağlı files, model_name, attempts, summary, file_path,
     started_at, finished_at, duration_seconds da olabilir
@@ -269,6 +272,7 @@ def save_task_result(conn, message, fail_dependents=True):
         finished_at=msg.get("finished_at"),
         duration_seconds=duration,
         fail_dependents=fail_dependents,
+        hold=hold,
     )
 
 

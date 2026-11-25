@@ -26,7 +26,8 @@ CM6453-Distributed-Agent-Project/
 │   ├── backend-agent/
 │   ├── database-agent/    # SQLite şeması, yetenek puanları, migration'lar
 │   ├── testing-agent/
-│   └── integration-agent/ # S4-02: dosyalar birbirine uyuyor mu, integration/report.md
+│   ├── integration-agent/ # S4-02: dosyalar birbirine uyuyor mu, integration/report.md
+│   └── review-agent/      # S4-04: kod incelemesi (güvenlik, hata yönetimi), review/<adım>.md
 ├── shared/                # Ortak modeller, config, mesaj protokolü
 ├── requirements-service/  # Gereksinim formu + izleme paneli REST API'si
 ├── web/                   # 🌐 İzleme paneli (dashboard)
