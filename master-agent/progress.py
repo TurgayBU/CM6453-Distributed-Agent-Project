@@ -182,7 +182,9 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
         state = "partial"
     end = (last_finish or now) if finished else now
 
+    from conflict_resolution import conflict_records
     return {
+        "conflicts": conflict_records(conn, req_id),
         "requirement": {"id": req_id, "text": text},
         "state": state,
         "finished": finished,
@@ -201,11 +203,11 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
 
 def task_output(conn, task_id: str) -> Optional[dict]:
     """Görevin son sonucunun dosyaları ve özeti. Görev yoksa None."""
-    row = conn.execute("SELECT id, category, title FROM tasks WHERE task_id = ?",
+    row = conn.execute("SELECT id, category, title, requirement_id FROM tasks WHERE task_id = ?",
                        (str(task_id),)).fetchone()
     if row is None:
         return None
-    row_id, category, title = row
+    row_id, category, title, requirement_id = row
     result = None
     if _table_exists(conn, "task_results"):
         result = conn.execute(
@@ -218,7 +220,11 @@ def task_output(conn, task_id: str) -> Optional[dict]:
                 "status": None, "files": {}, "summary": "", "error": "", "text": ""}
     status, output, summary, error, attempts, model = result
     files = _files(output)
-    report = code_review.report_for_task(conn, row_id)  # S4-04: inceleme raporu da gösterilir
+    if category == 'integration' and 'integration/report.md' in files:
+        from conflict_resolution import conflict_records, report_section
+        files['integration/report.md'] += report_section(conflict_records(conn, requirement_id))
+
+    report = code_review.report_for_task(conn, row_id)
     if report:
         files = {**files, report[0]: report[1]}
     return {"task_id": task_id, "category": category, "title": title, "status": status,

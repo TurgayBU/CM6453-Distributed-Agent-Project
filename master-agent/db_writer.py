@@ -290,6 +290,9 @@ def dependency_context(conn, task_row_id):
         """SELECT p.id, p.category FROM task_dependencies d
            JOIN tasks p ON p.id = d.depends_on_task_id WHERE d.task_id = ? ORDER BY p.id""",
         (task_row_id,)).fetchall()
+    from conflict_resolution import merge_files
+    rank = {c: i for i, c in enumerate(('database', 'backend', 'frontend', 'testing', 'integration'))}
+    deps.sort(key=lambda r: (rank.get(r[1], 99), r[0]))
     for parent_id, category in deps:
         res = conn.execute(
             """SELECT result_status, output, file_path, summary FROM task_results
@@ -306,7 +309,9 @@ def dependency_context(conn, task_row_id):
         except (TypeError, ValueError):
             pass
         if files:
-            context["files"].update(files)
+            warnings = merge_files(context["files"], files, category)
+            if warnings:
+                context.setdefault("file_collisions", []).extend(warnings)
         context["outputs"][category] = {
             "status": status,
             "file_path": file_path,
@@ -338,7 +343,15 @@ def ready_tasks(conn, requirement_id=None):
     for r in conn.execute(sql, params).fetchall():
         payload = json.loads(r[5])
         # önceki görevlerin çıktıları göreve eklenir (TASK_ASSIGN context alanı)
-        payload["context"] = dependency_context(conn, r[0])
+        context = dependency_context(conn, r[0])
+        if 'S4-07 REVISION:' in payload.get('description', ''):
+            previous = conn.execute("SELECT output FROM task_results WHERE task_id=? AND result_status='done' ORDER BY id DESC LIMIT 1", (r[0],)).fetchone()
+            if previous:
+                try:
+                    context['revision_files'] = json.loads(previous[0] or '{}')
+                except (TypeError, ValueError):
+                    pass
+        payload["context"] = context
         items.append({"task_row_id": r[0], "task_id": r[1], "category": r[2],
                       "routing_id": r[3], "agent_name": r[4], "payload": payload})
     return items

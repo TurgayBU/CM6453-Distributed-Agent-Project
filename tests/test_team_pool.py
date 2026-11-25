@@ -406,3 +406,60 @@ def test_ekipte_kod_incelemesi_ve_geri_gonderme(master):
     finally:
         for w in workers:
             w.stop()
+
+
+def test_ekipte_cakisma_cozumu(master):
+    """S4-07 + ekip modu: Integration uyumsuzluk bulur; sorumlu görev (frontend) havuz
+    üzerinden yeniden yapılır, Integration tekrar çalışır ve çakışma 'resolved' olur."""
+    from types import SimpleNamespace
+    center, url, db_path = master
+    seen = {"frontend": 0, "integration": 0, "revision": ""}
+    problem = "frontend GET /api/authors çağırıyor, backend'de böyle bir endpoint yok"
+
+    def rol(category):
+        def run(t, ctx, llm):
+            if category == "review":
+                return {"status": "done", "summary": "Onaylandı", "files": {"review/x.md": "ok"},
+                        "verdict": "approved", "serious": 0}
+            if category == "integration":
+                seen["integration"] += 1
+                if seen["integration"] == 1:
+                    return {"status": "failed", "error": problem,
+                            "files": {"integration/report.md": "# Integration\n" + problem},
+                            "checks": [{"key": "endpoints", "status": "fail", "problems": [problem]}]}
+                return {"status": "done", "files": {"integration/report.md": "# Integration\nok"},
+                        "checks": [{"key": "endpoints", "status": "pass", "problems": []}]}
+            if category == "frontend":
+                seen["frontend"] += 1
+                if seen["frontend"] == 2:
+                    seen["revision"] = t.get("description", "")
+            return {"status": "done", "files": {f"{category}/x.txt": "ok"}}
+        return SimpleNamespace(run=run)
+
+    workers = [worker(url, "esra", "qwen2.5-coder:7b"), worker(url, "okan", "gemma3:4b")]
+    for w in workers:
+        w.runner.role_loader = rol
+        w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 2)
+        req_id = center.run("Basit bir kütüphane uygulaması", mode="ollama_yok")["requirement_id"]
+
+        def finished():
+            with sqlite3.connect(db_path) as conn:
+                rows = dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
+                                         (req_id,)).fetchall())
+            return seen["integration"] >= 2 and set(rows.values()) == {"done"}
+        assert wait_for(finished, 60), seen
+        assert seen["frontend"] == 2 and "S4-07 REVISION" in seen["revision"] and problem in seen["revision"]
+        with sqlite3.connect(db_path) as conn:
+            conflicts = conn.execute("SELECT category, status FROM conflicts WHERE requirement_id = ?",
+                                     (req_id,)).fetchall()
+            agents = {a for (a,) in conn.execute(
+                """SELECT a.agent_name FROM task_routing tr JOIN tasks t ON t.id = tr.task_id
+                   JOIN agents a ON a.id = tr.agent_id WHERE t.requirement_id = ?""", (req_id,))}
+        assert conflicts == [("frontend", "resolved")], conflicts
+        assert agents and all(a.startswith("ekip/") for a in agents), agents  # 'ekip'te takılı yok
+        assert not center._unsynced
+    finally:
+        for w in workers:
+            w.stop()

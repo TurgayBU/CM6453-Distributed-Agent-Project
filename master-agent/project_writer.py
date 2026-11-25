@@ -107,7 +107,7 @@ def safe_path(path: str) -> Optional[PurePosixPath]:
 
 def collect_files(conn, requirement_id: int) -> dict:
     """Gereksinimin görevlerinin son sonuçlarındaki dosyalar. Aynı yolu iki görev
-    yazarsa bağımlılık sırasında sonra gelen kazanır (çakışma çözümü S4-07).
+    yazarsa önceki korunur, sonraki farklı bir adla saklanır (S4-07).
     Yalnızca başarılı sonuçlar alınır; REPORT_CATEGORIES'in raporu her durumda alınır."""
     placeholders = ",".join("?" for _ in REPORT_CATEGORIES)
     rows = conn.execute(
@@ -121,6 +121,7 @@ def collect_files(conn, requirement_id: int) -> dict:
     order = {c: i for i, c in enumerate(PIPELINE)}
     rows.sort(key=lambda r: order.get(r[0], len(order)))
     files = {}
+    from conflict_resolution import merge_files, conflict_records, report_section, record_collisions
     for _category, output in rows:
         try:
             parsed = json.loads(output) if output else None
@@ -128,11 +129,20 @@ def collect_files(conn, requirement_id: int) -> dict:
             continue
         if not isinstance(parsed, dict):
             continue
+        incoming = {}
         for path, content in parsed.items():
             safe = safe_path(path)
             if safe is not None and isinstance(content, str):
-                files[str(safe)] = content
-    if files:  # S4-04: kod incelemesi raporları (kodun yanında, ayrı klasörde)
+                incoming[str(safe)] = content
+        warnings = merge_files(files, incoming, _category)
+        record_collisions(conn, requirement_id, warnings)
+
+    records = conflict_records(conn, requirement_id)
+    if records:
+        report = 'integration/report.md'
+        files[report] = files.get(report, '# Integration report\n') + report_section(records)
+
+    if files:
         for path, content in review_reports(conn, requirement_id).items():
             safe = safe_path(path)
             if safe is not None and isinstance(content, str):

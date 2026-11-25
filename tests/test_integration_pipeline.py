@@ -221,7 +221,13 @@ def build(tmp_path):
                 seen.update(ctx)
                 return real.run(task, ctx, llm)
             return SimpleNamespace(run=run)
-        return SimpleNamespace(run=lambda t, ctx, llm: {"status": "done", "files": dict(files[category])})
+        def run(t, ctx, llm):
+            if category == "frontend" and "S4-07 REVISION:" in t.get("description", ""):
+                seen["revision_description"] = t["description"]
+                if seen.get("fix_frontend"):
+                    return {"status": "done", "files": {"frontend/index.html": HTML}}
+            return {"status": "done", "files": dict(files[category])}
+        return SimpleNamespace(run=run)
 
     try:
         assert sorted(cc.start_local_agents()) == sorted(names)
@@ -254,7 +260,7 @@ def _integration_result(db_path):
     with sqlite3.connect(db_path) as conn:
         return conn.execute(
             """SELECT r.result_status, r.summary, r.error_message FROM task_results r
-               JOIN tasks t ON t.id = r.task_id WHERE t.category = 'integration'""").fetchone()
+               JOIN tasks t ON t.id = r.task_id WHERE t.category = 'integration' ORDER BY r.id DESC""").fetchone()
 
 
 def test_build_has_five_steps_and_integration_checks_all_files(build):
@@ -276,7 +282,9 @@ def test_build_reports_concrete_mismatch(build):
     files["frontend"]["frontend/index.html"] = HTML.replace(
         'api("GET", "/api/members");', 'fetch(API_BASE + "/api/authors");')
     result = cc.run("Online kütüphane sistemi geliştir", mode=REAL_ROLES)
-    report = _wait_integration(db_path, projects, result["requirement_id"])
+    path = projects / str(result["requirement_id"]) / "integration" / "report.md"
+    assert _wait(lambda: path.exists() and "**unresolved**" in path.read_text(encoding="utf-8"))
+    report = path.read_text(encoding="utf-8")
     status, summary, error = _integration_result(db_path)
     assert status == "failed" and summary == "4/5 kontrol geçti, 1 uyumsuzluk"
     # S4-05: hata mesajı türü ve ipucuyla birlikte kaydedilir
@@ -288,6 +296,22 @@ def test_build_reports_concrete_mismatch(build):
     assert any("integration başarısız [integration_mismatch]: frontend GET /api/authors" in m
                for m in events)
 
+
+
+def test_s407_endpoint_revision_resolves(build):
+    cc, db_path, files, seen, projects = build
+    seen['fix_frontend'] = True
+    files['frontend']['frontend/index.html'] = HTML.replace('"POST", "/api/books"', '"POST", "/api/book"')
+    result = cc.run("Online kütüphane sistemi geliştir", mode=REAL_ROLES)
+    path = projects / str(result['requirement_id']) / 'integration' / 'report.md'
+    assert _wait(lambda: path.exists() and '**resolved**' in path.read_text(encoding='utf-8'))
+    assert 'POST /api/book' in seen['revision_description']
+    assert _statuses(db_path)['integration'] == 'done'
+    assert 'detected → sent back → resolved' in path.read_text(encoding='utf-8')
+    assert (path.parent.parent / 'frontend/index.html').read_text(encoding='utf-8') == HTML
+    from conflict_resolution import conflict_records
+    with sqlite3.connect(db_path) as conn:
+        assert conflict_records(conn, result['requirement_id'])[0]['status'] == 'resolved'
 
 def test_results_arriving_together_do_not_lose_files(build, monkeypatch):
     """Frontend ve testing aynı anda biterse iki TASK_RESULT paralel işlenir. Biri, diğerinin
@@ -338,3 +362,17 @@ def test_server_ignores_client_that_hung_up():
     handler.wfile = HungUp()
     handler._send_json(200, {"ok": True})  # istisna fırlatmamalı
     assert handler.close_connection is True
+
+
+def test_s407_collision_preserves_both_and_reports(tmp_path):
+    from conflict_resolution import conflict_records
+    with sqlite3.connect(_db(tmp_path)) as conn:
+        req = conn.execute("INSERT INTO requirements (requirement_text) VALUES ('Collision')").lastrowid
+        for category, content in [('database', 'first'), ('backend', 'second')]:
+            row = conn.execute("INSERT INTO tasks (task_id,requirement_id,category,title,description,status) VALUES (?,?,?,'t','x','done')", (category, req, category)).lastrowid
+            conn.execute("INSERT INTO task_results (task_id,agent_id,result_status,output) VALUES (?,1,'done',?)", (row, json.dumps({'shared.txt': content})))
+        files = collect_files(conn, req)
+        assert files['shared.txt'] == 'first'
+        assert files['shared.backend-collision.txt'] == 'second'
+        assert 'File collision: shared.txt' in files['integration/report.md']
+        assert conflict_records(conn, req)[0]['status'] == 'resolved'
