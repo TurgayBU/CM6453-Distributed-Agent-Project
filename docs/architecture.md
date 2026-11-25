@@ -34,6 +34,7 @@ Each worker agent runs on its team member's own machine. The machines are connec
 - Database Agent: Database operations
 - Testing Agent: Test automation
 - Integration Agent: Code integration (Sprint 4)
+- Code Review Agent: Reviews every code step's output for security holes and missing error handling before the steps that depend on it run; serious problems send the task back to the agent that wrote it (S4-04, `code_reviews` table)
 
 Every worker runs `worker-agents/common/agent_server.py`. In Sprint 2 the agent validates and queues tasks; executing them with its LLM is Sprint 3.
 

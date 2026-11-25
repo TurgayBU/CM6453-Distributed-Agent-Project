@@ -65,3 +65,31 @@ python3 worker-agents/integration-agent/role.py --project projects/1 --model gem
 ```bash
 python3 -m pytest tests/test_integration_role.py tests/test_integration_pipeline.py
 ```
+
+## S4-07 — Conflict Resolution
+
+Master, Integration Agent'ın yapılandırılmış kontrol sonuçlarını kullanır. Database şeması
+backend için, backend ise frontend ve testing için kaynak kabul edilir. Uygun ajana önceki
+çıktısı, güncel bağımlılıkları ve somut uyumsuzlukla bir revision görevi gönderilir.
+Backend revizyonundan sonra frontend ve testing güncel sözleşmeyle yeniden çalışır.
+Integration en son bir kez daha çalışır; yeni veya devam eden uyumsuzluklar için ikinci
+bir conflict revision turu başlatılmaz. Genel test assertion hatalarında testleri sırf
+başarılı yapmak için değiştirmek yerine sorun manuel incelemeye bırakılır.
+
+- `conflicts` tablosu eski veritabanlarında da gerektiğinde otomatik oluşturulur.
+- `/api/progress` ve dashboard durumları gösterir: `detected → sent back → resolved / unresolved`.
+- Aynı yolu farklı görevler üretirse ilk dosya korunur, sonraki dosya örneğin
+  `shared.backend-collision.txt` adıyla saklanır; raporda uyarı bulunur.
+- SQL sütun kontrolü statik, literal SQL ifadelerini geçici SQLite şemasına karşı
+  derler; dinamik olarak üretilen SQL için çalışma zamanı kontrolleri de önemlidir.
+- `integration/report.md` içinde conflict geçmişi yer alır.
+
+Doğrulama (Ollama gerektirmez; frontend düzeltmesi testte kontrollü bir worker ile simüle edilir):
+
+```bash
+python -m pytest tests/test_integration_role.py tests/test_integration_pipeline.py -v
+```
+
+`test_s407_endpoint_revision_resolves` testinde yanlış `POST /api/book` çağrısı
+revizyonla `POST /api/books` olur. `test_build_reports_concrete_mismatch` testinde
+worker aynı hatayı geri döndürür; rapor `unresolved` olur ve akış tekrar döngüye girmez.

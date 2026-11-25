@@ -62,13 +62,13 @@ def durumlar(conn):
 
 def test_seed_agents_tekrar_calisinca_kopya_olusturmaz(conn):
     assert seed_agents(conn) == 0
-    assert conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0] == 6
+    assert conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0] == 7
 
 
 def test_registry_yalnizca_worker_ajanlari_okur(conn):
     ajanlar = load_worker_agents(conn)
-    # master (mahmut) yok; S4-02 integration ajanı da bir worker
-    assert {a["agent_id"] for a in ajanlar} == set(CATEGORIES) | {"agent_ilayda"}
+    # master (mahmut) yok; S4-02 integration ve S4-04 review ajanları da worker
+    assert {a["agent_id"] for a in ajanlar} == set(CATEGORIES) | {"agent_ilayda", "agent_melisa_review"}
     assert ajanlar[0]["skills"]["coding"] in (76, 79)
 
 

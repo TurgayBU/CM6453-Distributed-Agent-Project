@@ -101,7 +101,7 @@ function renderProgress(force) {
     }
 
     // Değişmeyen kısımları her yoklamada yeniden çizme (seçim, kaydırma bozulmasın)
-    const key = JSON.stringify(p.steps.map((s) => [s.status, s.agent, s.summary, s.error, s.files.length, s.attempts, s.details]));
+    const key = JSON.stringify([p.steps.map((s) => [s.task_id, s.status, s.agent, s.summary, s.error, s.files.length, s.attempts, s.details, s.review]), p.conflicts || []]);
     if (!force && key === progressState.renderedKey) {
         tickProgress();
         return;
@@ -121,6 +121,14 @@ function renderProgress(force) {
 
     renderBar(p);
     renderPipeline(p);
+    let conflicts = document.getElementById("build-conflicts");
+    if (!conflicts) {
+        conflicts = document.createElement("section");
+        conflicts.id = "build-conflicts";
+        conflicts.className = "mt-3 text-sm";
+        card.appendChild(conflicts);
+    }
+    conflicts.innerHTML = (p.conflicts || []).length ? '<h3 class="font-semibold mb-2">Conflict resolution (S4-07)</h3>' + p.conflicts.map(c => `<p class="mb-1"><strong>${escapeHtml(c.status)}</strong> · ${escapeHtml(c.category)} · ${escapeHtml(c.problem)} <span class="text-gray-400">(${escapeHtml(c.history.join(" → "))})</span></p>`).join("") : "";
     renderFiles(p);
     tickProgress();
     renderIcons();
@@ -213,7 +221,11 @@ function stepBox(s) {
     if (s.status === "pending" && s.waiting_for.length) {
         detail = `<p class="text-[11px] text-gray-500 mt-2">Önce bitmeli: ${escapeHtml(s.waiting_for.join(", "))}</p>`;
     } else if (s.status === "in_progress") {
-        detail = `<p class="text-[11px] text-blue-400/90 mt-2 flex items-center gap-1.5"><i data-lucide="loader" class="w-3 h-3 animate-spin"></i>Model kodu yazıyor ve kontrol ediliyor</p>`;
+        const r = s.review;
+        const doing = r && r.status === "sent" ? `Kod inceleniyor (tur ${r.round})`
+            : r && r.rework_status === "sent" ? "İnceleme yorumlarına göre düzeltiliyor"
+            : "Model kodu yazıyor ve kontrol ediliyor";
+        detail = `<p class="text-[11px] text-blue-400/90 mt-2 flex items-center gap-1.5"><i data-lucide="loader" class="w-3 h-3 animate-spin"></i>${doing}</p>`;
     } else if (s.status === "failed") {
         detail = `<p class="text-[11px] text-rose-400/90 mt-2 line-clamp-3" title="${escapeHtml(s.error)}">${escapeHtml(shortError(s.error))}</p>${testReport}`;
     } else if (s.status === "done" && testReport) {
@@ -230,6 +242,7 @@ function stepBox(s) {
                <i data-lucide="rotate-cw" class="w-3 h-3"></i>Run tests again</button>`
         : "";
     const actions = (files || rerun) ? `<div class="mt-2 flex flex-wrap items-center gap-3">${files}${rerun}</div>` : "";
+    const review = reviewLine(s);
     const meta = [s.agent ? `<span class="font-mono">${escapeHtml(s.agent)}</span>` : "", s.attempts > 1 ? `${s.attempts}. denemede` : "", time]
         .filter(Boolean).join(" · ");
     return `
@@ -241,8 +254,34 @@ function stepBox(s) {
             </div>
             <p class="text-xs text-gray-300 mt-1.5 truncate" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</p>
             <p class="text-[11px] text-gray-500 mt-0.5">${meta || "&nbsp;"}</p>
-            ${detail}${actions}
+            ${detail}${review}${actions}
         </div>`;
+}
+
+// S4-04: kod incelemesi durumu (adımın altında tek satır)
+function reviewLine(s) {
+    const r = s.review;
+    if (!r) return "";
+    const back = r.sent_back ? ` · ${r.sent_back} kez düzeltmeye gönderildi` : "";
+    const warn = r.warnings ? ` · ${r.warnings} uyarı` : "";
+    const view = {
+        sent: ["text-blue-400", "loader", `İnceleniyor (tur ${r.round})`],
+        approved: ["text-emerald-400", "shield-check", `İnceleme: onaylandı${warn}${back}`],
+        changes_requested: ["text-amber-400", "shield-alert",
+            `İnceleme: ${r.serious} ciddi sorun → düzeltmesi için geri gönderildi${back}`],
+        accepted_with_issues: ["text-rose-400", "shield-x",
+            `İnceleme: ${r.serious} ciddi sorun kaldı (raporda)${back}`],
+        skipped: ["text-gray-500", "shield", "İnceleme atlandı: review ajanı çalışmıyor"],
+        error: ["text-gray-500", "shield", "İnceleme yapılamadı"],
+    }[r.status];
+    if (!view) return "";
+    const [color, icon, text] = view;
+    const title = [r.summary, r.rework_error].filter(Boolean).join(" · ");
+    const open = r.report_path
+        ? ` onclick="selectBuildFile('${escapeHtml(s.task_id)}', '${escapeHtml(r.report_path)}', true)" role="button"`
+        : "";
+    return `<p class="text-[11px] ${color} mt-2 flex items-center gap-1.5 ${r.report_path ? "cursor-pointer hover:underline" : ""}"
+        title="${escapeHtml(title)}"${open}><i data-lucide="${icon}" class="w-3 h-3 shrink-0 ${r.status === "sent" ? "animate-spin" : ""}"></i>${escapeHtml(text)}</p>`;
 }
 
 function arrow() {

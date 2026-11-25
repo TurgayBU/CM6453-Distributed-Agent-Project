@@ -1,41 +1,43 @@
 # CM6453-Distributed-Agent-Project
 
-CM6453 Software Processes Term Project — Dağıtık Ajan Sistemi
+CM6453 Software Processes Term Project — Distributed Agent System
 
-Bir Master Agent, yazılım gereksinimini alt görevlere böler ve her görevi, yetenekleri ölçülmüş yerel LLM ajanları (frontend, backend, database, testing) arasından en uygun olana ağ üzerinden gönderir.
+A Master Agent takes a software requirement, breaks it into subtasks and sends each subtask over the network to the best-suited local LLM agent (database, backend, frontend, testing), chosen by measured model skills. The agents write the code; a Code Review Agent reviews each step for security holes and missing error handling (sending serious problems back to the author agent), an Integration Agent checks that the pieces fit together, and the result is a runnable project that can be downloaded or published to GitHub.
 
-## 🗓 Sprint Durumu
+## 🗓 Sprint Status
 
-| Sprint | Konu | Durum | Rapor |
-|--------|------|-------|-------|
-| 1 | Temel Altyapı + Gereksinimler | ✅ Tamamlandı | [Sprint 1 Report](docs/sprint-reports/Sprint%201%20Report%20(EN).md) |
-| 2 | Ajan Yönetimi | ✅ Tamamlandı | [Sprint 2 Report](docs/sprint-reports/Sprint%202%20Report%20(EN).md) |
-| 3 | Dağıtık Geliştirme | ⏳ Sıradaki | — |
-| 4 | Entegrasyon + Test | — | — |
+| Sprint | Topic | Status | Report |
+|--------|-------|--------|--------|
+| 1 | Core Infrastructure + Requirements | ✅ Completed | [Sprint 1 Report](docs/sprint-reports/Sprint%201%20Report%20(EN).md) |
+| 2 | Agent Management | ✅ Completed | [Sprint 2 Report](docs/sprint-reports/Sprint%202%20Report%20(EN).md) |
+| 3 | Distributed Development | ✅ Completed | [Sprint 3 Report](docs/sprint-reports/Sprint%203%20Report%20(EN).md) |
+| 4 | Integration + Testing | ⏳ In progress (S4-01, S4-02, S4-05 merged) | — |
 | 5 | Final + Demo | — | — |
 
-## 🏗 Proje Yapısı
+## 🏗 Project Structure
 
 ```
 CM6453-Distributed-Agent-Project/
-├── master-agent/          # Görev bölme, ajan seçimi, dağıtım, durum takibi
+├── start.py               # Starts everything with one command (database, agents, dashboard)
+├── master-agent/          # Task breakdown, agent selection, distribution, status tracking, team pool
 ├── worker-agents/
-│   ├── common/            # Her ajanın çalıştırdığı HTTP sunucusu (S2-08)
-│   ├── run_local_agents.py# worker ajanları tek bilgisayarda başlatır (demo)
+│   ├── common/            # Agent HTTP server, task runner, "Join team" worker (pool_worker.py)
+│   ├── run_local_agents.py# Starts the worker agents on one computer (demo)
 │   ├── frontend-agent/
 │   ├── backend-agent/
-│   ├── database-agent/    # SQLite şeması, yetenek puanları, migration'lar
+│   ├── database-agent/    # SQLite schema, skill scores, migrations
 │   ├── testing-agent/
-│   └── integration-agent/ # S4-02: dosyalar birbirine uyuyor mu, integration/report.md
-├── shared/                # Ortak modeller, config, mesaj protokolü
-├── requirements-service/  # Gereksinim formu + izleme paneli REST API'si
-├── web/                   # 🌐 İzleme paneli (dashboard)
-├── model_eval/            # Yerel LLM yetenek ölçümü (S2-02)
-├── docs/                  # Mimari, sprint raporları, kart açıklamaları
-└── tests/                 # pytest testleri
+│   ├── integration-agent/ # S4-02: do the files fit together? → integration/report.md
+│   └── review-agent/      # S4-04: code review (security, error handling) → review/<step>.md
+├── shared/                # Shared models, config, message protocol
+├── requirements-service/  # Requirement form + dashboard REST API
+├── web/                   # 🌐 Monitoring dashboard
+├── model_eval/            # Local LLM skill measurement (S2-02)
+├── docs/                  # Architecture, sprint reports, setup guides
+└── tests/                 # pytest tests
 ```
 
-## 🚀 Hızlı Başlangıç
+## 🚀 Quick Start
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
@@ -44,74 +46,86 @@ pip install -r requirements.txt
 python3 start.py
 ```
 
-`start.py` her şeyi tek komutla ayağa kaldırır ve tarayıcıda paneli açar (http://localhost:8000):
+`start.py` brings everything up with a single command and opens the dashboard in the browser (http://localhost:8000):
 
-1. Veritabanı yoksa kurar (tablolar, ajanlar, ölçülmüş model puanları)
-2. Bu bilgisayardaki 4 worker ajanı başlatır
-3. Ajanları 2 saniyede bir yoklar (heartbeat)
+1. Creates the database if it does not exist (tables, agents, measured model scores) and applies migrations
+2. Starts the worker agents on this computer
+3. Polls the agents every 2 seconds (heartbeat)
 
-Sonrası panelden yapılır, terminali takip etmek gerekmez:
+Everything else happens in the dashboard (the UI is in Turkish); there is no need to watch the terminal:
 
-- **Görev Ver:** gereksinimi yaz, "Görevleri dağıt"a bas. Her alt görevin hangi ajana gittiğini, ajanın skorunu ve kabul/ret sonucunu görürsün.
-- **Mesaj Akışı:** Master ile ajanlar arasındaki her mesaj (`TASK_ASSIGN`, `TASK_ACK`, `HEARTBEAT`) canlı akar.
-- **Ajan kartları:** her ajanı **Açık / Kapalı** yapabilirsin; kapalı ajana görev gitmediğini görürsün.
-- **Demo'yu sıfırla:** ajan kuyruklarını ve görev geçmişini temizler.
-- **Sahte LLM / Ollama:** sahte LLM Ollama olmadan sabit 4 görev üretir; Ollama açıksa gerçek LLM seçilebilir (`config.MASTER_MODEL`).
+- **Submit a requirement:** type the requirement and press **Görevleri dağıt** (Distribute tasks). The Master splits it into five steps (database → backend → frontend + testing → integration) and shows which agent gets each step, the agent's score and whether it accepted the task.
+- **Build progress:** a progress bar and per-step status; each step shows its generated files and its code review status (S4-04), and failures show their type and a hint on what to do (S4-05).
+- **Message stream:** every message between the Master and the agents (`TASK_ASSIGN`, `TASK_ACK`, `TASK_RESULT`, `HEARTBEAT`) is shown live.
+- **Agent cards:** each agent can be switched **On / Off**; no tasks are sent to an agent that is off.
+- **Demo'yu sıfırla** (Reset demo): clears agent queues and task history.
+- **Mock LLM / Ollama:** the mock LLM works without Ollama and produces a fixed set of tasks; when Ollama is running the real LLM can be selected (`config.MASTER_MODEL`).
 
-| Seçenek | Ne yapar |
-|---------|----------|
-| `--fresh` | Veritabanını silip sıfırdan kurar |
-| `--port 8080` | Paneli başka portta açar |
-| `--host 0.0.0.0` | Paneli ekipteki diğer bilgisayarlara (Tailscale) açar |
-| `--ekip` | Ekip modunda açar (panelin sağ üstündeki **Ekip** düğmesiyle aynı): görevler ekip arkadaşlarının "Ekibe katıl" ile eklediği bilgisayarlarda çalışır |
-| `--tailscale` | (eski yöntem) Ajanlar ekip arkadaşlarının bilgisayarında çalışır (`config.TAILSCALE_ENDPOINTS`); panel otomatik `0.0.0.0`'da açılır ve her ajan sahibinin çalıştıracağı komutu yazdırır |
-| `--no-browser` | Tarayıcıyı otomatik açmaz |
+| Option | What it does |
+|--------|--------------|
+| `--fresh` | Deletes the database and recreates it from scratch |
+| `--port 8080` | Opens the dashboard on another port |
+| `--host 0.0.0.0` | Makes the dashboard reachable from other team computers (Tailscale) |
+| `--ekip` | Starts in team mode (same as the **Ekip** button at the top right): tasks run on teammates' computers that joined with "Ekibe katıl" |
+| `--tailscale` | (legacy) Agents run on teammates' computers at fixed addresses (`config.TAILSCALE_ENDPOINTS`); the dashboard listens on `0.0.0.0` and prints the command each agent owner must run |
+| `--no-browser` | Does not open the browser automatically |
 
-**Ekip modu (önerilen):** Her ekip arkadaşı projeyi kendi bilgisayarında `python3 start.py` ile açar, paneldeki **Ekibe katıl** kartında Tailscale IP'sini ve cihaz adını görür, Ollama'daki modellerinden birini seçip **Aktif et**'e basar. Master'ın panelinde (sağ üstte **Ekip** seçili) bilgisayarı birkaç saniye içinde belirir. Master Agent gereksinimi böler ve her alt görevi o an boşta olan, modeli o işe en uygun bilgisayara verir; boşta bilgisayar yoksa görev sırada bekler, bağlantısı kopan bilgisayarın görevi başka bilgisayara geçer. Bağlantıyı katılan bilgisayar açar ("iş var mı?" diye sorar), bu yüzden WSL/güvenlik duvarı ayarı gerekmez.
+Tests (no Ollama needed): `python3 -m pytest -q`
 
-Eski yöntem, sabit ajan adresleriyle: `python3 join.py` (ajanı Tailscale adresinden bulur, WSL/Ollama/model/panel ayarlarını kontrol eder ve başlatır; `--kisayol` masaüstüne çift tıklanan kısayol koyar).
+### Team mode (recommended for distributed runs)
 
-Ajan adresleri `shared/config.py`'den okunur: varsayılan `AGENT_ENDPOINTS` (hepsi `localhost`, tek bilgisayar), `--tailscale` ile `TAILSCALE_ENDPOINTS`. `localhost` olanlar bu bilgisayarda başlatılır; diğerleri uzak ajan olarak izlenir. Dağıtık kurulum: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
+1. The Master (Turgay) runs `python3 start.py --ekip`, or selects **Ekip** at the top right of the dashboard.
+2. Each teammate runs `python3 start.py` on their own computer. In the **Ekibe katıl** (Join team) card they see their Tailscale IP and device name, pick one of their Ollama models and press **Aktif et** (Activate).
+3. Within a few seconds the computer appears in the **Ekip bilgisayarları** (Team computers) card on the Master's dashboard.
 
-Testler (Ollama gerekmez): `python3 -m pytest -q`
+The Master Agent still breaks the requirement down and keeps the dependency order. Each subtask goes to the computer that is **idle at that moment** and whose model best fits the task's skill weights. If no computer is idle, the task waits in a queue. If a computer drops out mid-task, its task moves to another computer, and transient failures (Ollama down, timeout) are retried automatically.
 
-### Üretilen proje ve GitHub
+The teammate's computer opens the connection (it polls the Master: "any work for me?"), so no WSL, firewall or `tailscale serve` setup is needed on their side. In WSL, an Ollama running on Windows is found automatically; the address can also be set with the `OLLAMA_HOST` environment variable.
 
-Ajanların ürettiği dosyalar her sonuç geldikçe `projects/<gereksinim-no>/` klasörüne yazılır (git'e girmez): `database/schema.sql`, `backend/app.py`, `frontend/index.html`, `testing/test_app.py`, bir `README.md` ve uygulamayı başlatan `run.py`. Yapım kartında:
+- To try team mode on a single computer: run `python3 ekip_deneme.py` while the Master dashboard is open (starts three test teammates; `--tailscale` connects through the Tailscale address).
+- Legacy method with fixed agent addresses: `python3 join.py` (finds the agent from the Tailscale address, checks WSL/Ollama/model/dashboard and starts it; `--kisayol` puts a double-click shortcut on the desktop).
+- Setup and troubleshooting: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 
-- **Projeyi indir (.zip):** klasörün tamamı.
-- **GitHub ile giriş yap → GitHub'a gönder:** proje, giriş yapan kullanıcının kendi hesabında **yeni** bir `cm6453-…` reposuna tek commit olarak gider. Aynı yapım tekrar gönderilirse aynı repoya yeni commit gider.
-  - Giriş GitHub'ın "device flow"u ile yapılır: panel bir kod gösterir, kod `github.com/login/device` sayfasında girilir. İzin: `public_repo`.
-  - Token yalnızca paneli çalıştıran bilgisayarın belleğinde durur ve 8 saatte geçersiz olur. "Beni hatırla" seçilirse `~/.cm6453/github.json` dosyasına (yalnızca kullanıcıya açık) yazılır.
-  - Kullanıcının mevcut repolarına yazılmaz: yalnızca panelin açıp kaydettiği repoya yazılır, ad çakışırsa `-2`, `-3` eklenir.
-  - GitHub adresleri yalnızca paneli çalıştıran bilgisayardan ve panelin kendi sayfasından kullanılabilir (Tailscale'deki başka bir bilgisayar ya da başka bir web sitesi kullanamaz).
-  - OAuth uygulamasının Client ID'si `shared/config.py` → `GITHUB_CLIENT_ID` (gizli değildir; client secret kullanılmaz).
+### Generated project and GitHub
 
-## 📐 Mimari
+As results arrive, the generated files are written to `projects/<requirement-id>/` (ignored by git): `database/schema.sql`, `backend/app.py`, `frontend/index.html`, `testing/test_app.py`, `integration/report.md`, `review/<step>.md`, a `README.md` and a `run.py` that starts the application. In the build card:
+
+- **Projeyi indir (.zip)** (Download project): the whole folder.
+- **GitHub ile giriş yap → GitHub'a gönder** (Sign in with GitHub → Push to GitHub): the project goes as a single commit to a **new** `cm6453-…` repository in the signed-in user's own account. Pushing the same build again adds a new commit to the same repository.
+  - Sign-in uses GitHub's device flow: the dashboard shows a code that is entered at `github.com/login/device`. Scope: `public_repo`.
+  - The token stays only in the memory of the computer running the dashboard and expires after 8 hours. With "Remember me" it is saved to `~/.cm6453/github.json` (readable only by the user).
+  - The user's existing repositories are never written to: only repositories created and recorded by the dashboard are used; on a name clash `-2`, `-3` is appended.
+  - The GitHub endpoints can only be used from the computer running the dashboard and from the dashboard's own page (not from another computer on Tailscale or from another website).
+  - The OAuth app's Client ID is in `shared/config.py` → `GITHUB_CLIENT_ID` (it is not a secret; no client secret is used).
+
+## 📐 Architecture
 
 ```
-Kullanıcı → Master Agent → (görev sınıflandırma, ajan seçimi) → HTTP → Worker Agent'lar
-                 │                                                  │
-                 └──────────── SQLite (görevler, yönlendirme, ajan durumları) ◀── heartbeat
+User → Master Agent → (task breakdown, agent selection) → HTTP → Worker Agents
+              │                                                  │
+              └────── SQLite (tasks, routing, results, agent status) ◀── heartbeat / TASK_RESULT
+                                                                 │
+                         projects/<id>/ ◀── generated files + integration report → .zip / GitHub
 ```
 
-- Ayrıntılar: [`docs/architecture.md`](docs/architecture.md)
-- Sprint 2 kart kart açıklama ve demo: [`docs/sprint-2-implementation.md`](docs/sprint-2-implementation.md)
-- Ekip bilgisayarlarını Tailscale ile bağlama: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
+- Details: [`docs/architecture.md`](docs/architecture.md)
+- Database ER diagram: [`docs/database-er-diagram.md`](docs/database-er-diagram.md)
+- Sprint 2 card-by-card walkthrough and demo: [`docs/sprint-2-implementation.md`](docs/sprint-2-implementation.md)
+- Connecting team computers with Tailscale: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 
-## 🧩 Bileşenler
+## 🧩 Components
 
-| Klasör | Ne yapar | Ayrıntı |
-|--------|----------|---------|
-| `master-agent/` | Gereksinimi alır, böler, ajan seçer, gönderir, DB'ye yazar | [README](master-agent/README.md) |
-| `worker-agents/` | Ajan sunucusu ve ajan rolleri | [README](worker-agents/README.md) |
-| `worker-agents/database-agent/` | SQLite şeması, yetenek profilleri | [README](worker-agents/database-agent/README.md) |
+| Folder | What it does | Details |
+|--------|--------------|---------|
+| `master-agent/` | Receives the requirement, breaks it down, selects agents, dispatches tasks, records results, handles failures and the team pool | [README](master-agent/README.md) |
+| `worker-agents/` | Agent server and agent roles (database, backend, frontend, testing, integration, review) | [README](worker-agents/README.md) |
+| `worker-agents/database-agent/` | SQLite schema, skill profiles, migrations | [README](worker-agents/database-agent/README.md) |
 | `shared/` | `models.py`, `config.py`, `protocol.py` | [README](shared/README.md) |
-| `requirements-service/` | Gereksinim → prompt hattı, panel API'si | [README](requirements-service/README.md) |
-| `web/` | İzleme paneli | [README](web/README.md) |
-| `model_eval/` | Model yetenek testleri | [README](model_eval/README.md) |
-| `tests/` | Test altyapısı | [README](tests/README.md) |
+| `requirements-service/` | Requirement → prompt pipeline, dashboard API | [README](requirements-service/README.md) |
+| `web/` | Monitoring dashboard | [README](web/README.md) |
+| `model_eval/` | Model skill tests | [README](model_eval/README.md) |
+| `tests/` | Test infrastructure | [README](tests/README.md) |
 
-## 📄 Lisans
+## 📄 License
 
 MIT License

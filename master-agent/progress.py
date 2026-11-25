@@ -8,6 +8,9 @@ Bu modül veritabanından o gereksinimin anlık durumunu toplar:
     requirement_progress(conn, requirement_id=None) -> dict   (None: en son gereksinim)
     task_output(conn, task_id)                       -> dict   (görevin ürettiği dosyalar)
 
+S4-04: her adımda "review" alanı kod incelemesinin durumunu, "files" listesi de inceleme
+raporunu (review/<kategori>.md) içerir.
+
 Süreler sunucuda saniye olarak hesaplanır; task_routing.sent_at yerel saatle,
 TASK_RESULT.finished_at UTC ile, requirements.created_at SQLite UTC'siyle yazıldığı
 için tarayıcıya ham zaman göndermek saat dilimi hatalarına yol açıyordu.
@@ -15,6 +18,8 @@ için tarayıcıya ham zaman göndermek saat dilimi hatalarına yol açıyordu.
 import json
 from datetime import datetime, timezone
 from typing import Optional
+
+import code_review
 
 PIPELINE = ("database", "backend", "frontend", "testing", "integration")
 LABELS = {"database": "Database", "backend": "Backend",
@@ -86,6 +91,7 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
     # S4-03: eski veritabanında details sütunu olmayabilir
     details_col = "details" if has_results and "details" in {
         r[1] for r in conn.execute("PRAGMA table_info(task_results)")} else "NULL"
+    has_reviews = _table_exists(conn, "code_reviews")
 
     tasks = conn.execute(
         """SELECT t.id, t.task_id, t.category, t.title, t.description, t.status,
@@ -163,6 +169,14 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
             })
         elif status == "in_progress":
             step["elapsed_seconds"] = _seconds(started, now)
+        # S4-04: kod incelemesi (durum, tur, ciddi sorun sayısı) ve raporu
+        step["review"] = code_review.review_view(conn, row_id) if has_reviews else None
+        report = code_review.report_for_task(conn, row_id) if has_reviews else None
+        if report:
+            path, text = report
+            step["files"] = [f for f in step["files"] if f["path"] != path] + [{
+                "path": path, "lines": text.count("\n") + (0 if text.endswith("\n") or not text else 1),
+                "bytes": len(text.encode("utf-8"))}]
         steps.append(step)
 
     order = {c: i for i, c in enumerate(PIPELINE)}
@@ -182,7 +196,9 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
         state = "partial"
     end = (last_finish or now) if finished else now
 
+    from conflict_resolution import conflict_records
     return {
+        "conflicts": conflict_records(conn, req_id),
         "requirement": {"id": req_id, "text": text},
         "state": state,
         "finished": finished,
@@ -201,11 +217,11 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
 
 def task_output(conn, task_id: str) -> Optional[dict]:
     """Görevin son sonucunun dosyaları ve özeti. Görev yoksa None."""
-    row = conn.execute("SELECT id, category, title FROM tasks WHERE task_id = ?",
+    row = conn.execute("SELECT id, category, title, requirement_id FROM tasks WHERE task_id = ?",
                        (str(task_id),)).fetchone()
     if row is None:
         return None
-    row_id, category, title = row
+    row_id, category, title, requirement_id = row
     result = None
     if _table_exists(conn, "task_results"):
         result = conn.execute(
@@ -218,6 +234,13 @@ def task_output(conn, task_id: str) -> Optional[dict]:
                 "status": None, "files": {}, "summary": "", "error": "", "text": ""}
     status, output, summary, error, attempts, model = result
     files = _files(output)
+    if category == 'integration' and 'integration/report.md' in files:
+        from conflict_resolution import conflict_records, report_section
+        files['integration/report.md'] += report_section(conflict_records(conn, requirement_id))
+
+    report = code_review.report_for_task(conn, row_id)
+    if report:
+        files = {**files, report[0]: report[1]}
     return {"task_id": task_id, "category": category, "title": title, "status": status,
             "files": files, "summary": summary or "", "error": error or "",
             "attempts": attempts, "model": model,

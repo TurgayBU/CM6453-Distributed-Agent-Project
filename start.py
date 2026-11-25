@@ -67,9 +67,12 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         from migrate_integration import migrate_integration
         from seed_agents import seed_agents
         migrate_integration(db_path, verbose=False)
+        # S4-04: 'review' kategorisi, code_reviews tablosu ve Code Review Agent kaydı
+        from migrate_review import migrate_review
+        migrate_review(db_path, verbose=False)
         with sqlite3.connect(db_path) as conn:
             added = seed_agents(conn)
-        if added:  # yeni eklenen ajanın (agent_ilayda) ölçülmüş puanları da yazılsın
+        if added:  # yeni eklenen ajanların (agent_ilayda, agent_melisa_review) puanları da yazılsın
             from import_model_scores import import_scores
             with contextlib.redirect_stdout(io.StringIO()):
                 import_scores()

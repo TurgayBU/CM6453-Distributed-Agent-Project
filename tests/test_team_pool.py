@@ -347,3 +347,140 @@ def test_ekipte_gecici_hata_yeniden_denenir_ve_baska_bilgisayar_alabilir(master)
     finally:
         for w in workers:
             w.stop()
+
+
+def test_ekipte_kod_incelemesi_ve_geri_gonderme(master):
+    """S4-04 + ekip modu: incelemeler de havuza gider; ciddi sorun bulunan görev yorumlarla
+    yeniden havuza gider, düzeltilip tekrar incelenir ve yapım tamamlanır."""
+    from types import SimpleNamespace
+    center, url, db_path = master
+    seen = {"backend": 0, "reviews": 0, "feedback": None}
+
+    def rol(category):
+        def run(t, ctx, llm):
+            if category == "review":
+                seen["reviews"] += 1
+                bad = ("backend/app.py" in str(t) + str(ctx)) and seen["backend"] == 1
+                if bad:
+                    return {"status": "done", "summary": "1 ciddi sorun",
+                            "files": {"review/backend.md": "# SQL injection"},
+                            # rolün ek alanları TASK_RESULT.details'e gider
+                            "verdict": "changes_requested", "serious": 1,
+                            "feedback": "backend/app.py:3 SQL injection: ? kullanın"}
+                return {"status": "done", "summary": "Onaylandı",
+                        "files": {"review/x.md": "ok"}, "verdict": "approved", "serious": 0}
+            if category == "backend":
+                seen["backend"] += 1
+                if seen["backend"] == 2:
+                    seen["feedback"] = t.get("description", "")
+            return {"status": "done", "files": {f"{category}/app.py" if category == "backend"
+                                                else f"{category}/x.txt": "ok"}}
+        return SimpleNamespace(run=run)
+
+    workers = [worker(url, "esra", "qwen2.5-coder:7b"), worker(url, "melisa", "qwen2.5-coder:7b")]
+    for w in workers:
+        w.runner.role_loader = rol
+        w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 2)
+        req_id = center.run("Basit bir not uygulaması", mode="ollama_yok")["requirement_id"]
+
+        def statuses():
+            with sqlite3.connect(db_path) as conn:
+                return dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
+                                         (req_id,)).fetchall())
+        assert wait_for(lambda: set(statuses().values()) == {"done"}, 60), statuses()
+        assert seen["backend"] == 2 and "SQL injection" in (seen["feedback"] or "")
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute(
+                """SELECT t.category, r.status, r.agent_name FROM code_reviews r
+                   JOIN tasks t ON t.id = r.task_id WHERE t.requirement_id = ? ORDER BY r.id""",
+                (req_id,)).fetchall()
+        backend = [r[1] for r in rows if r[0] == "backend"]
+        assert backend == ["changes_requested", "approved"], rows
+        assert {r[0] for r in rows} == {"database", "backend", "frontend", "testing"}
+        assert all(r[2].startswith("ekip/") for r in rows), rows   # incelemeyi yapan bilgisayar
+        assert not center._unsynced                                # takılı kalan atama yok
+        # 5 görev + 1 düzeltme + 5 inceleme (4 + backend tekrar)
+        assert sum(m["done"] for m in center.pool.snapshot()["members"]) == 5 + 1 + 5
+    finally:
+        for w in workers:
+            w.stop()
+
+
+def test_ekipte_cakisma_cozumu(master):
+    """S4-07 + ekip modu: Integration uyumsuzluk bulur; sorumlu görev (frontend) havuz
+    üzerinden yeniden yapılır, Integration tekrar çalışır ve çakışma 'resolved' olur."""
+    from types import SimpleNamespace
+    center, url, db_path = master
+    seen = {"frontend": 0, "integration": 0, "revision": ""}
+    problem = "frontend GET /api/authors çağırıyor, backend'de böyle bir endpoint yok"
+
+    def rol(category):
+        def run(t, ctx, llm):
+            if category == "review":
+                return {"status": "done", "summary": "Onaylandı", "files": {"review/x.md": "ok"},
+                        "verdict": "approved", "serious": 0}
+            if category == "integration":
+                seen["integration"] += 1
+                if seen["integration"] == 1:
+                    return {"status": "failed", "error": problem,
+                            "files": {"integration/report.md": "# Integration\n" + problem},
+                            "checks": [{"key": "endpoints", "status": "fail", "problems": [problem]}]}
+                return {"status": "done", "files": {"integration/report.md": "# Integration\nok"},
+                        "checks": [{"key": "endpoints", "status": "pass", "problems": []}]}
+            if category == "frontend":
+                seen["frontend"] += 1
+                if seen["frontend"] == 2:
+                    seen["revision"] = t.get("description", "")
+            return {"status": "done", "files": {f"{category}/x.txt": "ok"}}
+        return SimpleNamespace(run=run)
+
+    workers = [worker(url, "esra", "qwen2.5-coder:7b"), worker(url, "okan", "gemma3:4b")]
+    for w in workers:
+        w.runner.role_loader = rol
+        w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 2)
+        req_id = center.run("Basit bir kütüphane uygulaması", mode="ollama_yok")["requirement_id"]
+
+        def finished():
+            with sqlite3.connect(db_path) as conn:
+                rows = dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
+                                         (req_id,)).fetchall())
+            return seen["integration"] >= 2 and set(rows.values()) == {"done"}
+        assert wait_for(finished, 60), seen
+        assert seen["frontend"] == 2 and "S4-07 REVISION" in seen["revision"] and problem in seen["revision"]
+        with sqlite3.connect(db_path) as conn:
+            conflicts = conn.execute("SELECT category, status FROM conflicts WHERE requirement_id = ?",
+                                     (req_id,)).fetchall()
+            agents = {a for (a,) in conn.execute(
+                """SELECT a.agent_name FROM task_routing tr JOIN tasks t ON t.id = tr.task_id
+                   JOIN agents a ON a.id = tr.agent_id WHERE t.requirement_id = ?""", (req_id,))}
+        assert conflicts == [("frontend", "resolved")], conflicts
+        assert agents and all(a.startswith("ekip/") for a in agents), agents  # 'ekip'te takılı yok
+        assert not center._unsynced
+    finally:
+        for w in workers:
+            w.stop()
+
+
+def test_macte_tailscale_ip_arayuzden_bulunur(monkeypatch):
+    """macOS'taki Tailscale uygulamasında UDP yolu Wi-Fi adresini verir; IP ağ
+    arayüzlerinden (ifconfig) bulunur. Bulunamazsa ekip arkadaşları panele ulaşamazdı."""
+    import subprocess
+    monkeypatch.setattr(control_center, "_udp_tailscale_ip", lambda: None)
+    control_center._ts_cache.update(at=0.0, ip=None)
+    ifconfig = ("en0: flags=8863<UP,BROADCAST> mtu 1500\n\tinet 192.168.1.34 netmask 0xffffff00\n"
+                "utun4: flags=8051<UP,POINTOPOINT> mtu 1280\n"
+                "\tinet 100.76.63.71 --> 100.76.63.71 netmask 0xffffffff\n")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, stdout=ifconfig if cmd[0] == "ifconfig" else "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert control_center.detect_tailscale_ip() == "100.76.63.71"
+    assert control_center.detect_tailscale_ip() == "100.76.63.71"
+    assert calls == ["ifconfig"]                         # 30 sn saklanır
+    control_center._ts_cache.update(at=0.0, ip=None)

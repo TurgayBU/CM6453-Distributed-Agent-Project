@@ -11,6 +11,7 @@ Her TASK_RESULT geldiğinde (ControlCenter) o gereksinimin klasörü güncelleni
         frontend/index.html
         testing/test_app.py
         integration/report.md    S4-02: dosyalar birbirine uyuyor mu (uyumsuzluk varsa da yazılır)
+        review/<adım>.md         S4-04: kod incelemesi raporları (güvenlik, hata yönetimi)
 
     collect_files(conn, requirement_id) -> {"yol": "içerik"}   (veritabanındaki son sonuçlardan)
     write_project(conn, requirement_id, root) -> dict | None    (dosya yoksa None)
@@ -25,6 +26,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
+from code_review import review_reports
 from progress import PIPELINE, requirement_progress
 
 GENERATED_NAMES = ("README.md", "run.py")
@@ -105,7 +107,7 @@ def safe_path(path: str) -> Optional[PurePosixPath]:
 
 def collect_files(conn, requirement_id: int) -> dict:
     """Gereksinimin görevlerinin son sonuçlarındaki dosyalar. Aynı yolu iki görev
-    yazarsa bağımlılık sırasında sonra gelen kazanır (çakışma çözümü S4-07).
+    yazarsa önceki korunur, sonraki farklı bir adla saklanır (S4-07).
     Yalnızca başarılı sonuçlar alınır; REPORT_CATEGORIES'in raporu her durumda alınır."""
     placeholders = ",".join("?" for _ in REPORT_CATEGORIES)
     rows = conn.execute(
@@ -119,6 +121,7 @@ def collect_files(conn, requirement_id: int) -> dict:
     order = {c: i for i, c in enumerate(PIPELINE)}
     rows.sort(key=lambda r: order.get(r[0], len(order)))
     files = {}
+    from conflict_resolution import merge_files, conflict_records, report_section, record_collisions
     for _category, output in rows:
         try:
             parsed = json.loads(output) if output else None
@@ -126,7 +129,21 @@ def collect_files(conn, requirement_id: int) -> dict:
             continue
         if not isinstance(parsed, dict):
             continue
+        incoming = {}
         for path, content in parsed.items():
+            safe = safe_path(path)
+            if safe is not None and isinstance(content, str):
+                incoming[str(safe)] = content
+        warnings = merge_files(files, incoming, _category)
+        record_collisions(conn, requirement_id, warnings)
+
+    records = conflict_records(conn, requirement_id)
+    if records:
+        report = 'integration/report.md'
+        files[report] = files.get(report, '# Integration report\n') + report_section(records)
+
+    if files:
+        for path, content in review_reports(conn, requirement_id).items():
             safe = safe_path(path)
             if safe is not None and isinstance(content, str):
                 files[str(safe)] = content
@@ -182,6 +199,10 @@ def build_readme(progress: dict, files: dict) -> str:
     if "integration/report.md" in files:
         lines += ["", "Entegrasyon raporu (dosyaların birbirine uyup uymadığı): "
                       "[`integration/report.md`](integration/report.md)"]
+    reviews = sorted(p for p in files if p.startswith("review/"))
+    if reviews:
+        lines += ["", "Kod incelemesi raporları (güvenlik açıkları, eksik hata yönetimi): "
+                      + ", ".join(f"[`{p}`]({p})" for p in reviews)]
     if progress["state"] != "done":
         lines += ["", f"> Not: yapım tamamlanmadan yazıldı ({progress['done']}/{progress['total']} "
                       "adım). Eksik adımların dosyaları yok."]

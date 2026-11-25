@@ -164,6 +164,13 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "7. Reply with exactly one ```python code block and nothing else.",
     ]
     parts += ["", "Start from this skeleton and complete it:", "```python", SKELETON.strip(), "```"]
+    revision_files = context.get("revision_files") or {}
+    if isinstance(revision_files, dict) and revision_files:
+        parts += ["", "Previous files to revise (preserve valid behavior):"]
+        for path, content in revision_files.items():
+            if isinstance(content, str):
+                parts += [str(path), content[:12000]]
+        parts += ["Return the complete corrected file, not a diff."]
     if previous_error:
         parts += ["", f"Your previous answer was rejected because: {previous_error}",
                   "Fix this problem and send the complete file again."]

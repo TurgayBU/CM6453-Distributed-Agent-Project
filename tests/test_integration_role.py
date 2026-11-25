@@ -330,3 +330,21 @@ def test_role_interface_matches_other_roles():
     loaded = load_role("integration")
     assert loaded.CATEGORY == "integration" and loaded.OUTPUT_FILE == "integration/report.md"
     assert all(callable(getattr(loaded, n)) for n in ("build_prompt", "validate", "run"))
+
+
+def test_s407_missing_column_detected():
+    app = APP + '\nQ = "SELECT nonexistent_column FROM books"\n'
+    check = role.check_tables(context(**{"backend/app.py": app}))
+    assert check.status == "fail"
+    assert any("nonexistent_column" in p for p in check.problems)
+
+
+def test_s407_test_contract_detection():
+    bad = TESTS.replace('"/api/books"', '"/api/not_real"') + '\nfrom app import nonexistent_function\n'
+    problems = role.test_contract_problems(APP, bad)
+    assert any('missing endpoint: /api/not_real' in p for p in problems)
+    assert any('missing app symbol: nonexistent_function' in p for p in problems)
+
+
+def test_s407_test_contract_valid_parameter_path():
+    assert role.test_contract_problems(APP, TESTS) == []

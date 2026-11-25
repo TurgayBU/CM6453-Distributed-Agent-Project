@@ -27,6 +27,7 @@ def create_old_database(db_path):
         'database',
         'testing',
         'integration',
+        'review',
         'master',
         'scrum_master'
     ))"""
