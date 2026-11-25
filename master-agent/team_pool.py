@@ -236,6 +236,7 @@ class TeamPool:
                                       "category": running.get("task_type") or running.get("category")}
                                      if running else None),
                     "queued": len(m["outbox"]),
+                    "skills": dict(m["skills"]),
                     "done": m["done"], "failed": m["failed"],
                     "last_seen_seconds": round(now - m["last_seen"], 1) if m["last_seen"] else None,
                 })

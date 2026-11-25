@@ -600,8 +600,12 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         try:
             server = ThreadingHTTPServer((ip, port), self.server.RequestHandlerClass)
         except OSError as exc:
-            control.events.add("error", f"Panel {ip}:{port} adresinde açılamadı: {exc}")
+            error = f"Panel {ip}:{port} adresinde açılamadı: {exc}"
+            if getattr(control, "listener_error", None) != error:  # her denemede tekrar yazma
+                control.events.add("error", error)
+            control.listener_error = error
             return
+        control.listener_error = None
         threading.Thread(target=server.serve_forever, daemon=True).start()
         control.extra_listeners[ip] = server
         control.events.add("system", f"Panel uzak ajanlar için http://{ip}:{port} adresinde de dinliyor")
@@ -609,6 +613,12 @@ class RequirementHandler(SimpleHTTPRequestHandler):
     def _network_info(self) -> dict:
         host, port = self._panel_address()
         info = self.control.network_info(port)
+        ip = info["tailscale_ip"]
+        if info["mode"] in ("tailscale", "team") and host not in ("0.0.0.0", "", "::") and \
+                ip and ip not in self.control.extra_listeners:
+            # Ekip moduna geçildiğinde IP henüz bulunamamış ya da Tailscale sonradan bağlanmış
+            # olabilir: panel durumu her istendiğinde (birkaç saniyede bir) yeniden denenir
+            self._update_remote_listener()
         if host in ("0.0.0.0", "", "::"):
             info["reachable"] = True
         else:
@@ -617,7 +627,8 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             info["warning"] = ("Bu bilgisayarda Tailscale IP'si bulunamadı. Tailscale açık ve bağlı "
                                "olmalı; yoksa ekip arkadaşlarının bilgisayarları bu panele ulaşamaz.")
         elif info["mode"] == "team" and not info["reachable"]:
-            info["warning"] = "Panel Tailscale adresinde açılamadı; olay akışındaki hataya bakın."
+            info["warning"] = getattr(self.control, "listener_error", None) or \
+                "Panel Tailscale adresinde açılamadı; olay akışındaki hataya bakın."
         elif info["mode"] == "tailscale" and not info["tailscale_ip"]:
             info["warning"] = ("Bu bilgisayarda Tailscale IP'si bulunamadı. Tailscale uygulaması "
                                "açık ve bağlı mı? Uzak ajanlar sonuç gönderemez.")

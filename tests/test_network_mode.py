@@ -189,3 +189,37 @@ def test_api_tailscale_ipsinde_ek_dinleyici(panel_server, cc, monkeypatch):
     assert cc.extra_listeners == {}
     with pytest.raises(requests.ConnectionError):
         s.get(f"http://{ip}:{srv.server_port}/api/system", timeout=2)
+
+
+def test_ip_sonradan_bulununca_dinleyici_kendiliginden_acilir(panel_server, cc, monkeypatch):
+    """Ekip'e geçildiğinde Tailscale IP'si yoktu (Tailscale kapalı / macOS'ta bulunamadı);
+    IP bulununca panel durumu istendiğinde dinleyici kendiliğinden açılır."""
+    srv, s, base = panel_server
+    ip = "127.0.0.2"
+    try:
+        with socket.socket() as probe:
+            probe.bind((ip, 0))
+    except OSError:
+        pytest.skip(f"{ip} bu sistemde kullanılamıyor")
+    current = {"ip": None}
+    monkeypatch.setattr(control_center, "detect_tailscale_ip", lambda: current["ip"])
+    data = s.post(f"{base}/network", json={"mode": "team"}, timeout=10).json()
+    assert data["reachable"] is False and "bulunamadı" in data["warning"]
+    current["ip"] = ip                                  # Tailscale bağlandı
+    net = s.get(f"{base}/system", timeout=5).json()["network"]
+    assert net["reachable"] is True and "açılamadı" not in net.get("warning", "")
+    assert "bulunamadı" not in net.get("warning", "")
+    assert s.get(f"http://{ip}:{srv.server_port}/api/system", timeout=5).status_code == 200
+    s.post(f"{base}/network", json={"mode": "local"}, timeout=10)
+
+
+def test_dinleyici_acilamazsa_sebep_uyarida(panel_server, cc, monkeypatch):
+    srv, s, base = panel_server
+    monkeypatch.setattr(control_center, "detect_tailscale_ip", lambda: "203.0.113.7")  # bu makinede yok
+    s.post(f"{base}/network", json={"mode": "team"}, timeout=10)
+    for _ in range(3):
+        net = s.get(f"{base}/system", timeout=5).json()["network"]
+    assert net["reachable"] is False and "203.0.113.7" in net["warning"]
+    errors = [e for e in cc.events.since(0) if e["kind"] == "error" and "203.0.113.7" in e["message"]]
+    assert len(errors) == 1                              # her denemede olay akışına yazılmaz
+    s.post(f"{base}/network", json={"mode": "local"}, timeout=10)

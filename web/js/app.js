@@ -247,6 +247,7 @@ const CATEGORY_MAP = {
     database: { role: "Database Agent", icon: "database", color: "emerald" },
     testing: { role: "Testing Agent", icon: "test-tubes", color: "amber" },
     integration: { role: "Integration Agent", icon: "git-merge", color: "rose" },
+    team: { role: "Ekip bilgisayarı", icon: "laptop", color: "purple" },
 };
 
 function renderAgentCards(agents) {
@@ -266,13 +267,20 @@ function renderAgentCards(agents) {
     // ajanlar (agent_esra, agent_merve, ...) kullanılmaz, eski durumlarıyla yanıltmasınlar
     const net = (typeof systemInfo !== "undefined" && systemInfo && systemInfo.network) || {};
     const teamMode = net.mode === "team";
-    const shown = teamMode ? agents.filter((a) => a.category === "master") : agents;
-    const teamNote = teamMode ? `
+    // Ekip modunda: Master + "Ekibe katıl" ile katılan bilgisayarlar
+    const members = ((net.pool && net.pool.members) || []).map((m) => ({
+        pool: true, category: "team", role: "Ekip bilgisayarı", agent_name: m.name,
+        model_name: m.model, status: m.status, skills: m.skills || {}, ip: m.ip,
+        current: m.current_task, done: m.done, failed: m.failed,
+        last_heartbeat: m.last_seen_seconds != null ? new Date(Date.now() - m.last_seen_seconds * 1000).toISOString() : null,
+    }));
+    const shown = teamMode ? [...agents.filter((a) => a.category === "master"), ...members] : agents;
+    const teamNote = teamMode && !members.length ? `
         <div class="sm:col-span-2 lg:col-span-2 glass-card rounded-xl p-5 flex items-start gap-3 text-sm text-gray-400">
             <i data-lucide="users" class="w-5 h-5 text-accent-purple shrink-0 mt-0.5"></i>
             <div>
-                <p class="text-gray-200 font-medium">Ekip modu açık</p>
-                <p class="mt-1 text-xs">Görevler yukarıdaki <span class="text-gray-300">Ekip bilgisayarları</span> kartında görünen bilgisayarlara gider (şu an ${(net.pool && net.pool.active) || 0} bilgisayar bağlı). Sabit ajanlar (agent_esra, agent_merve, …) bu modda kullanılmadığı için gizlendi; görmek için sağ üstten <span class="text-gray-300">Yerel</span>'e geçin.</p>
+                <p class="text-gray-200 font-medium">Ekip modu açık, henüz katılan bilgisayar yok</p>
+                <p class="mt-1 text-xs">Ekip arkadaşları kendi panellerindeki <span class="text-gray-300">Ekibe katıl</span> kartından <span class="text-gray-300">Aktif et</span>'e bastığında bilgisayarları burada görünür ve görevler onlara gider. Sabit ajanlar (agent_esra, agent_merve, …) bu modda kullanılmadığı için gizlendi; görmek için sağ üstten <span class="text-gray-300">Yerel</span>'e geçin.</p>
             </div>
         </div>` : "";
 
@@ -406,6 +414,19 @@ function renderAgentCards(agents) {
  * - Panel tek başına açıldıysa: eski manuel durum butonları
  */
 function agentControlRow(agent, agentIdentifier, manualStatusRow) {
+    if (agent.pool) {  // ekip modunda katılan bilgisayar
+        const CAT = { database: "Veritabanı", backend: "Backend", frontend: "Frontend", testing: "Test",
+                      integration: "Entegrasyon", review: "Kod incelemesi" };
+        const cur = agent.current || {};
+        const label = CAT[cur.category] || cur.category || "";
+        const title = cur.title || "";
+        const text = title.startsWith(label) ? title : `${label}: ${title}`;  // "Kod incelemesi: …" tekrarlanmasın
+        const work = agent.current
+            ? `<span class="text-amber-400 truncate" title="${escapeHtml(title)}">${escapeHtml(text)}</span>`
+            : `<span>${agent.status === "offline" ? "Bağlı değil" : "Boşta, görev bekliyor"}</span>`;
+        return `<div class="flex items-center justify-between gap-2 pt-1 text-[10px] text-gray-500">
+            ${work}<span class="font-mono shrink-0">${escapeHtml(agent.ip || "")} · ${agent.done} bitti${agent.failed ? `, ${agent.failed} hata` : ""}</span></div>`;
+    }
     if (agent.managed === undefined) return manualStatusRow();
     if (agent.category === "master") {
         return `<div class="flex items-center justify-between pt-1 text-[10px] text-gray-500">
