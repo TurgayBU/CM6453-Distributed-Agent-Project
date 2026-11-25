@@ -255,4 +255,203 @@ def test_run_works_with_client_without_json_mode():
     assert role.run(TASK, CONTEXT, OldLLM())["status"] == "done"
 
 
+# --- S4-03: unittest parser, sınıflandırma, TASK_RESULT.details ve tekrar çalıştırma ---
+
+def test_parse_unittest_all_passing():
+    out = (
+        "test_a (test_app.TestBookAPI.test_a) ... ok\n"
+        "test_b (test_app.TestBookAPI.test_b) ... ok\n"
+        "test_c (test_app.TestBookAPI.test_c) ... ok\n\n"
+        "----------------------------------------------------------------------\n"
+        "Ran 3 tests in 0.012s\n\n"
+        "OK\n"
+    )
+    report = role.unittest_report.parse_unittest_output(out)
+    assert report["tests_run"] == 3
+    assert report["passed"] == 3
+    assert report["failed"] == 0
+    assert report["skipped"] == 0
+    assert report["failing_tests"] == []
+
+
+def test_parse_unittest_failures_errors_and_skips():
+    out = (
+        "test_create (test_app.TestBookAPI.test_create) ... FAIL\n"
+        "test_crash (test_app.TestBookAPI) ... ERROR\n"
+        "test_list (test_app.TestBookAPI.test_list) ... ok\n"
+        "test_skip (test_app.TestBookAPI.test_skip) ... skipped 'later'\n"
+        "======================================================================\n"
+        "FAIL: test_create (test_app.TestBookAPI.test_create)\n"
+        "----------------------------------------------------------------------\n"
+        "AssertionError: 500 != 201\n"
+        "======================================================================\n"
+        "ERROR: test_crash (test_app.TestBookAPI)\n"
+        "----------------------------------------------------------------------\n"
+        "RuntimeError: boom\n"
+        "----------------------------------------------------------------------\n"
+        "Ran 6 tests in 0.045s\n\n"
+        "FAILED (failures=1, errors=1, skipped=1)\n"
+    )
+    report = role.unittest_report.parse_unittest_output(out)
+    # passed = tests_run - failures - errors (skips are not failures)
+    assert report["tests_run"] == 6
+    assert report["passed"] == 4
+    assert report["failed"] == 2
+    assert report["skipped"] == 1
+    assert report["failing_tests"] == ["TestBookAPI.test_create", "TestBookAPI.test_crash"]
+
+
+def test_parse_unittest_no_tests_collected():
+    out = "----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK\n"
+    report = role.unittest_report.parse_unittest_output(out)
+    assert report == {"tests_run": 0, "passed": 0, "failed": 0, "skipped": 0, "failing_tests": []}
+    assert role.unittest_report.classify(out, 0, report) == "test_file_broken"
+
+
+def test_classification_broken_test_file_retries_then_succeeds():
+    """Import/NameError at import time -> test_file_broken -> testing agent retries."""
+    broken_import = GOOD_TEST.replace("from app import Handler, connect",
+                                      "from app import MissingSymbol")
+    llm = FakeLLM(fenced(broken_import), fenced(GOOD_TEST))
+    result = role.run(TASK, CONTEXT, llm)
+    assert result["status"] == "done"
+    assert result["attempts"] == 2
+    assert "MissingSymbol" in llm.prompts[1]
+    assert result["tests_run"] == 3 and result["passed"] == 3 and result["failed"] == 0
+    assert result["failing_tests"] == []
+    assert result["failure_kind"] is None
+
+
+def test_classification_broken_test_file_gives_up_with_kind():
+    """All attempts have broken import -> status='failed' and failure_kind='test_file_broken'."""
+    broken_name = GOOD_TEST.replace("class TestBookAPI(unittest.TestCase):",
+                                    "UNDEFINED_AT_IMPORT()\nclass TestBookAPI(unittest.TestCase):")
+    llm = FakeLLM(fenced(broken_name))
+    result = role.run(TASK, CONTEXT, llm, max_attempts=2)
+    assert result["status"] == "failed"
+    assert result["attempts"] == 2
+    assert result["failure_kind"] == "test_file_broken"
+
+
+def test_classification_backend_failure_does_not_retry_and_reports_finding():
+    """Deliberately broken backend endpoint -> no retry (attempts=1), status='done',
+    failing test name and counts in result/TASK_RESULT.details."""
+    broken_app = GOOD_APP.replace("self._json(200,", "self._json(500,")
+    ctx = {"requirement": "Online kütüphane sistemi", "files": {"backend/app.py": broken_app}}
+    llm = FakeLLM(fenced(GOOD_TEST), fenced(GOOD_TEST))
+    result = role.run(TASK, ctx, llm, max_attempts=3)
+    assert result["status"] == "done"
+    assert result["attempts"] == 1  # backend hatası: yeniden denenmez
+    assert len(llm.prompts) == 1
+    assert result["tests_run"] == 3
+    assert result["passed"] == 1
+    assert result["failed"] == 2
+    assert result["failure_kind"] == "backend_failure"
+    assert "TestBookAPI.test_get_books_returns_200" in result["failing_tests"]
+    assert "TestBookAPI.test_get_books_returns_json_list" in result["failing_tests"]
+    assert result["summary"] == "1/3 test geçti"
+
+    # TaskRunner._to_message bu alanları TASK_RESULT.details içine koyar
+    from types import SimpleNamespace
+    from task_runner import TaskRunner
+    runner = TaskRunner(SimpleNamespace(name="agent_okan", category="testing", model_name="gemma3:4b"))
+    msg = runner._to_message("t-test-1", result, "2026-11-23T10:00:00+00:00", 0.0)
+    assert msg["status"] == "done"
+    assert msg["details"]["tests_run"] == 3
+    assert msg["details"]["passed"] == 1
+    assert msg["details"]["failed"] == 2
+    assert msg["details"]["failure_kind"] == "backend_failure"
+    assert "TestBookAPI.test_get_books_returns_200" in msg["details"]["failing_tests"]
+
+
+def test_rerun_tests_endpoint_updates_details_without_calling_llm(tmp_path):
+    """POST /api/tests/rerun re-runs saved test file against current backend code
+    without calling any LLM, updates step details, and reflects broken/fixed backend."""
+    import sqlite3
+    import threading
+    import requests
+    from control_center import ControlCenter
+    from db_writer import save_run, save_task_result
+    from dispatcher import dispatch
+    from progress import requirement_progress
+    from seed_agents import seed_agents
+    from shared.protocol import make_task_result
+    from task_dependencies import add_dependencies
+    import server as panel
+
+    db_dir = ROOT / "worker-agents" / "database-agent" / "db"
+    db_path = tmp_path / "agents.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript((db_dir / "schema.sql").read_text(encoding="utf-8"))
+        seed_agents(conn)
+        conn.execute("UPDATE agents SET status='online', coding_score=75, reasoning_score=75, context_score=75")
+        w = {"coding": 0.4, "reasoning": 0.4, "context": 0.2}
+        tasks = add_dependencies([
+            {"category": "database", "title": "DB", "description": "x", "priority": 1, "weights": w},
+            {"category": "backend", "title": "API", "description": "x", "priority": 2, "weights": w},
+            {"category": "testing", "title": "Tests", "description": "x", "priority": 3, "weights": w},
+        ])
+        routes = dispatch(tasks)
+        req_id = save_run(conn, "Online kütüphane sistemi", tasks, routes)
+        ids = {r["task"].task_type: (r["task"].task_id, r["target_agent"]) for r in routes}
+        save_task_result(conn, make_task_result(ids["database"][0], ids["database"][1], "done",
+                                                files={"database/schema.sql": "CREATE TABLE books (id INT);"}))
+        save_task_result(conn, make_task_result(ids["backend"][0], ids["backend"][1], "done",
+                                                files={"backend/app.py": GOOD_APP}))
+        save_task_result(conn, make_task_result(
+            ids["testing"][0], ids["testing"][1], "done",
+            files={"testing/test_app.py": GOOD_TEST}, summary="3/3 test geçti",
+            details={"tests_run": 3, "passed": 3, "failed": 0, "failing_tests": [], "failure_kind": None},
+        ))
+
+    def forbidden_llm(*args, **kwargs):
+        raise AssertionError("LLM must not be called during test rerun")
+
+    projects_dir = tmp_path / "projects"
+    cc = ControlCenter(db_path, endpoints={}, projects_dir=projects_dir, llm_factory=forbidden_llm)
+    cc._write_project(req_id)
+    srv = panel.make_server("127.0.0.1", 0, db_path=db_path, control=cc)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    s = requests.Session()
+    s.trust_env = False
+    base = f"http://127.0.0.1:{srv.server_port}/api"
+    try:
+        # 1) Başlangıçta/progress'te 3/3 görünüyor
+        p0 = s.get(f"{base}/progress", timeout=5).json()
+        t_step = next(st for st in p0["steps"] if st["category"] == "testing")
+        assert t_step["details"]["passed"] == 3 and t_step["details"]["tests_run"] == 3
+
+        # 2) Proje klasöründeki backend/app.py'de endpoint kasıtlı bozulur (200 -> 500)
+        app_file = projects_dir / str(req_id) / "backend" / "app.py"
+        app_file.write_text(GOOD_APP.replace("self._json(200,", "self._json(500,"), encoding="utf-8")
+
+        # 3) Run tests again çağrılır -> LLM çağrılmaz, 1/3 geçer, kalan test adları döner
+        r = s.post(f"{base}/tests/rerun", json={"task_id": ids["testing"][0]}, timeout=30)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["summary"] == "1/3 test geçti"
+        assert body["details"]["tests_run"] == 3
+        assert body["details"]["passed"] == 1
+        assert body["details"]["failed"] == 2
+        assert body["details"]["failure_kind"] == "backend_failure"
+        assert "TestBookAPI.test_get_books_returns_200" in body["details"]["failing_tests"]
+
+        # 4) /api/progress güncellenmiş details ve summary'yi döndürür
+        p1 = s.get(f"{base}/progress", timeout=5).json()
+        t_step1 = next(st for st in p1["steps"] if st["category"] == "testing")
+        assert t_step1["summary"] == "1/3 test geçti"
+        assert t_step1["details"]["passed"] == 1
+        assert "TestBookAPI.test_get_books_returns_200" in t_step1["details"]["failing_tests"]
+
+        # 5) Hata durumları: olmayan görev -> 404, yanlış kategori -> 400
+        assert s.post(f"{base}/tests/rerun", json={"task_id": "yok"}, timeout=5).status_code == 404
+        assert s.post(f"{base}/tests/rerun", json={"task_id": ids["backend"][0]}, timeout=5).status_code == 400
+    finally:
+        cc.shutdown()
+        srv.shutdown()
+        srv.server_close()
+        panel.RequirementHandler.control = None
+
+
+
 

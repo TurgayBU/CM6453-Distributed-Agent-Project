@@ -24,6 +24,7 @@ Yalnızca Python standart kütüphanesi kullanır (pip install gerekmez).
 - GET  /api/project.zip     üretilen projeyi zip olarak indirir (?requirement_id=N)
 - GET  /api/progress        son gereksinimin yapım ilerlemesi (?requirement_id=N ile başkası)
 - GET  /api/output/<task_id> görevin ürettiği dosyalar (kod görüntüleyici için)
+- POST /api/tests/rerun     S4-03: kayıtlı testleri güncel backend'e karşı yeniden çalıştırır (LLM'siz)
 
 Üretilen her hat generated/<requirement_id>.json olarak saklanır.
 Master Agent ileride bu dosyaları (veya API'yi) okuyup adımları sırayla çalıştırabilir.
@@ -390,7 +391,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
 
-        if path in ("/api/run", "/api/reset", "/api/agents/power", "/api/network"):
+        if path in ("/api/run", "/api/reset", "/api/agents/power", "/api/network", "/api/tests/rerun"):
             return self._control_post(path)
 
         if path == "/api/results":
@@ -643,12 +644,21 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 self.control.set_network(mode)
                 self._update_remote_listener()
                 return self._send_json(HTTPStatus.OK, self._network_info())
+            if path == "/api/tests/rerun":
+                data = self._read_json()
+                task_id = str(data.get("task_id") or "").strip()
+                if not task_id:
+                    raise ValueError("'task_id' zorunludur")
+                return self._send_json(HTTPStatus.OK, self.control.rerun_tests(task_id))
             data = self._read_json()
             result = self.control.set_power(data.get("agent_name", ""), bool(data.get("on")))
             return self._send_json(HTTPStatus.OK, result)
         except ValidationError as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Geçersiz girdi", "fields": exc.errors})
-        except (ValueError, KeyError) as exc:
+        except KeyError as exc:
+            code = HTTPStatus.NOT_FOUND if path == "/api/tests/rerun" else HTTPStatus.BAD_REQUEST
+            return self._send_json(code, {"error": str(exc).strip("'\"")})
+        except ValueError as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc).strip("'\"")})
         except RuntimeError as exc:
             return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})

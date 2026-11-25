@@ -101,7 +101,7 @@ function renderProgress(force) {
     }
 
     // Değişmeyen kısımları her yoklamada yeniden çizme (seçim, kaydırma bozulmasın)
-    const key = JSON.stringify(p.steps.map((s) => [s.status, s.agent, s.summary, s.error, s.files.length, s.attempts]));
+    const key = JSON.stringify(p.steps.map((s) => [s.status, s.agent, s.summary, s.error, s.files.length, s.attempts, s.details]));
     if (!force && key === progressState.renderedKey) {
         tickProgress();
         return;
@@ -159,6 +159,49 @@ function shortError(text) {
     return t.length > 160 ? t.slice(0, 157) + "…" : t;
 }
 
+function testingDetail(s) {
+    const d = s.details || {};
+    if (d.tests_run == null) return "";
+    const failed = d.failed || 0;
+    const names = Array.isArray(d.failing_tests) ? d.failing_tests : [];
+    const color = failed ? "text-amber-400" : "text-emerald-400";
+    const skip = d.skipped ? ` <span class="text-gray-500">(${d.skipped} atlandı)</span>` : "";
+    const list = names.length
+        ? `<ul class="mt-1 space-y-0.5 text-[11px] font-mono text-rose-400/90">${names
+            .map((n) => `<li class="truncate" title="${escapeHtml(n)}">✗ ${escapeHtml(n)}</li>`)
+            .join("")}</ul>`
+        : "";
+    return `<div class="mt-2"><p class="text-[11px] font-medium ${color}">${d.passed ?? 0}/${d.tests_run} test geçti <span class="text-gray-500 font-normal">(${d.passed ?? 0}/${d.tests_run} tests passed)</span>${skip}</p>${list}</div>`;
+}
+
+async function rerunTests(taskId, btn) {
+    const oldHtml = btn ? btn.innerHTML : "";
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i data-lucide="loader" class="w-3 h-3 animate-spin"></i>Çalıştırılıyor…`;
+        renderIcons();
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/tests/rerun`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ task_id: taskId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        delete progressState.outputs[taskId];
+        await refreshProgress(true);
+        if (window.pollEvents) pollEvents();
+    } catch (e) {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = oldHtml;
+            renderIcons();
+        }
+        alert(`Testler çalıştırılamadı: ${e.message}`);
+    }
+}
+
 function stepBox(s) {
     const v = STATUS_VIEW[s.status] || STATUS_VIEW.pending;
     const style = STEP_STYLE[s.category] || { icon: "bot", color: "text-gray-400" };
@@ -166,19 +209,27 @@ function stepBox(s) {
         ? `<span class="font-mono tabular-nums" data-live="${escapeHtml(s.task_id)}">${formatDuration(liveSeconds(s.elapsed_seconds))}</span>`
         : s.elapsed_seconds != null ? `<span class="font-mono tabular-nums">${formatDuration(s.elapsed_seconds)}</span>` : "";
     let detail = "";
+    const testReport = s.category === "testing" ? testingDetail(s) : "";
     if (s.status === "pending" && s.waiting_for.length) {
         detail = `<p class="text-[11px] text-gray-500 mt-2">Önce bitmeli: ${escapeHtml(s.waiting_for.join(", "))}</p>`;
     } else if (s.status === "in_progress") {
         detail = `<p class="text-[11px] text-blue-400/90 mt-2 flex items-center gap-1.5"><i data-lucide="loader" class="w-3 h-3 animate-spin"></i>Model kodu yazıyor ve kontrol ediliyor</p>`;
     } else if (s.status === "failed") {
-        detail = `<p class="text-[11px] text-rose-400/90 mt-2 line-clamp-3" title="${escapeHtml(s.error)}">${escapeHtml(shortError(s.error))}</p>`;
+        detail = `<p class="text-[11px] text-rose-400/90 mt-2 line-clamp-3" title="${escapeHtml(s.error)}">${escapeHtml(shortError(s.error))}</p>${testReport}`;
+    } else if (s.status === "done" && testReport) {
+        detail = testReport;
     } else if (s.status === "done" && s.summary) {
         detail = `<p class="text-[11px] text-gray-400 mt-2 line-clamp-2" title="${escapeHtml(s.summary)}">${escapeHtml(s.summary)}</p>`;
     }
     const files = s.files.length
-        ? `<button onclick="selectBuildFile('${escapeHtml(s.task_id)}', '${escapeHtml(s.files[0].path)}', true)" class="mt-2 inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline">
+        ? `<button onclick="selectBuildFile('${escapeHtml(s.task_id)}', '${escapeHtml(s.files[0].path)}', true)" class="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline">
                <i data-lucide="file-code" class="w-3 h-3"></i>${s.files.length} dosya</button>`
         : "";
+    const rerun = s.category === "testing" && s.files.length
+        ? `<button onclick="rerunTests('${escapeHtml(s.task_id)}', this)" title="Run tests again (kayıtlı testleri güncel backend koduna karşı LLM'siz çalıştırır)" class="inline-flex items-center gap-1 text-[11px] text-amber-400 hover:underline disabled:opacity-50">
+               <i data-lucide="rotate-cw" class="w-3 h-3"></i>Run tests again</button>`
+        : "";
+    const actions = (files || rerun) ? `<div class="mt-2 flex flex-wrap items-center gap-3">${files}${rerun}</div>` : "";
     const meta = [s.agent ? `<span class="font-mono">${escapeHtml(s.agent)}</span>` : "", s.attempts > 1 ? `${s.attempts}. denemede` : "", time]
         .filter(Boolean).join(" · ");
     return `
@@ -190,7 +241,7 @@ function stepBox(s) {
             </div>
             <p class="text-xs text-gray-300 mt-1.5 truncate" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</p>
             <p class="text-[11px] text-gray-500 mt-0.5">${meta || "&nbsp;"}</p>
-            ${detail}${files}
+            ${detail}${actions}
         </div>`;
 }
 

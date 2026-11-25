@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -159,9 +160,10 @@ def _duration(started_at, finished_at):
 def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
                  error=None, attempts=None, summary=None, file_path=None,
                  started_at=None, finished_at=None, duration_seconds=None,
-                 fail_dependents=True):
+                 fail_dependents=True, details=None):
     """save_result'ın ayrıntılı sonuç döndüren hâli (handle_result kullanır).
     fail_dependents=False (S4-05): görev yeniden denenecek, bağımlılar beklemeye devam eder.
+    details (S4-03): TASK_RESULT.details; task_results.details sütunu varsa JSON yazılır.
     Döndürür: {"result_id", "requirement_id", "blocked": [başarısız sayılan task_id'ler]}"""
     if status not in ("done", "failed"):
         raise DBWriteError(f"Geçersiz sonuç durumu: {status!r}")
@@ -215,6 +217,8 @@ def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
                 duration_seconds,
             ),
         )
+        if details:
+            save_details(conn, cur.lastrowid, details)
         conn.execute(
             "UPDATE tasks SET status = ? WHERE id = ?", (status, tasks_row_id)
         )
@@ -269,7 +273,18 @@ def save_task_result(conn, message, fail_dependents=True):
         finished_at=msg.get("finished_at"),
         duration_seconds=duration,
         fail_dependents=fail_dependents,
+        details=msg.get("details"),
     )
+
+
+def save_details(conn, result_id, details):
+    """S4-03: task_results.details'e JSON yazar. Eski veritabanında sütun yoksa sessiz geçer
+    (start.py migrate_task_results ile ekler)."""
+    try:
+        conn.execute("UPDATE task_results SET details = ? WHERE id = ?",
+                     (json.dumps(details, ensure_ascii=False), result_id))
+    except sqlite3.OperationalError:
+        pass
 
 
 def dependency_context(conn, task_row_id):

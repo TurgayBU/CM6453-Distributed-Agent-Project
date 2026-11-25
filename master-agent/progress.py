@@ -52,6 +52,15 @@ def _files(output) -> dict:
     return {str(k): v for k, v in parsed.items() if isinstance(v, str)}
 
 
+def _details(raw) -> dict:
+    """task_results.details: TASK_RESULT.details JSON'u (S4-03, ör. test sayıları)."""
+    try:
+        parsed = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _table_exists(conn, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                         (name,)).fetchone() is not None
@@ -74,6 +83,9 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
 
     has_results = _table_exists(conn, "task_results")
     has_deps = _table_exists(conn, "task_dependencies")
+    # S4-03: eski veritabanında details sütunu olmayabilir
+    details_col = "details" if has_results and "details" in {
+        r[1] for r in conn.execute("PRAGMA table_info(task_results)")} else "NULL"
 
     tasks = conn.execute(
         """SELECT t.id, t.task_id, t.category, t.title, t.description, t.status,
@@ -97,8 +109,8 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
         result = None
         if has_results:
             result = conn.execute(
-                """SELECT result_status, output, error_message, attempts, summary,
-                          model_name, finished_at, duration_seconds
+                f"""SELECT result_status, output, error_message, attempts, summary,
+                          model_name, finished_at, duration_seconds, {details_col}
                    FROM task_results WHERE task_id = ? ORDER BY id DESC LIMIT 1""",
                 (row_id,),
             ).fetchone()
@@ -130,10 +142,11 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
             "summary": "",
             "error": routing_error or "",
             "files": [],
+            "details": {},
         }
         if result is not None:
             (r_status, output, r_error, attempts, summary, r_model,
-             finished_at, duration) = result
+             finished_at, duration, details) = result
             finished = _parse(finished_at)
             if finished and (last_finish is None or finished > last_finish):
                 last_finish = finished
@@ -146,6 +159,7 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
                 "model": r_model or model,
                 "files": [{"path": p, "lines": c.count("\n") + (0 if c.endswith("\n") or not c else 1),
                            "bytes": len(c.encode("utf-8"))} for p, c in sorted(files.items())],
+                "details": _details(details),
             })
         elif status == "in_progress":
             step["elapsed_seconds"] = _seconds(started, now)
