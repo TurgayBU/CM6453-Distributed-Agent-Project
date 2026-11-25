@@ -79,7 +79,8 @@ class WorkerAgent:
         """
         msg = protocol.validate_message(message, expected_type=protocol.TASK_ASSIGN)
         task_id = msg["task_id"]
-        if msg["category"] != self.category:
+        reassigned = bool((msg.get("context") or {}).get("reassigned_from"))
+        if msg["category"] != self.category and not reassigned:
             return protocol.make_task_ack(
                 task_id, self.name, accepted=False,
                 reason=f"Kategori uyuşmuyor: ajan {self.category}, görev {msg['category']}",
