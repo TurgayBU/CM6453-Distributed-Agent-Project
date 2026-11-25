@@ -127,9 +127,30 @@ class TeamPool:
         total = sum(float(w.get(k, 0) or 0) for k in SKILLS) or 1.0
         return sum(skills[k] * float(w.get(k, 0) or 0) for k in SKILLS) / total
 
+    @staticmethod
+    def _excluded_names(payload: dict) -> set[str]:
+        ctx = payload.get("context") or {}
+        raw = ctx.get("excluded_agents") or []
+        return {
+            clean_name(str(x).replace(MEMBER_PREFIX, "", 1))
+            for x in raw if x
+        }
+
+    def has_alternative(self, excluded) -> bool:
+        """Hariç tutulanlar dışında aktif bir ekip bilgisayarı var mı?"""
+        blocked = {
+            clean_name(str(x).replace(MEMBER_PREFIX, "", 1))
+            for x in (excluded or ()) if x
+        }
+        return any(m["name"] not in blocked for m in self.active_members())
+
     def pick(self, payload: dict) -> Optional[str]:
         """Boşta olan bilgisayarlardan göreve en uygun olanı seçer (kilit tutulurken çağrılır)."""
-        idle = [m for m in self.members.values() if self._active(m) and self.is_idle(m)]
+        excluded = self._excluded_names(payload)
+        idle = [
+            m for m in self.members.values()
+            if self._active(m) and self.is_idle(m) and m["name"] not in excluded
+        ]
         if not idle:
             return None
         weights = payload.get("weights")
@@ -192,7 +213,11 @@ class TeamPool:
                     if m["outbox"]:
                         payload = m["outbox"].pop(0)
                     elif self.waiting:
-                        payload, from_queue = self.waiting.pop(0), True
+                        for idx, cand in enumerate(self.waiting):
+                            if name not in self._excluded_names(cand):
+                                payload = self.waiting.pop(idx)
+                                from_queue = True
+                                break
                     if payload is not None:
                         m["running"] = payload
         self._report_reclaimed(reclaimed)
