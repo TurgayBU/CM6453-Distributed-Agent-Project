@@ -258,6 +258,7 @@ class ControlCenter:
         # Tailscale modunda panelin Tailscale IP'sinde de dinlemesi için açılan ek
         # sunucular (requirements-service/server.py yönetir)
         self.extra_listeners: dict = {}
+        self.listener_error: Optional[str] = None  # Tailscale adresinde açılamadıysa sebebi
         self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
         self.github = github
         # Ekip modu: "Ekibe katıl" ile eklenen bilgisayarlar (team_pool.py)
