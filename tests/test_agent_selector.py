@@ -11,6 +11,7 @@ from agent_selector import (
     calculate_weighted_score,
     score,
     select_agent,
+    select_fallback,
 )
 from shared.models import AgentProfile
 
@@ -165,3 +166,51 @@ def test_agent_profile_nesnesi_destegi():
     )
     res = select_agent("backend", task_type="coding", agents=[profile])
     assert res.agent_id == "agent-dataclass"
+
+
+# --- S4-06: Yedek ajan seçimi (exclude ve select_fallback) ---
+
+def test_select_agent_haric_tutma(sample_agents):
+    res = select_agent("backend", task_type="coding", agents=sample_agents, exclude=["Ajan A"])
+    assert res.agent_id == "Ajan C"
+
+
+def test_select_fallback_ayni_kategoriyi_once_secer():
+    agents = [
+        {"agent_id": "agent_merve", "category": "backend", "status": "online",
+         "skills": {"coding": 90, "reasoning": 80, "context": 80}},
+        {"agent_id": "agent_be2", "category": "backend", "status": "online",
+         "skills": {"coding": 70, "reasoning": 70, "context": 70}},
+        {"agent_id": "agent_okan", "category": "testing", "status": "online",
+         "skills": {"coding": 99, "reasoning": 99, "context": 99}},
+    ]
+    res = select_fallback("backend", agents=agents, exclude=["agent_merve"])
+    assert res.agent_id == "agent_be2"
+
+
+def test_select_fallback_kategori_disi_en_yuksek_puani_secer():
+    agents = [
+        {"agent_id": "agent_merve", "category": "backend", "status": "online",
+         "skills": {"coding": 90, "reasoning": 80, "context": 80}},
+        {"agent_id": "agent_melisa", "category": "frontend", "status": "online",
+         "skills": {"coding": 72, "reasoning": 60, "context": 65}},
+        {"agent_id": "agent_okan", "category": "testing", "status": "online",
+         "skills": {"coding": 85, "reasoning": 80, "context": 75}},
+        {"agent_id": "agent_esra", "category": "database", "status": "offline",
+         "skills": {"coding": 99, "reasoning": 99, "context": 99}},
+    ]
+    res = select_fallback("backend", agents=agents, exclude=["agent_merve"])
+    assert res.agent_id == "agent_okan"
+    assert "kategori dışı" in res.reason
+
+
+def test_select_fallback_allow_cross_false_ve_min_score():
+    agents = [
+        {"agent_id": "agent_merve", "category": "backend", "status": "online",
+         "skills": {"coding": 90, "reasoning": 80, "context": 80}},
+        {"agent_id": "agent_okan", "category": "testing", "status": "online",
+         "skills": {"coding": 50, "reasoning": 50, "context": 50}},
+    ]
+    assert select_fallback("backend", agents=agents, exclude=["agent_merve"], allow_cross=False).agent_id is None
+    assert select_fallback("backend", agents=agents, exclude=["agent_merve"], min_score=60).agent_id is None
+    assert select_fallback("backend", agents=agents, exclude=["agent_merve", "agent_okan"]).agent_id is None
