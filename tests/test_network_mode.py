@@ -70,6 +70,11 @@ def test_tailscale_ip_bulma(monkeypatch):
         def connect(self, addr): pass
         def getsockname(self): return (self.ip, 5000)
 
+    # macOS yedek yolları (ifconfig / tailscale komutu) bu testte devre dışı
+    monkeypatch.setattr(control_center, "_interface_tailscale_ip", lambda: None)
+    monkeypatch.setattr(control_center, "_cli_tailscale_ip", lambda: None)
+    monkeypatch.setattr(control_center, "_ts_cache", {"at": 0.0, "ip": None})
+    monkeypatch.setattr(control_center.time, "monotonic", lambda: 0.0)  # önbellek hep boş
     monkeypatch.setattr(control_center.socket, "socket", lambda *a: FakeSocket("100.76.63.71"))
     assert detect_tailscale_ip() == "100.76.63.71"
     monkeypatch.setattr(control_center.socket, "socket", lambda *a: FakeSocket("192.168.1.20"))

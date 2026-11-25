@@ -72,21 +72,66 @@ def _assigned_models() -> dict:
     return AGENT_MODELS
 
 
-def detect_tailscale_ip() -> Optional[str]:
-    """Bu bilgisayarın Tailscale IP'si; Tailscale bağlı değilse None.
+def _in_tailscale_range(ip) -> bool:
+    try:
+        return ipaddress.ip_address(str(ip).strip()) in TAILSCALE_RANGE
+    except ValueError:
+        return False
 
-    Tailscale'in sabit adresine (100.100.100.100) giden UDP soketinin yerel adresi,
-    işletim sisteminin o yol için seçtiği arayüzün IP'sidir. connect() paket göndermez."""
+
+def _udp_tailscale_ip() -> Optional[str]:
+    """Tailscale'in sabit adresine (100.100.100.100) giden UDP soketinin yerel adresi,
+    işletim sisteminin o yol için seçtiği arayüzün IP'sidir. connect() paket göndermez.
+    Linux/Windows'ta çalışır; macOS'taki Tailscale uygulamasında genellikle Wi-Fi
+    adresini verir, o yüzden aşağıdaki yollar da denenir."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("100.100.100.100", 53))
             ip = sock.getsockname()[0]
     except OSError:
         return None
+    return ip if _in_tailscale_range(ip) else None
+
+
+def _interface_tailscale_ip() -> Optional[str]:
+    """Ağ arayüzlerinde 100.64.0.0/10 aralığındaki adres (macOS/Linux: ifconfig, ip)."""
+    import re
+    import subprocess
+    for cmd in (["ifconfig"], ["ip", "-4", "-o", "addr"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for ip in re.findall(r"inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)", out):
+            if _in_tailscale_range(ip):
+                return ip
+    return None
+
+
+def _cli_tailscale_ip() -> Optional[str]:
     try:
-        return ip if ipaddress.ip_address(ip) in TAILSCALE_RANGE else None
-    except ValueError:
+        import join
+        return join.tailscale_ip(join.tailscale_cli(join.is_wsl()))
+    except Exception:  # noqa: BLE001
         return None
+
+
+_ts_cache = {"at": 0.0, "ip": None}
+
+
+def detect_tailscale_ip() -> Optional[str]:
+    """Bu bilgisayarın Tailscale IP'si; Tailscale bağlı değilse None.
+    Sırayla: UDP yolu, ağ arayüzleri, tailscale komutu. Arayüz/komut yolları süreç
+    çalıştırdığı için sonuç 30 sn saklanır (panel durumu birkaç saniyede bir sorar)."""
+    ip = _udp_tailscale_ip()
+    if ip:
+        return ip
+    now = time.monotonic()
+    if _ts_cache["at"] and now - _ts_cache["at"] < 30:
+        return _ts_cache["ip"]
+    ip = _interface_tailscale_ip() or _cli_tailscale_ip()
+    _ts_cache.update(at=now, ip=ip)
+    return ip
 
 
 def _now() -> str:
@@ -488,6 +533,7 @@ class ControlCenter:
             "modes": ["local", "team"] + (["tailscale"] if self.network == "tailscale" else []),
             "pool": self.pool.snapshot(),
             "tailscale_ip": detected,
+            "device_name": socket.gethostname().split(".")[0].lower(),
             "configured_ip": config.PANEL_TAILSCALE_IP,
             "panel_url": panel_url,
             "agents": agents,
