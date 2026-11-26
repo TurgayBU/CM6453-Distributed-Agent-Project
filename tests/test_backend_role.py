@@ -359,3 +359,55 @@ def test_genel_yol_yazan_modele_acik_geri_bildirim():
     assert "parametresiz" in role.smoke_test("print('x')", [{"method": "POST", "path": "/api/books"}])
     prompt = role.build_prompt({"title": "Market API", "description": "Ürün, sepet"}, {})
     assert "/api/<table>" in prompt and "SQL injection" in prompt
+
+
+# --- S4-04 uyumu: inceleme kurallarına göre öz-kontrol ---------------------------------
+UNSAFE_POST = '''
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        data = json.loads(self.rfile.read(length))
+        conn = connect()
+        cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (data["title"], data["author"]))
+        conn.commit()
+        self._json(201, {"id": cur.lastrowid})
+'''
+SAFE_POST = '''
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            data = json.loads(self.rfile.read(length))
+            conn = connect()
+            cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (data["title"], data["author"]))
+            conn.commit()
+        except (ValueError, KeyError) as exc:
+            return self._json(400, {"error": str(exc)})
+        except sqlite3.Error as exc:
+            return self._json(500, {"error": str(exc)})
+        self._json(201, {"id": cur.lastrowid})
+'''
+MAIN_GUARD = '\n\nif __name__ == "__main__":'
+UNSAFE_APP = GOOD_APP.replace(MAIN_GUARD, UNSAFE_POST + MAIN_GUARD)
+SAFE_APP = GOOD_APP.replace(MAIN_GUARD, SAFE_POST + MAIN_GUARD)
+
+
+def test_iskelet_inceleme_kurallarini_gecer_ve_genel_yol_ogretmez():
+    """Modele verilen iskelet /api/<table> örneği ve try'sız json.loads içeriyordu: model
+    bunu kopyalıyor, inceleme geri gönderiyordu (kütüphane: 2 tur, market: 3 deneme)."""
+    assert "/api/<table>" not in role.SKELETON
+    assert role.self_review(role.SKELETON.replace("...  #", "pass  #")) == []
+
+
+def test_inceleme_kurali_ihlali_ajanin_icinde_duzeltilir():
+    assert UNSAFE_APP != GOOD_APP and role.self_review(UNSAFE_APP)
+    assert role.self_review(SAFE_APP) == []
+    llm = FakeLLM(fenced(UNSAFE_APP), fenced(SAFE_APP))
+    result = role.run(TASK, CONTEXT, llm)
+    assert result["status"] == "done" and result["attempts"] == 2
+    assert "hata yönetimi yok" in llm.prompts[1]          # sebep modele söylendi
+    assert "try:" in result["files"]["backend/app.py"]
+
+
+def test_son_denemede_inceleme_sorunu_kalsa_da_kod_gonderilir():
+    """Öz-kontrol yapımı düşürmez: son denemede kalan sorunu kod incelemesi değerlendirir."""
+    result = role.run(TASK, CONTEXT, FakeLLM(fenced(UNSAFE_APP)), max_attempts=2)
+    assert result["status"] == "done" and result["attempts"] == 2

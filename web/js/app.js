@@ -273,7 +273,7 @@ function renderAgentCards(agents) {
         // ölçülmemiş modelde puanlar ortalama (60): kartta belirtilir
         model_name: m.measured === false ? `${m.model} · ölçülmemiş model, ortalama puan` : m.model,
         status: m.status, skills: m.skills || {}, ip: m.ip,
-        current: m.current_task, done: m.done, failed: m.failed,
+        current: m.current_task, done: m.done, failed: m.failed, avg: m.avg_seconds,
         last_heartbeat: m.last_seen_seconds != null ? new Date(Date.now() - m.last_seen_seconds * 1000).toISOString() : null,
     }));
     const shown = teamMode ? [...agents.filter((a) => a.category === "master"), ...members] : agents;
@@ -427,7 +427,7 @@ function agentControlRow(agent, agentIdentifier, manualStatusRow) {
             ? `<span class="text-amber-400 truncate" title="${escapeHtml(title)}">${escapeHtml(text)}</span>`
             : `<span>${agent.status === "offline" ? "Bağlı değil" : "Boşta, görev bekliyor"}</span>`;
         return `<div class="flex items-center justify-between gap-2 pt-1 text-[10px] text-gray-500">
-            ${work}<span class="font-mono shrink-0">${escapeHtml(agent.ip || "")} · ${agent.done} bitti${agent.failed ? `, ${agent.failed} hata` : ""}</span></div>`;
+            ${work}<span class="font-mono shrink-0">${escapeHtml(agent.ip || "")} · ${agent.done} bitti${agent.failed ? `, ${agent.failed} hata` : ""}${agent.avg != null ? ` · ort. ${agent.avg >= 60 ? (agent.avg / 60).toFixed(1) + " dk" : Math.round(agent.avg) + " sn"}` : ""}</span></div>`;
     }
     if (agent.managed === undefined) return manualStatusRow();
     if (agent.category === "master") {

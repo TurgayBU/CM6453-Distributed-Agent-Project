@@ -23,6 +23,8 @@ POOL_AGENT = "ekip"                 # görevlerin atandığı sanal ajan
 MEMBER_PREFIX = "ekip/"             # katılan bilgisayarların agents tablosundaki adı: ekip/esra
 OFFLINE_AFTER = 15.0                # bu kadar saniye soru gelmeyen bilgisayar "bağlı değil"
 DEFAULT_SKILLS = {"coding": 60.0, "reasoning": 60.0, "context": 60.0}
+SCORE_TOLERANCE = 5.0               # bu kadar puan farkı "aynı kalite" sayılır: hızlı olan seçilir
+SPEED_SAMPLES = 5                   # hız için son kaç görevin süresi tutulur
 SKILLS = ("coding", "reasoning", "context")
 NAME_RE = re.compile(r"[^a-z0-9_-]+")
 
@@ -144,14 +146,36 @@ class TeamPool:
         total = sum(float(w.get(k, 0) or 0) for k in SKILLS) or 1.0
         return sum(skills[k] * float(w.get(k, 0) or 0) for k in SKILLS) / total
 
+    @staticmethod
+    def _kind(payload: dict) -> str:
+        return str(payload.get("category") or payload.get("task_type") or "")
+
+    def avg_seconds(self, m: dict, kind: str = "") -> Optional[float]:
+        """Bilgisayarın bu tür görevlerdeki ortalama süresi (yoksa tüm görevleri); bilinmiyorsa None."""
+        times = m.get("times") or {}
+        samples = times.get(kind) or [t for ts in times.values() for t in ts]
+        return sum(samples) / len(samples) if samples else None
+
     def pick(self, payload: dict) -> Optional[str]:
-        """Boşta olan bilgisayarlardan göreve en uygun olanı seçer (kilit tutulurken çağrılır)."""
+        """Boşta olan bilgisayarlardan göreve en uygun olanı seçer (kilit tutulurken çağrılır).
+
+        Önce kalite: modelin göreve göre puanı. Puanı en iyiye SCORE_TOLERANCE kadar yakın
+        olanlar aynı kalitede sayılır ve aralarından o tür görevi en hızlı bitiren seçilir
+        (ör. qwen2.5-coder 79 ile gemma3 76: yavaş bilgisayar her backend işini almasın).
+        Henüz süresi ölçülmemiş bilgisayar bir kez denenir (hızı öğrenilsin)."""
         idle = [m for m in self.members.values() if self._active(m) and self.is_idle(m)]
         if not idle:
             return None
-        weights = payload.get("weights")
-        idle.sort(key=lambda m: (-self._score(m["skills"], weights), m["done"], m["name"]))
-        return idle[0]["name"]
+        weights, kind = payload.get("weights"), self._kind(payload)
+        scored = [(self._score(m["skills"], weights), m) for m in idle]
+        best = max(score for score, _ in scored)
+        close = [(score, m) for score, m in scored if score >= best - SCORE_TOLERANCE]
+
+        def key(item):
+            score, m = item
+            avg = self.avg_seconds(m, kind)
+            return (0 if avg is None else 1, avg or 0.0, -score, m["done"], m["name"])
+        return min(close, key=key)[1]["name"]
 
     def _reclaim(self) -> list:
         """Bağlantısı kopan bilgisayarların görevleri ortak sıranın başına döner (kilit
@@ -211,7 +235,7 @@ class TeamPool:
                     elif self.waiting:
                         payload, from_queue = self.waiting.pop(0), True
                     if payload is not None:
-                        m["running"] = payload
+                        m["running"], m["started"] = payload, self._clock()
         self._report_reclaimed(reclaimed)
         if lost is not None:
             self._event("error", f"{name}: '{lost.get('title')}' görevinin sonucu Master'a ulaşmadı",
@@ -225,6 +249,11 @@ class TeamPool:
             if m is None:
                 return
             if m["running"] and m["running"].get("task_id") == task_id:
+                if ok and m.get("started"):
+                    kind = self._kind(m["running"])
+                    times = m.setdefault("times", {}).setdefault(kind, [])
+                    times.append(max(0.0, self._clock() - m["started"]))
+                    del times[:-SPEED_SAMPLES]
                 m["running"] = None
             m["done" if ok else "failed"] += 1
 
@@ -255,6 +284,8 @@ class TeamPool:
                     "queued": len(m["outbox"]),
                     "skills": dict(m["skills"]),
                     "measured": self.is_measured(m["model"]),
+                    "avg_seconds": (round(self.avg_seconds(m), 1)
+                                    if self.avg_seconds(m) is not None else None),
                     "done": m["done"], "failed": m["failed"],
                     "last_seen_seconds": round(now - m["last_seen"], 1) if m["last_seen"] else None,
                 })
