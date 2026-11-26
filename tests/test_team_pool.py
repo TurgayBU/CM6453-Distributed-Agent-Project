@@ -528,3 +528,21 @@ def test_ajanlar_dusunme_modunu_kapatir_desteklemeyen_model_yine_calisir(monkeyp
     assert "think" not in sent[-1]
     gemma.generate("y", json_mode=False)
     assert "think" not in sent[-1] and len(sent) == 4               # bir daha gönderilmedi
+
+
+def test_inceleme_raporu_gereksinim_metnini_ezmez(tmp_path):
+    """S4-04'te rapor 'text' değişkenine okunuyordu; panelin başlığında gereksinim yerine
+    '# Kod incelemesi: database **Sonuç:** ...' görünüyordu (yalnızca gerçek modelle)."""
+    from progress import requirement_progress
+    db_path = tmp_path / "agents.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript((DB_DIR / "schema.sql").read_text(encoding="utf-8"))
+        seed_agents(conn)
+        conn.execute("INSERT INTO requirements (requirement_text) VALUES ('bir market uygulaması')")
+        conn.execute("""INSERT INTO tasks (task_id, requirement_id, category, title, description, status)
+                        VALUES ('t1', 1, 'database', 'Şema', 'x', 'done')""")
+        conn.execute("""INSERT INTO code_reviews (review_id, task_id, round, status, report)
+                        VALUES ('r1', 1, 1, 'approved', '# Kod incelemesi: database\n**Sonuç:** ✅')""")
+        p = requirement_progress(conn, 1)
+    assert p["requirement"]["text"] == "bir market uygulaması"
+    assert any(f["path"] == "review/database.md" for f in p["steps"][0]["files"])

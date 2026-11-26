@@ -347,3 +347,15 @@ def test_smoke_test_survives_locked_temp_file(monkeypatch, tmp_path):
 
     monkeypatch.setattr(os, "unlink", locked_unlink)
     assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
+
+
+def test_genel_yol_yazan_modele_acik_geri_bildirim():
+    """qwen2.5-coder:7b market gereksiniminde ENDPOINTS'i /api/<table> şablonuyla yazdı ve
+    3 denemede de 'parametresiz GET yok' hatasını aldı. Artık sebep açıkça söyleniyor."""
+    endpoints = [{"method": "GET", "path": "/api/<table>"}, {"method": "GET", "path": "/api/<table>/<id>"},
+                 {"method": "POST", "path": "/api/<table>"}]
+    error = role.smoke_test("print('x')", endpoints)
+    assert "genel yol" in error and "/api/<table>" in error and "GET /api/products" in error
+    assert "parametresiz" in role.smoke_test("print('x')", [{"method": "POST", "path": "/api/books"}])
+    prompt = role.build_prompt({"title": "Market API", "description": "Ürün, sepet"}, {})
+    assert "/api/<table>" in prompt and "SQL injection" in prompt
