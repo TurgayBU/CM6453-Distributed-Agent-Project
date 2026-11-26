@@ -36,6 +36,14 @@ class OllamaClient:
                 json=payload,
                 timeout=self.timeout,
             )
+            if getattr(r, "status_code", 200) == 400 and "think" in payload and \
+                    "think" in str(getattr(r, "text", "")).lower():
+                # Düşünme modu olmayan model (gemma3, qwen2.5-coder) "think" alanını reddederse
+                # alansız tekrar dene ve bu model için bir daha gönderme
+                self.think = None
+                payload.pop("think")
+                r = requests.post(f"{self.base_url}/api/generate", json=payload,
+                                  timeout=self.timeout)
             r.raise_for_status()
             return r.json()["response"]
         except requests.ConnectionError:

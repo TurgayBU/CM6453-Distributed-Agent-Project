@@ -484,3 +484,47 @@ def test_macte_tailscale_ip_arayuzden_bulunur(monkeypatch):
     assert control_center.detect_tailscale_ip() == "100.76.63.71"
     assert calls == ["ifconfig"]                         # 30 sn saklanır
     control_center._ts_cache.update(at=0.0, ip=None)
+
+
+def test_olcum_adi_ile_ollama_adi_eslesir():
+    """Ölçüm dosyasında "qwen3.5:4b (no-think)", Ollama'da "qwen3.5:4b": aynı model sayılır
+    (ajanlar da düşünme kapalı çalıştırır). Önce eşleşmediği için ortalama 60 görünüyordu."""
+    pool = TeamPool(model_scores={"qwen3.5:4b (no-think)": {"coding": 57, "reasoning": 83, "context": 80},
+                                  "llama3.2:3b": {"coding": 50, "reasoning": 50, "context": 50}})
+    assert pool.skills_for("qwen3.5:4b") == {"coding": 57, "reasoning": 83, "context": 80}
+    assert pool.skills_for("qwen3.5:4b (no-think)")["reasoning"] == 83
+    assert pool.skills_for("llama3.2:3b")["coding"] == 50
+    assert pool.skills_for("qwen3.5:9b")["coding"] == 60          # başka boyut: ölçülmedi
+    pool.touch("mahmut", "qwen3.5:4b")
+    m = pool.snapshot()["members"][0]
+    assert m["measured"] and m["skills"]["reasoning"] == 83
+    pool.touch("okan", "mistral:7b")
+    assert not {x["name"]: x for x in pool.snapshot()["members"]}["okan"]["measured"]
+
+
+def test_ajanlar_dusunme_modunu_kapatir_desteklemeyen_model_yine_calisir(monkeypatch):
+    import task_runner
+    import llm_client
+    sent = []
+
+    class R:
+        def __init__(self, code, body): self.status_code, self.text, self._b = code, body, body
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(self.text)
+        def json(self): return {"response": "ok"}
+
+    def post(url, json=None, timeout=None):
+        sent.append(dict(json))
+        if "think" in json and json["model"].startswith("gemma"):
+            return R(400, '{"error":"\\"gemma3:4b\\" does not support thinking"}')
+        return R(200, "")
+    monkeypatch.setattr(llm_client.requests, "post", post)
+    factory = task_runner.ollama_llm_factory("http://127.0.0.1:11434")
+    assert factory("qwen3.5:4b").generate("x", json_mode=False) == "ok"
+    assert sent[-1]["think"] is False                               # düşünme kapalı
+    gemma = factory("gemma3:4b")
+    assert gemma.generate("x", json_mode=False) == "ok"             # alansız tekrar denendi
+    assert "think" not in sent[-1]
+    gemma.generate("y", json_mode=False)
+    assert "think" not in sent[-1] and len(sent) == 4               # bir daha gönderilmedi

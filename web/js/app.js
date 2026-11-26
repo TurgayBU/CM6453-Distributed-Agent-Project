@@ -270,7 +270,9 @@ function renderAgentCards(agents) {
     // Ekip modunda: Master + "Ekibe katıl" ile katılan bilgisayarlar
     const members = ((net.pool && net.pool.members) || []).map((m) => ({
         pool: true, category: "team", role: "Ekip bilgisayarı", agent_name: m.name,
-        model_name: m.model, status: m.status, skills: m.skills || {}, ip: m.ip,
+        // ölçülmemiş modelde puanlar ortalama (60): kartta belirtilir
+        model_name: m.measured === false ? `${m.model} · ölçülmemiş model, ortalama puan` : m.model,
+        status: m.status, skills: m.skills || {}, ip: m.ip,
         current: m.current_task, done: m.done, failed: m.failed,
         last_heartbeat: m.last_seen_seconds != null ? new Date(Date.now() - m.last_seen_seconds * 1000).toISOString() : null,
     }));

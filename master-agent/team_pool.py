@@ -69,9 +69,26 @@ class TeamPool:
         self.waiting: list = []          # hiçbir bilgisayara verilemeyen görevler (payload)
 
     # ---------- üyeler ----------
+    @staticmethod
+    def _norm(model) -> str:
+        """Ölçüm adı ile Ollama'daki adı eşleştirir: "qwen3.5:4b (no-think)" (ölçüm,
+        düşünme kapalı; ajanlar da öyle çalıştırır) = "qwen3.5:4b"; "llama3.2:latest" = "llama3.2"."""
+        name = str(model or "").strip().lower().replace(" (no-think)", "")
+        return name[:-len(":latest")] if name.endswith(":latest") else name
+
     def skills_for(self, model: Optional[str]) -> dict:
-        base = (model or "").replace(" (no-think)", "")
-        return dict(self.scores.get(model) or self.scores.get(base) or DEFAULT_SKILLS)
+        """Modelin ölçülen puanları; ölçülmemiş model için ortalama (DEFAULT_SKILLS)."""
+        if model in self.scores:
+            return dict(self.scores[model])
+        wanted = self._norm(model)
+        for name, skills in self.scores.items():
+            if self._norm(name) == wanted:
+                return dict(skills)
+        return dict(DEFAULT_SKILLS)
+
+    def is_measured(self, model: Optional[str]) -> bool:
+        wanted = self._norm(model)
+        return any(self._norm(name) == wanted for name in self.scores)
 
     def _active(self, m: dict) -> bool:
         return self._clock() - m["last_seen"] <= self.offline_after
@@ -237,6 +254,7 @@ class TeamPool:
                                      if running else None),
                     "queued": len(m["outbox"]),
                     "skills": dict(m["skills"]),
+                    "measured": self.is_measured(m["model"]),
                     "done": m["done"], "failed": m["failed"],
                     "last_seen_seconds": round(now - m["last_seen"], 1) if m["last_seen"] else None,
                 })
