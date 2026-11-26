@@ -448,7 +448,13 @@ def test_ekipte_cakisma_cozumu(master):
             with sqlite3.connect(db_path) as conn:
                 rows = dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
                                          (req_id,)).fetchall())
-            return seen["integration"] >= 2 and set(rows.values()) == {"done"}
+                try:  # tablo ilk çakışmada oluşturulur
+                    resolved = conn.execute(
+                        "SELECT COUNT(*) FROM conflicts WHERE status = 'resolved'").fetchone()[0]
+                except sqlite3.OperationalError:
+                    resolved = 0
+            # çakışma kaydı, görevler 'done' olduktan hemen sonra güncellenir: onu da bekle
+            return seen["integration"] >= 2 and set(rows.values()) == {"done"} and resolved
         assert wait_for(finished, 60), seen
         assert seen["frontend"] == 2 and "S4-07 REVISION" in seen["revision"] and problem in seen["revision"]
         with sqlite3.connect(db_path) as conn:
@@ -634,3 +640,60 @@ def test_tek_bilgisayarda_eksik_model_yuklu_modele_duser(tmp_path, monkeypatch):
         assert center._usable_model("gemma3:4b", "x") == "qwen3.5:4b"   # --model tercih edilir
     finally:
         center.shutdown()
+
+
+def test_duzeltme_ilk_yazana_ya_da_daha_iyi_modele_gider():
+    """Tam deneme: onaylı frontend'in düzeltmesi daha zayıf modele (gemma3) gitti ve bozuldu."""
+    clock = Clock()
+    scores = {"qwen2.5-coder:7b": {"coding": 79, "reasoning": 73, "context": 73},
+              "gemma3:4b": {"coding": 76, "reasoning": 73, "context": 73}}
+    pool = TeamPool(model_scores=scores, clock=clock)
+    pool.touch("esra", "qwen2.5-coder:7b")
+    pool.touch("merve", "gemma3:4b")
+    fix = {"task_id": "F2", "title": "frontend", "category": "frontend",
+           "weights": {"coding": 1}, "context": {"previous_agent": "ekip/esra"}}
+    assert pool.assign(dict(task("X"), weights={"coding": 1})) == "esra"  # esra meşgul
+    pool.next_for("esra")
+    assert pool.assign(fix) is None                     # merve boş ama düzeltme esra'yı bekler
+    assert pool.next_for("merve") == (None, False)      # sıradaki düzeltmeyi merve alamaz
+    pool.complete("ekip/esra", "X", ok=True)
+    assert pool.next_for("esra", busy=False) == (fix, True)
+    # ilk yazan bağlı değilse en az onun kadar iyi model alır; daha zayıfı almaz
+    clock.t += 50   # esra 45 sn'den uzun süredir sormuyor
+    pool.touch("merve", "gemma3:4b")
+    assert pool.assign(dict(fix, task_id="F3")) is None
+    pool.touch("okan", "qwen2.5-coder:7b")
+    assert pool.assign(dict(fix, task_id="F4")) == "okan"
+    # düzeltme olmayan görevler etkilenmez
+    assert pool.assign(dict(task("Y"), weights={"coding": 1})) == "merve"
+
+
+def test_baglantisi_kopti_sanilan_bilgisayarin_gec_sonucu_kabul_edilir(master):
+    """Tam denemede yük altındaki bilgisayar 15 sn soramadı, görevi başkasına verildi; sonucu
+    gelince 409 ile reddedildi. Artık ilk gelen geçerli sonuç kabul edilir, diğerininki yok
+    sayılır ve o bilgisayar boşa çıkar."""
+    center, url, db_path = master
+    center.pool_next("esra", "m")
+    center.pool_next("okan", "m")
+    info = center.run("Basit bir not uygulaması", mode="mock")
+    holder = next(n for n in ("esra", "okan") if center.pool.members[n]["outbox"])
+    other = "okan" if holder == "esra" else "esra"
+    task_msg = center.pool_next(holder, "m")["task"]            # holder görevi aldı
+    wire = task_msg["task_id"]
+    center.pool.members[holder]["last_seen"] = 0                 # Master holder'ı koptu sandı
+    got = center.pool_next(other, "m")["task"]                   # görev other'a verildi
+    assert got["task_id"] == wire
+
+    def result(agent):
+        return protocol.make_task_result(task_id=wire, agent_name="ekip/" + agent, status="done",
+                                         files={"database/schema.sql": "x"}, summary="ok")
+    first = center.handle_result(result(holder))                 # koptu sanılan önce bitirdi
+    assert first["recorded"] and first["agent_name"] == "ekip/" + holder
+    second = center.handle_result(result(other))                 # 409 değil, yok sayılır
+    assert second["recorded"] is False
+    assert center.pool.members[other]["running"] is None         # boşa çıktı
+    assert any("geç gelen sonuç kabul edildi" in e["message"] for e in center.events.since(0))
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("""SELECT a.agent_name FROM task_routing tr JOIN agents a ON a.id = tr.agent_id
+                               JOIN tasks t ON t.id = tr.task_id WHERE t.task_id = ?""",
+                            (wire,)).fetchone()[0] == "ekip/" + holder

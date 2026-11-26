@@ -231,6 +231,7 @@ def rework_payload(conn, task_row: int, feedback: str, round_no: int) -> tuple:
     original = (context.get("review") or {}).get("original_description") or payload["description"]
     payload["description"] = f"{original}\n\n{feedback}".strip()
     context["review"] = {"round": round_no, "feedback": feedback, "original_description": original}
+    context["previous_agent"] = agent_name  # ekip modu: düzeltme kodu yazan bilgisayara gider
     payload["context"] = context
     return routing_id, agent_name, payload
 

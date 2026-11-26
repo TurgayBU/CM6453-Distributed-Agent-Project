@@ -21,7 +21,9 @@ from typing import Callable, Optional
 
 POOL_AGENT = "ekip"                 # görevlerin atandığı sanal ajan
 MEMBER_PREFIX = "ekip/"             # katılan bilgisayarların agents tablosundaki adı: ekip/esra
-OFFLINE_AFTER = 15.0                # bu kadar saniye soru gelmeyen bilgisayar "bağlı değil"
+OFFLINE_AFTER = 45.0                # bu kadar saniye soru gelmeyen bilgisayar "bağlı değil"
+# (15 sn'ydi: tam denemede yük altındaki bilgisayar 15 sn soramadı, görevi başkasına verildi,
+#  sonucu gelince 409 ile reddedildi)
 DEFAULT_SKILLS = {"coding": 60.0, "reasoning": 60.0, "context": 60.0}
 SCORE_TOLERANCE = 5.0               # bu kadar puan farkı "aynı kalite" sayılır: hızlı olan seçilir
 SPEED_SAMPLES = 5                   # hız için son kaç görevin süresi tutulur
@@ -156,6 +158,28 @@ class TeamPool:
         samples = times.get(kind) or [t for ts in times.values() for t in ts]
         return sum(samples) / len(samples) if samples else None
 
+    def _previous(self, payload: dict) -> Optional[dict]:
+        """Düzeltme görevi (inceleme geri göndermesi, S4-07 çakışma, yeniden deneme) ise ilk
+        kodu yazan bilgisayar."""
+        ctx = payload.get("context") if isinstance(payload.get("context"), dict) else {}
+        prev = str(ctx.get("previous_agent") or "")
+        if not prev.startswith(MEMBER_PREFIX):
+            return None
+        return self.members.get(clean_name(prev[len(MEMBER_PREFIX):]))
+
+    def accepts(self, m: dict, payload: dict) -> bool:
+        """Bu bilgisayar bu görevi alabilir mi? Düzeltme, ilk kodu yazan bilgisayara gider
+        (bağlıysa; meşgulse sırada bekler). O bağlı değilse yalnızca en az onun kadar iyi
+        modele gider. Tam denemede onaylanmış frontend'in düzeltmesi daha zayıf modele
+        (gemma3) gitti, 3 denemede de bozuk HTML üretti ve frontend tamamen düştü."""
+        prev = self._previous(payload)
+        if prev is None:
+            return True
+        if self._active(prev):
+            return m is prev
+        weights = payload.get("weights")
+        return self._score(m["skills"], weights) >= self._score(prev["skills"], weights)
+
     def pick(self, payload: dict) -> Optional[str]:
         """Boşta olan bilgisayarlardan göreve en uygun olanı seçer (kilit tutulurken çağrılır).
 
@@ -163,7 +187,8 @@ class TeamPool:
         olanlar aynı kalitede sayılır ve aralarından o tür görevi en hızlı bitiren seçilir
         (ör. qwen2.5-coder 79 ile gemma3 76: yavaş bilgisayar her backend işini almasın).
         Henüz süresi ölçülmemiş bilgisayar bir kez denenir (hızı öğrenilsin)."""
-        idle = [m for m in self.members.values() if self._active(m) and self.is_idle(m)]
+        idle = [m for m in self.members.values()
+                if self._active(m) and self.is_idle(m) and self.accepts(m, payload)]
         if not idle:
             return None
         weights, kind = payload.get("weights"), self._kind(payload)
@@ -232,8 +257,11 @@ class TeamPool:
                 if m["running"] is None and not busy:
                     if m["outbox"]:
                         payload = m["outbox"].pop(0)
-                    elif self.waiting:
-                        payload, from_queue = self.waiting.pop(0), True
+                    else:
+                        # sıradaki ilk uygun görev (düzeltmeler yalnızca uygun bilgisayara)
+                        index = next((i for i, w in enumerate(self.waiting) if self.accepts(m, w)), None)
+                        if index is not None:
+                            payload, from_queue = self.waiting.pop(index), True
                     if payload is not None:
                         m["running"], m["started"] = payload, self._clock()
         self._report_reclaimed(reclaimed)
@@ -256,6 +284,15 @@ class TeamPool:
                     del times[:-SPEED_SAMPLES]
                 m["running"] = None
             m["done" if ok else "failed"] += 1
+
+    def release(self, name: str, task_id: str) -> None:
+        """Sonucu artık gerekmeyen (görevi başka bilgisayar bitirmiş) bilgisayarı serbest bırakır;
+        biten/başarısız sayısına eklemez."""
+        name = clean_name(str(name).replace(MEMBER_PREFIX, "", 1))
+        with self._lock:
+            m = self.members.get(name)
+            if m and m["running"] and m["running"].get("task_id") == task_id:
+                m["running"] = None
 
     def has_active(self) -> bool:
         return bool(self.active_members())

@@ -87,6 +87,29 @@ def _load_error(output: str) -> str:
     return ""
 
 
+TEST_CODE_ERRORS = ("NameError", "ImportError", "ModuleNotFoundError", "SyntaxError",
+                    "IndentationError", "UnboundLocalError")
+
+
+def _own_errors(output: str) -> list:
+    """Her başarısız testin hatası testin kendi kodundaysa (son çerçeve test dosyası ve hata
+    NameError/ImportError gibi) o hata satırı. Hata backend'den geliyorsa ya da bir assertion ise
+    o test için None. Tam denemede 5 testin 5'i 'NameError: name SCHEMA is not defined' ile kaldı:
+    sorun backend'de değil, testteydi."""
+    out = []
+    for block in re.split(r"^={50,}$", output or "", flags=re.M)[1:]:
+        if "Traceback" not in block:
+            continue
+        frames = re.findall(r'File "([^"]+)", line \d+', block)
+        errors = [ln.strip() for ln in block.splitlines()
+                  if re.match(r"^[A-Za-z_][\w.]*(Error|Exception)\b", ln.strip())]
+        last_frame = Path(frames[-1]).name if frames else ""
+        error = errors[-1] if errors else ""
+        mine = (last_frame.startswith("test") and error.split(":")[0] in TEST_CODE_ERRORS)
+        out.append(error if mine else None)
+    return out
+
+
 def classify(output: str, returncode: int, report: dict) -> Optional[str]:
     """Çıktıya göre başarısızlık türü; testlerin hepsi geçtiyse None."""
     output = output or ""
@@ -95,6 +118,9 @@ def classify(output: str, returncode: int, report: dict) -> Optional[str]:
     if report["tests_run"] == 0:
         return TEST_FILE_BROKEN  # "Ran 0 tests": test bulunamadı ya da setUpClass çöktü
     if report["failed"]:
+        own = _own_errors(output)
+        if report["failed"] >= report["tests_run"] and own and all(own):
+            return TEST_FILE_BROKEN  # testlerin hepsi kendi hatasıyla kalıyor (ör. NameError)
         return BACKEND_FAILURE
     if returncode != 0:
         return TEST_FILE_BROKEN  # testler geçti ama süreç hatayla bitti
@@ -107,6 +133,11 @@ def broken_reason(output: str, returncode: int, report: dict) -> str:
     if returncode < 2 and not any(m in output for m in _BROKEN_MARKERS) and report["tests_run"] == 0:
         return "test dosyası çalıştırılamadı: hiç test çalışmadı (Ran 0 tests)" + \
             (f"; {error}" if error else "")
+    own = [e for e in _own_errors(output) if e]
+    if own and report.get("tests_run") and returncode < 2 and \
+            not any(m in output for m in _BROKEN_MARKERS):
+        return (f"testlerin hepsi testin kendi hatasıyla kalıyor: {own[0]} (testte tanımlanmamış ya "
+                "da import edilmemiş bir ad var; backend'deki adları app.<ad> diye kullan)")
     return f"test dosyası çalıştırılamadı: {error or _last_line(output) or f'çıkış kodu {returncode}'}"
 
 

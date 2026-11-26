@@ -78,6 +78,12 @@ def fenced(code, text="Here is the backend:"):
     return f"{text}\n```python\n{code}\n```\nGood luck!"
 
 
+# Yalnızca books tablosu olan şema: GOOD_APP'in endpoint'leri şemayı tam karşılar
+BOOKS_CONTEXT = {**CONTEXT, "files": {**CONTEXT.get("files", {}), role.SCHEMA_FILE: (
+    "CREATE TABLE IF NOT EXISTS books (id INTEGER PRIMARY KEY, title TEXT, author TEXT, "
+    "available INTEGER DEFAULT 1);")}}
+
+
 class FakeLLM:
     """Sırayla verilen cevapları döndürür; gelen promptları saklar."""
 
@@ -232,7 +238,7 @@ def test_validate_without_schema_skips_table_check():
 
 def test_run_success_first_try_and_json_mode_off():
     llm = FakeLLM(fenced(GOOD_APP))
-    result = role.run(TASK, CONTEXT, llm)
+    result = role.run(TASK, BOOKS_CONTEXT, llm)
     assert result["status"] == "done"
     assert result["attempts"] == 1
     assert result["files"]["backend/app.py"].startswith("import json")
@@ -242,7 +248,7 @@ def test_run_success_first_try_and_json_mode_off():
 
 def test_run_retries_with_error_feedback():
     llm = FakeLLM(fenced("from flask import Flask\napp = Flask(__name__)"), fenced(GOOD_APP))
-    result = role.run(TASK, CONTEXT, llm)
+    result = role.run(TASK, BOOKS_CONTEXT, llm)
     assert result["status"] == "done"
     assert result["attempts"] == 2
     assert "rejected because" not in llm.prompts[0]
@@ -274,7 +280,7 @@ def test_run_works_with_client_without_json_mode():
         def generate(self, prompt):
             return fenced(GOOD_APP)
 
-    assert role.run(TASK, CONTEXT, OldLLM())["status"] == "done"
+    assert role.run(TASK, BOOKS_CONTEXT, OldLLM())["status"] == "done"
 
 
 def test_generated_app_actually_serves(tmp_path):
@@ -398,7 +404,7 @@ def test_inceleme_kurali_ihlali_ajanin_icinde_duzeltilir():
     assert UNSAFE_APP != GOOD_APP and role.self_review(UNSAFE_APP)
     assert role.self_review(SAFE_APP) == []
     llm = FakeLLM(fenced(UNSAFE_APP), fenced(SAFE_APP))
-    result = role.run(TASK, CONTEXT, llm)
+    result = role.run(TASK, BOOKS_CONTEXT, llm)
     assert result["status"] == "done" and result["attempts"] == 2
     assert "hata yönetimi yok" in llm.prompts[1]          # sebep modele söylendi
     assert "try:" in result["files"]["backend/app.py"]
@@ -406,13 +412,13 @@ def test_inceleme_kurali_ihlali_ajanin_icinde_duzeltilir():
 
 def test_son_denemede_inceleme_sorunu_kalsa_da_kod_gonderilir():
     """Öz-kontrol yapımı düşürmez: son denemede kalan sorunu kod incelemesi değerlendirir."""
-    result = role.run(TASK, CONTEXT, FakeLLM(fenced(UNSAFE_APP)), max_attempts=2)
+    result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(UNSAFE_APP)), max_attempts=2)
     assert result["status"] == "done" and result["attempts"] == 2
 
 
 def test_her_denemenin_sebebi_bildirilir():
     seen = []
-    role.run(TASK, CONTEXT, FakeLLM(fenced(UNSAFE_APP), fenced(SAFE_APP)),
+    role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(UNSAFE_APP), fenced(SAFE_APP)),
              on_attempt=lambda n, why: seen.append((n, why)))
     assert len(seen) == 1 and seen[0][0] == 1 and "hata yönetimi" in seen[0][1]
 
@@ -442,3 +448,29 @@ def test_smoke_eksik_alanda_coken_ve_yazilmamis_endpoint_yakalanir():
     assert "POST /api/books" in error and ("KeyError" in error or "çöktü" in error)
     no_post = GOOD_APP.replace("def do_POST", "def _unused_post")
     assert "do_POST yazılmamış" in role.smoke_test(no_post, role.parse_endpoints(no_post))
+
+
+def test_semadaki_her_tablo_icin_endpoint_istenir():
+    """Tam deneme (kütüphane): şemada members, books, loans, users vardı; backend yalnızca
+    books için endpoint yazdı, frontend /api/members çağırınca integration düştü."""
+    issues = role.coverage_issues(role.parse_endpoints(GOOD_APP), role._schema(CONTEXT))
+    assert issues and "members" in issues[0] and "loans" in issues[0] and "books" not in issues[0].split(":")[1]
+    full = GOOD_APP.replace('''    {"method": "POST", "path": "/api/books", "description": "Create a book"},''', '''    {"method": "POST", "path": "/api/books", "description": "Create a book"},
+    {"method": "GET", "path": "/api/members", "description": "List members"},
+    {"method": "GET", "path": "/api/loans", "description": "List loans"},''')
+    llm = FakeLLM(fenced(GOOD_APP), fenced(full))
+    result = role.run(TASK, CONTEXT, llm)
+    assert result["status"] == "done" and result["attempts"] == 2
+    assert "hiç endpoint yok" in llm.prompts[1] and "members" in llm.prompts[1]
+    assert "EVERY table" in llm.prompts[0]
+    # son denemede de eksikse kod yine gönderilir (yapım düşmez, kararı inceleme verir)
+    assert role.run(TASK, CONTEXT, FakeLLM(fenced(GOOD_APP)), max_attempts=2)["status"] == "done"
+
+
+def test_kapsam_kurali_ad_bicimlerini_ve_ara_tablolari_tanir():
+    schema = """CREATE TABLE UYELER (id INTEGER PRIMARY KEY);
+    CREATE TABLE kitap (id INTEGER PRIMARY KEY);
+    CREATE TABLE uye_kitap (uye_id INTEGER, kitap_id INTEGER);"""
+    eps = [{"method": "GET", "path": "/api/uyeler"}, {"method": "GET", "path": "/api/kitaplar"}]
+    assert role.coverage_issues(eps, schema) == []          # Türkçe çoğul, büyük harf, ara tablo
+    assert "kitap" in role.coverage_issues(eps[:1], schema)[0]

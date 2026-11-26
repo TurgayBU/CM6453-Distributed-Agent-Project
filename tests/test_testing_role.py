@@ -459,3 +459,21 @@ def test_rerun_tests_endpoint_updates_details_without_calling_llm(tmp_path):
 
 
 
+
+
+def test_testlerin_hepsi_kendi_hatasiyla_kalirsa_test_dosyasi_bozuktur():
+    """Tam deneme (kütüphane): 5 testin 5'i 'NameError: name SCHEMA is not defined' ile kaldı
+    ve 'backend testleri geçemedi' sayıldı; sorun testteydi, test yeniden yazılmalıydı."""
+    import unittest_report as u
+    app = "TABLES = ['books']\ndef list_books():\n    return []\n"
+    broken = ("import unittest, app\nclass T(unittest.TestCase):\n"
+              "    def test_a(self): self.assertIn('books', SCHEMA)\n"
+              "    def test_b(self): self.assertTrue(SCHEMA)\n")
+    r = u.run_unittest(broken, app)
+    assert r["failure_kind"] == u.TEST_FILE_BROKEN and "NameError" in r["error"]
+    backend_bug = ("import unittest, app\nclass T(unittest.TestCase):\n"
+                   "    def test_a(self): self.assertEqual(app.list_books(), [1])\n"
+                   "    def test_b(self): self.assertTrue(app.TABLES)\n")
+    assert u.run_unittest(backend_bug, app)["failure_kind"] == u.BACKEND_FAILURE
+    mixed = broken.replace("self.assertTrue(SCHEMA)", "self.assertEqual(app.list_books(), [1])")
+    assert u.run_unittest(mixed, app)["failure_kind"] == u.BACKEND_FAILURE   # biri gerçek bulgu

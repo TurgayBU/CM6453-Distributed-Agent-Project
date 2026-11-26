@@ -164,6 +164,10 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
             "The database agent already designed this SQLite schema. Use it as is:",
             "```sql", schema.strip(), "```",
             f"Tables: {', '.join(tables)}" if tables else "",
+            (f"Write endpoints for EVERY table above ({', '.join(tables)}): at least "
+             "GET /api/<table> (list) and POST /api/<table> (create), plus GET/PUT/DELETE "
+             "/api/<table>/<id> where it makes sense. The frontend will call all of them."
+             if tables else ""),
             "",
         ]
     parts += [
@@ -491,6 +495,43 @@ def self_review(code: str, limit: int = 4) -> list:
     return [f"{f.file}:{f.line} {f.message} → {f.fix}" for f in found[:limit]]
 
 
+def _resource_name(name: str) -> str:
+    """Tablo / yol adını karşılaştırılabilir hale getirir: Members, member, uyeler → member, uye."""
+    name = re.sub(r"[^a-z0-9]", "", str(name).lower())
+    for suffix in ("ler", "lar", "es", "s"):
+        if name.endswith(suffix) and len(name) > len(suffix) + 2:
+            return name[: -len(suffix)]
+    return name
+
+
+def coverage_issues(endpoints: list, schema_sql: str) -> list:
+    """Şemadaki her tablo için en az bir endpoint var mı? Kütüphane denemesinde backend 4
+    tablodan yalnızca books için endpoint yazdı; frontend /api/members ve /api/loans çağırınca
+    yapım integration'da düştü. Ara (bağlantı) tablolar (ör. book_authors: iki tablonun adı)
+    zorunlu değil."""
+    tables = schema_tables(schema_sql)
+    if not tables:
+        return []
+    names = {_resource_name(t) for t in tables}
+    covered = set()
+    for ep in endpoints or []:
+        parts = str(ep.get("path", "")).split("/")
+        if len(parts) > 2 and parts[1] == "api":
+            covered.add(_resource_name(parts[2]))
+    missing = []
+    for table in tables:
+        key = _resource_name(table)
+        pieces = [_resource_name(x) for x in table.split("_") if x]
+        is_join = len(pieces) >= 2 and all(x in names for x in pieces)
+        if key not in covered and not is_join:
+            missing.append(table)
+    if not missing:
+        return []
+    example = missing[0].lower()
+    return [f"şemadaki şu tablolar için hiç endpoint yok: {', '.join(missing)}. Her tablo için en "
+            f"az GET /api/{example} (liste) ve POST /api/{example} (ekleme) yaz ve ENDPOINTS'e ekle"]
+
+
 def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
         on_attempt: Optional[Any] = None) -> dict:
     """Görevi çalıştırır. Kontrolden geçmeyen cevapta sebebi modele söyleyip
@@ -513,9 +554,12 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
             # S4-04 ile uyum: kod incelemesinin otomatik kurallarını burada da çalıştır. Ciddi
             # sorun varsa (ör. do_POST'ta hata yönetimi yok) inceleme turunu beklemeden düzelt.
             # Son denemede sorun kalsa da kodu gönder: kararı kod incelemesi verir.
-            issues = self_review(code)
+            # Şemadaki her tablo için endpoint (eksik backend, integration'da frontend'i de düşürür)
+            missing = coverage_issues(check.details["endpoints"], _schema(context))
+            issues = missing or self_review(code)
             if issues and attempt < max_attempts:
-                previous_error = ("kod incelemesinin otomatik kontrolleri ciddi sorun buldu, "
+                previous_error = (("; ".join(issues)) if missing else
+                                  "kod incelemesinin otomatik kontrolleri ciddi sorun buldu, "
                                   "düzelt: " + "; ".join(issues))
                 if on_attempt:
                     on_attempt(attempt, previous_error)
