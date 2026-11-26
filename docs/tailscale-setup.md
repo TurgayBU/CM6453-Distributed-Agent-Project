@@ -8,16 +8,16 @@ Tek bilgisayarda deneme yapmak için bunların hiçbiri gerekmez; `python3 start
 
 Herkes projeyi kendi bilgisayarında açar ve tek düğmeyle Master'ın ekibine katılır. Sabit ajan adı, port, `join.py`, `tailscale serve` gerekmez.
 
-**Master (Turgay):**
+**Master (ekipten herhangi biri; aynı anda bir kişi):**
 
-1. `python3 start.py` ile paneli açın, sağ üstten **Ekip**'i seçin (ya da doğrudan `python3 start.py --ekip`).
+1. `python3 start.py` ile paneli açın, sağ üstten **Ekip**'i seçin (ya da doğrudan `python3 start.py --ekip`). Ekip'i seçen bilgisayar o ekibin Master'ıdır; gereksinimler bu panelden girilir.
 2. Panel bu bilgisayarın Tailscale IP'sinde de dinlemeye başlar. "Ekip bilgisayarları" kartında Master adresi görünür (ör. `http://100.76.63.71:8000`).
 
 **Ekip arkadaşları (Esra, Merve, Melisa, Okan, …):**
 
 1. Tailscale açık ve bağlı olsun, Ollama çalışsın (en az bir model indirilmiş olsun: ör. `ollama pull qwen2.5-coder:7b`).
 2. Proje klasöründe `python3 start.py` (Windows'ta `python start.py`). Panel kendi bilgisayarınızda açılır.
-3. **Ekibe katıl** kartında Tailscale IP'nizi ve cihaz adınızı görürsünüz. Master adresi hazır gelir (`http://100.76.63.71:8000`). Ollama'daki modellerinizden birini seçip **Aktif et**'e basın.
+3. Sağ üstte **Yerel** seçili kalsın (Ekip'e basmayın; basarsanız kendi boş ekibinizin Master'ı olursunuz). **Ekibe katıl** kartında Tailscale IP'nizi ve cihaz adınızı, altında da ağda bulunan **açık ekipleri** görürsünüz; tek ekip varsa seçili gelir. Ekibi ve Ollama'daki modellerinizden birini seçip **Aktif et**'e basın. Ekip listede yoksa **Yenile**'ye basın ya da Master adresini elle yazın (`http://<master-ip>:8000`).
 4. Kartta "Master'a bağlı" yazar. Master'ın panelinde bilgisayarınız birkaç saniye içinde belirir.
 
 **Görevler nasıl dağılır:** Master Agent gereksinimi alt görevlere böler (veritabanı → backend → frontend/test sırası korunur). Her alt görev, o an **boşta** olan bilgisayarlar arasından modeli o işin yetenek ağırlıklarına (kodlama/akıl yürütme/bağlam, Sprint 2 ölçümleri) en uygun olana verilir. Boşta bilgisayar yoksa görev sırada bekler ve ilk boşalan bilgisayar alır. Bir bilgisayar 15 saniye boyunca sormazsa (kapandı, uyudu, Tailscale koptu) elindeki görev başka bilgisayara geçer.

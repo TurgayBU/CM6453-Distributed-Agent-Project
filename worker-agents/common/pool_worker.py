@@ -113,15 +113,70 @@ def find_ollama() -> tuple:
     return config.OLLAMA_HOST, None
 
 
-def join_defaults(panel_port: int = 8000) -> dict:
-    """'Ekibe katıl' kartının varsayılanları."""
+def tailscale_peers() -> list:
+    """Tailscale ağındaki diğer bilgisayarların IPv4 adresleri: `tailscale status --json`,
+    olmazsa config'te bilinen ekip adresleri (PANEL_TAILSCALE_IP, TAILSCALE_ENDPOINTS)."""
+    import ipaddress
+    import json as _json
+    import subprocess
+    found = []
+    try:
+        import join
+        cli = join.tailscale_cli(join.is_wsl())
+        if cli:
+            out = subprocess.run([cli, "status", "--json"], capture_output=True, text=True,
+                                 timeout=5).stdout
+            for peer in (_json.loads(out or "{}").get("Peer") or {}).values():
+                for addr in peer.get("TailscaleIPs") or []:
+                    if ipaddress.ip_address(addr).version == 4:
+                        found.append(addr)
+    except Exception:  # noqa: BLE001
+        pass
+    known = [config.PANEL_TAILSCALE_IP] + [str(e.get("host")) for e in
+                                           getattr(config, "TAILSCALE_ENDPOINTS", {}).values()
+                                           if isinstance(e, dict) and e.get("host")]
+    return list(dict.fromkeys(found + known))[:40]
+
+
+def find_masters(own_ip: Optional[str] = None, port: int = 8000, timeout: float = 1.5,
+                 peers: Optional[list] = None, http=requests) -> list:
+    """Ekip modu açık panelleri (Master'ları) bulur: her eşe GET /api/pool/info.
+    Ekip modundaki panel Tailscale adresinde dinler; diğerleri cevap vermez.
+    Döner: [{url, ip, name, members, waiting}] (en kalabalık ekip önce)."""
+    from concurrent.futures import ThreadPoolExecutor
+    targets = [ip for ip in (peers if peers is not None else tailscale_peers()) if ip and ip != own_ip]
+
+    def probe(ip):
+        try:
+            data = http.get(f"http://{ip}:{port}/api/pool/info", timeout=timeout).json()
+        except (requests.RequestException, ValueError):
+            return None
+        if not isinstance(data, dict) or not data.get("team_mode"):
+            return None
+        return {"url": f"http://{ip}:{port}", "ip": ip, "name": str(data.get("name") or ip)[:40],
+                "members": int(data.get("active") or 0), "waiting": int(data.get("waiting") or 0)}
+
+    if not targets:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(targets))) as pool:
+        masters = [m for m in pool.map(probe, targets) if m]
+    return sorted(masters, key=lambda m: (-m["members"], m["name"]))
+
+
+def join_defaults(panel_port: int = 8000, team_mode_here: bool = False) -> dict:
+    """'Ekibe katıl' kartının varsayılanları. Master, sağ üstten 'Ekip'i seçen kişidir:
+    ağdaki açık ekipler listelenir; tek ekip varsa o seçili gelir."""
     ip = local_tailscale_ip()
-    if ip and ip == config.PANEL_TAILSCALE_IP:
+    masters = find_masters(ip)
+    if team_mode_here:
         master = f"http://127.0.0.1:{panel_port}"  # Master bu bilgisayar
+    elif masters:
+        master = masters[0]["url"]
     else:
         master = f"http://{config.PANEL_TAILSCALE_IP}:8000"
     url, models = find_ollama()
     return {"device_name": device_name(), "ip": ip, "default_master": master,
+            "masters": masters, "team_mode_here": team_mode_here,
             "models": models or [], "ollama_ok": models is not None, "ollama_url": url,
             "platform": _platform.system()}
 

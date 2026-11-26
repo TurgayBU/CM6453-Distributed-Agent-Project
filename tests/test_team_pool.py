@@ -234,7 +234,7 @@ def test_iki_bilgisayarla_uctan_uca(master):
 
 def test_bu_bilgisayari_ekibe_katma_yalnizca_yerelden(master, monkeypatch):
     center, url, _ = master
-    monkeypatch.setattr(pool_worker, "join_defaults", lambda port=8000: {
+    monkeypatch.setattr(pool_worker, "join_defaults", lambda port=8000, **kw: {
         "device_name": "turgay-macbook-air", "ip": "100.76.63.71", "models": ["gemma3:4b"],
         "default_master": url, "ollama_ok": True, "platform": "Darwin"})
     st = requests.get(f"{url}/api/pool/local", timeout=5).json()
@@ -546,3 +546,34 @@ def test_inceleme_raporu_gereksinim_metnini_ezmez(tmp_path):
         p = requirement_progress(conn, 1)
     assert p["requirement"]["text"] == "bir market uygulaması"
     assert any(f["path"] == "review/database.md" for f in p["steps"][0]["files"])
+
+
+def test_ekibi_ekip_secen_kurar_acik_ekipler_bulunur(master):
+    """Master, sağ üstten 'Ekip'i seçen kişidir. 'Ekibe katıl' kartı ağdaki açık ekipleri
+    GET /api/pool/info ile bulur; ekip modunda olmayan panel listeye girmez."""
+    center, url, db_path = master                       # bu panel ekip modunda
+    host, port = url.replace("http://", "").split(":")
+    port = int(port)
+    info = requests.get(f"{url}/api/pool/info", timeout=5).json()
+    assert info["team_mode"] is True and info["active"] == 0
+    worker(url, "esra", "m").poll_once()                # ekibe bir bilgisayar katıldı
+    found = pool_worker.find_masters(own_ip=None, port=port, peers=[host, "127.0.0.9"])  # .9: kimse yok
+    assert [m["url"] for m in found] == [url] and found[0]["members"] == 1
+    assert pool_worker.find_masters(own_ip=host, peers=[host], port=port) == []   # kendini yoklamaz
+    center.set_network("local")                         # Ekip'ten çıkan panel Master değildir
+    assert pool_worker.find_masters(peers=[host], port=port) == []
+    assert requests.get(f"{url}/api/pool/info", timeout=5).json()["team_mode"] is False
+
+
+def test_katilma_karti_varsayilan_master(monkeypatch):
+    monkeypatch.setattr(pool_worker, "local_tailscale_ip", lambda: "100.104.232.0")
+    monkeypatch.setattr(pool_worker, "find_ollama", lambda: ("http://127.0.0.1:11434", ["qwen3.5:4b"]))
+    pakim = {"url": "http://100.104.232.0:8000", "ip": "100.104.232.0", "name": "macbookpro",
+             "members": 2, "waiting": 0}
+    monkeypatch.setattr(pool_worker, "find_masters", lambda own_ip=None, **kw: [pakim])
+    d = pool_worker.join_defaults(8000)
+    assert d["default_master"] == pakim["url"] and d["masters"] == [pakim]
+    d = pool_worker.join_defaults(8000, team_mode_here=True)       # Master bu bilgisayar
+    assert d["default_master"] == "http://127.0.0.1:8000" and d["team_mode_here"]
+    monkeypatch.setattr(pool_worker, "find_masters", lambda own_ip=None, **kw: [])
+    assert pool_worker.join_defaults(8000)["default_master"].endswith(":8000")   # config yedeği

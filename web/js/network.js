@@ -159,7 +159,7 @@ function renderTeamCard(card, net) {
         <div class="rounded-lg border border-dashed border-surface-600/70 p-5 text-center">
             <i data-lucide="user-plus" class="w-6 h-6 mx-auto text-gray-500"></i>
             <p class="text-sm text-gray-300 mt-2">Henüz katılan bilgisayar yok</p>
-            <p class="text-xs text-gray-500 mt-1 max-w-md mx-auto">Ekip arkadaşları projeyi kendi bilgisayarlarında <span class="font-mono">python3 start.py</span> ile açar, paneldeki <span class="text-gray-300">Ekibe katıl</span> kartından bir model seçip <span class="text-gray-300">Aktif et</span>'e basar. Bilgisayarları birkaç saniye içinde burada belirir.</p>
+            <p class="text-xs text-gray-500 mt-1 max-w-md mx-auto">Ekip arkadaşları projeyi kendi bilgisayarlarında <span class="font-mono">python3 start.py</span> ile açar, paneldeki <span class="text-gray-300">Ekibe katıl</span> kartında "Açık ekipler" listesinden bu bilgisayarı${net.device_name ? ` (<span class="text-gray-300">${escapeHtml(net.device_name)}</span>)` : ""} seçer, modelini seçip <span class="text-gray-300">Aktif et</span>'e basar. Bilgisayarları birkaç saniye içinde burada belirir.</p>
         </div>`;
     card.innerHTML = `
         <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2 mb-4">
