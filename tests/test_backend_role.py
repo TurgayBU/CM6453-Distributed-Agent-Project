@@ -55,6 +55,19 @@ class Handler(BaseHTTPRequestHandler):
         rows = connect().execute("SELECT id, title, author FROM books").fetchall()
         self._json(200, [dict(zip(("id", "title", "author"), r)) for r in rows])
 
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            data = json.loads(self.rfile.read(length))
+            conn = connect()
+            cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (data["title"], data["author"]))
+            conn.commit()
+        except (ValueError, KeyError, TypeError) as exc:
+            return self._json(400, {"error": str(exc)})
+        except sqlite3.Error as exc:
+            return self._json(500, {"error": str(exc)})
+        self._json(201, {"id": cur.lastrowid})
+
 
 if __name__ == "__main__":
     HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()
@@ -362,32 +375,16 @@ def test_genel_yol_yazan_modele_acik_geri_bildirim():
 
 
 # --- S4-04 uyumu: inceleme kurallarına göre öz-kontrol ---------------------------------
-UNSAFE_POST = '''
-    def do_POST(self):
+GOOD_POST = GOOD_APP[GOOD_APP.index("    def do_POST"):GOOD_APP.index('\n\nif __name__')]
+UNSAFE_POST = '''    def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
-        data = json.loads(self.rfile.read(length))
+        data = json.loads(self.rfile.read(length) or b"{}")   # try yok: inceleme kuralı ihlali
         conn = connect()
-        cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (data["title"], data["author"]))
+        cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (data.get("title"), data.get("author")))
         conn.commit()
-        self._json(201, {"id": cur.lastrowid})
-'''
-SAFE_POST = '''
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        try:
-            data = json.loads(self.rfile.read(length))
-            conn = connect()
-            cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (data["title"], data["author"]))
-            conn.commit()
-        except (ValueError, KeyError) as exc:
-            return self._json(400, {"error": str(exc)})
-        except sqlite3.Error as exc:
-            return self._json(500, {"error": str(exc)})
-        self._json(201, {"id": cur.lastrowid})
-'''
-MAIN_GUARD = '\n\nif __name__ == "__main__":'
-UNSAFE_APP = GOOD_APP.replace(MAIN_GUARD, UNSAFE_POST + MAIN_GUARD)
-SAFE_APP = GOOD_APP.replace(MAIN_GUARD, SAFE_POST + MAIN_GUARD)
+        self._json(201, {"id": cur.lastrowid})'''
+SAFE_APP = GOOD_APP
+UNSAFE_APP = GOOD_APP.replace(GOOD_POST, UNSAFE_POST)
 
 
 def test_iskelet_inceleme_kurallarini_gecer_ve_genel_yol_ogretmez():
@@ -418,3 +415,30 @@ def test_her_denemenin_sebebi_bildirilir():
     role.run(TASK, CONTEXT, FakeLLM(fenced(UNSAFE_APP), fenced(SAFE_APP)),
              on_attempt=lambda n, why: seen.append((n, why)))
     assert len(seen) == 1 and seen[0][0] == 1 and "hata yönetimi" in seen[0][1]
+
+
+ROUTING_BUG_APP = GOOD_APP.replace('''    {"method": "POST", "path": "/api/books", "description": "Create a book"},''', '''    {"method": "POST", "path": "/api/books", "description": "Create a book"},
+    {"method": "GET", "path": "/api/books/<id>", "description": "Get a book"},''')
+
+
+def test_smoke_tek_kayit_yolu_liste_donerse_yakalanir():
+    """Turgay'ın tek başına denemesi (qwen2.5-coder:7b): do_GET önce /api/books'u kontrol
+    ediyordu; /api/books/1 hep liste döndürdü. Olmayan id için 404 beklenir."""
+    error = role.smoke_test(ROUTING_BUG_APP, role.parse_endpoints(ROUTING_BUG_APP))
+    assert "tek kayıt yerine liste" in error and "/api/books/<id>" in error
+    fixed = ROUTING_BUG_APP.replace('''    def do_GET(self):
+''', '''    def do_GET(self):
+        parts = self.path.strip("/").split("/")
+        if len(parts) == 3:
+            row = connect().execute("SELECT id FROM books WHERE id = ?", (parts[2],)).fetchone()
+            return self._json(200, {"id": row[0]}) if row else self._json(404, {"error": "yok"})
+''')
+    assert role.smoke_test(fixed, role.parse_endpoints(fixed)) is None
+
+
+def test_smoke_eksik_alanda_coken_ve_yazilmamis_endpoint_yakalanir():
+    crash = GOOD_APP.replace("except (ValueError, KeyError, TypeError) as exc:", "except ValueError as exc:")
+    error = role.smoke_test(crash, role.parse_endpoints(crash))
+    assert "POST /api/books" in error and ("KeyError" in error or "çöktü" in error)
+    no_post = GOOD_APP.replace("def do_POST", "def _unused_post")
+    assert "do_POST yazılmamış" in role.smoke_test(no_post, role.parse_endpoints(no_post))

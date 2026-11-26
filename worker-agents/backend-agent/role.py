@@ -20,6 +20,7 @@ Tek başına denemek için (Ollama açık olmalı):
     python3 worker-agents/backend-agent/role.py --model gemma3:4b
 """
 import argparse
+import http.client
 import ast
 import inspect
 import json
@@ -91,8 +92,10 @@ class Handler(BaseHTTPRequestHandler):
         return data if isinstance(data, dict) else None
 
     def do_GET(self):
+        parts = self.path.split("?")[0].strip("/").split("/")  # ["api", "books", "<id>"]
         try:
-            ...  # route self.path, e.g. rows = db().execute("SELECT * FROM books").fetchall()
+            ...  # check the longer path first: /api/books/<id> (len(parts) == 3, 404 if no row),
+                 # then /api/books: rows = db().execute("SELECT * FROM books").fetchall()
                  # self.send_json(200, [dict(r) for r in rows])
         except sqlite3.Error as exc:
             self.send_json(500, {"error": str(exc)})
@@ -105,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
             ...  # validate required fields (400), then INSERT with ? placeholders;
                  # conn = db(); cur = conn.execute(...); conn.commit()  (same connection!)
                  # self.send_json(201, {"id": cur.lastrowid, ...})
+        except (KeyError, TypeError, ValueError) as exc:  # missing or wrong field
+            self.send_json(400, {"error": f"invalid field: {exc}"})
         except sqlite3.IntegrityError as exc:
             self.send_json(400, {"error": str(exc)})
         except sqlite3.Error as exc:
@@ -260,6 +265,78 @@ def _last_line(text: str) -> str:
     return lines[-1] if lines else ""
 
 
+MISSING_ID = "999999"
+ID_PATH = re.compile(r"^(/api/[^<>{}:]+?)/(?:<[^/>]+>|\{[^/}]+\}|:[^/]+)$")
+
+
+def _request(port: int, method: str, path: str, body: Optional[bytes] = None):
+    """(durum, gövde) ya da sunucu cevap vermeden bağlantıyı kapattıysa None."""
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body, method=method,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
+        return None
+
+
+def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
+    """Modellerin sık yaptığı iki hatayı gerçek isteklerle yakalar:
+    - GET /api/books/<id> önce /api/books'a eşleşip tek kayıt yerine liste döndürüyor
+      (olmayan id için 404 beklenir);
+    - POST/PUT eksik alanlı gövdede ({}) KeyError ile çöküp cevap vermeden kapanıyor
+      (400 beklenir; 500 de kabul edilmez)."""
+    def crashed(what):
+        if proc.poll() is not None:
+            return f"{what} isteğinde sunucu çöktü: {_last_line(proc.stderr.read())}"
+        return None
+
+    for ep in endpoints:
+        method, path = str(ep.get("method", "")).upper(), str(ep.get("path", ""))
+        m = ID_PATH.match(path)
+        if method != "GET" or not m:
+            continue
+        url = f"{m.group(1)}/{MISSING_ID}"
+        got = _request(port, "GET", url)
+        if got is None:
+            return crashed(f"GET {url}") or (
+                f"GET {url} isteğine cevap gelmedi: do_GET içinde yakalanmayan hata var")
+        status, body = got
+        if status == 200:
+            try:
+                is_list = isinstance(json.loads(body or b"null"), list)
+            except ValueError:
+                is_list = False
+            if is_list:
+                return (f"GET {path} tek kayıt yerine liste döndürdü ({url} için): do_GET'te "
+                        f"önce {m.group(1)}/<id> yolunu (path parçası sayısıyla) kontrol et, "
+                        f"sonra {m.group(1)} listesini")
+            return f"GET {url} olmayan kayıt için 200 döndü; 404 ve JSON hata dönmeli"
+
+    for ep in endpoints:
+        method, path = str(ep.get("method", "")).upper(), str(ep.get("path", ""))
+        if method not in ("POST", "PUT"):
+            continue
+        m = ID_PATH.match(path)
+        if re.search(r"[<{:]", path) and not m:
+            continue  # iç içe yollar (ör. /api/books/<id>/loans) denenmez
+        url = f"{m.group(1)}/{MISSING_ID}" if m else path
+        got = _request(port, method, url, b"{}")
+        if got is None:
+            return crashed(f"{method} {url} ({{}} gövdeyle)") or (
+                f"{method} {path} eksik alanlı istekte ({{}}) cevap vermeden kapandı: KeyError/"
+                "TypeError yakalanmıyor; zorunlu alanları kontrol edip 400 ve JSON hata dön")
+        if got[0] == 501:
+            return (f"ENDPOINTS'te {method} {path} var ama do_{method} yazılmamış (501 Not "
+                    f"Implemented): ya do_{method} ekle ya da ENDPOINTS'ten çıkar")
+        if got[0] >= 500:
+            return (f"{method} {path} eksik alanlı istekte ({{}}) {got[0]} döndü; zorunlu alan "
+                    "eksikse 400 ve JSON hata dönmeli")
+    return None
+
+
 def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optional[str]:
     """Sunucuyu boş bir klasörde gerçekten başlatır ve parametresiz GET
     endpoint'lerine istek atar. Sorun yoksa None, varsa modele söylenecek sebep."""
@@ -321,6 +398,9 @@ def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optio
                 except ValueError:
                     return (f"GET {path} JSON döndürmedi (gelen: {body[:60]!r}); "
                             "cevabı json.dumps ile yaz")
+            error = _check_routes(port, endpoints, proc)
+            if error:
+                return error
         finally:
             proc.kill()
             proc.wait()
