@@ -68,6 +68,7 @@ Everything else happens in the dashboard (the UI is in Turkish); there is no nee
 | `--host 0.0.0.0` | Makes the dashboard reachable from other team computers (Tailscale) |
 | `--ekip` | Starts in team mode (same as the **Ekip** button at the top right): tasks run on teammates' computers that joined with "Ekibe katıl" |
 | `--tailscale` | (legacy) Agents run on teammates' computers at fixed addresses (`config.TAILSCALE_ENDPOINTS`); the dashboard listens on `0.0.0.0` and prints the command each agent owner must run |
+| `--model qwen2.5-coder:7b` | In local mode every agent uses this Ollama model (no model switching on a single computer). A model that is not installed is replaced by an installed one automatically, with a note in the message stream |
 | `--no-browser` | Does not open the browser automatically |
 
 Tests (no Ollama needed): `python3 -m pytest -q`
@@ -82,7 +83,8 @@ The Master Agent still breaks the requirement down and keeps the dependency orde
 
 The teammate's computer opens the connection (it polls the Master: "any work for me?"), so no WSL, firewall or `tailscale serve` setup is needed on their side. In WSL, an Ollama running on Windows is found automatically; the address can also be set with the `OLLAMA_HOST` environment variable.
 
-- To try team mode on a single computer: run `python3 ekip_deneme.py` while the Master dashboard is open (starts three test teammates; `--tailscale` connects through the Tailscale address).
+- To try team mode on a single computer: run `python3 ekip_deneme.py` while the Master dashboard is open in team mode. It starts test teammates that run exactly the "Join team" code with this computer's Ollama (`--kisi 2` for two, `--model qwen2.5-coder:7b` to use one model, `--tailscale` to connect through the Tailscale address).
+- To try only the backend step: `python3 worker-agents/backend-agent/role.py --model qwen2.5-coder:7b` (prints why each attempt was rejected and how long it took).
 - Legacy method with fixed agent addresses: `python3 join.py` (finds the agent from the Tailscale address, checks WSL/Ollama/model/dashboard and starts it; `--kisayol` puts a double-click shortcut on the desktop).
 - Setup and troubleshooting: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 

@@ -411,7 +411,8 @@ def self_review(code: str, limit: int = 4) -> list:
     return [f"{f.file}:{f.line} {f.message} → {f.fix}" for f in found[:limit]]
 
 
-def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
+def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
+        on_attempt: Optional[Any] = None) -> dict:
     """Görevi çalıştırır. Kontrolden geçmeyen cevapta sebebi modele söyleyip
     yeniden dener. Dönen sözlük S3-05'te TASK_RESULT mesajına dönüşür:
 
@@ -436,6 +437,8 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
             if issues and attempt < max_attempts:
                 previous_error = ("kod incelemesinin otomatik kontrolleri ciddi sorun buldu, "
                                   "düzelt: " + "; ".join(issues))
+                if on_attempt:
+                    on_attempt(attempt, previous_error)
                 continue
             endpoints = check.details["endpoints"]
             return {
@@ -448,6 +451,8 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
                            f"{', '.join(check.details['tables_used']) or '-'}",
             }
         previous_error = check.reason
+        if on_attempt:
+            on_attempt(attempt, previous_error)
     return {"status": "failed", "files": {OUTPUT_FILE: code} if code else {}, "endpoints": [],
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli kod üretilemedi; son sebep: {previous_error}",
@@ -479,13 +484,17 @@ def main(argv=None) -> int:
     schema = Path(args.schema).read_text(encoding="utf-8")
     context = {"requirement": args.requirement, "files": {SCHEMA_FILE: schema}}
     task = {"title": args.title, "description": args.description}
-    llm = OllamaClient(model=args.model, base_url=args.ollama, timeout=300)
+    llm = OllamaClient(model=args.model, base_url=args.ollama, timeout=300,
+                       think=getattr(config, "OLLAMA_THINK", None))
     if not llm.health_check():
         print(f"Ollama'ya ulaşılamadı ({args.ollama}). Ollama açık mı?", file=sys.stderr)
         return 1
 
     print(f"{args.model} ile backend üretiliyor (en fazla {args.attempts} deneme)...")
-    result = run(task, context, llm, max_attempts=args.attempts)
+    started = time.monotonic()
+    result = run(task, context, llm, max_attempts=args.attempts,
+                 on_attempt=lambda n, why: print(f"  {n}. deneme geri çevrildi ({time.monotonic() - started:.0f} sn): {why}"))
+    print(f"Süre: {time.monotonic() - started:.0f} sn")
     for rel_path, content in result["files"].items():
         target = Path(args.out) / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
