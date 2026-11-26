@@ -577,3 +577,38 @@ def test_katilma_karti_varsayilan_master(monkeypatch):
     assert d["default_master"] == "http://127.0.0.1:8000" and d["team_mode_here"]
     monkeypatch.setattr(pool_worker, "find_masters", lambda own_ip=None, **kw: [])
     assert pool_worker.join_defaults(8000)["default_master"].endswith(":8000")   # config yedeği
+
+
+def test_ayni_kalitede_hizli_bilgisayar_secilir():
+    """Kütüphane denemesi: her backend işi qwen2.5-coder (79) olan Esra'ya gitti, her deneme
+    2-4 dk; gemma3 (76) olan hızlı bilgisayarlar boşta bekledi. 5 puan içi aynı kalite sayılır."""
+    clock = Clock()
+    scores = {"qwen2.5-coder:7b": {"coding": 79, "reasoning": 73, "context": 73},
+              "gemma3:4b": {"coding": 76, "reasoning": 73, "context": 73},
+              "qwen3.5:4b": {"coding": 57, "reasoning": 83, "context": 80}}
+    pool = TeamPool(model_scores=scores, clock=clock)
+    for name, model in (("esra", "qwen2.5-coder:7b"), ("merve", "gemma3:4b"), ("pakim", "qwen3.5:4b")):
+        pool.touch(name, model)
+    backend = lambda tid: {"task_id": tid, "title": tid, "category": "backend",
+                           "weights": {"coding": 1, "reasoning": 0, "context": 0}}
+
+    def alive():                  # bilgisayarlar birkaç saniyede bir soruyor
+        for m in list(pool.members.values()):
+            pool.touch(m["name"], m["model"])
+
+    def run(name, tid, seconds):
+        alive()
+        assert pool.assign(backend(tid)) == name
+        pool.next_for(name)
+        clock.t += seconds
+        pool.complete("ekip/" + name, tid, ok=True)
+    run("esra", "B1", 240)        # süresi bilinmeyenler bir kez denenir: önce en iyi puan
+    run("merve", "B2", 60)        # merve'nin süresi henüz bilinmiyordu
+    run("merve", "B3", 60)        # artık hızlı olan seçilir (79 ile 76 aynı kalite)
+    alive()
+    assert pool.assign(backend("B4")) == "merve"
+    snap = {m["name"]: m for m in pool.snapshot()["members"]}
+    assert snap["esra"]["avg_seconds"] == 240 and snap["merve"]["avg_seconds"] == 60
+    # kalite farkı büyükse hız önemsizdir: pakim (57) backend almaz
+    pool.next_for("merve")
+    assert pool.assign(backend("B5")) == "esra"

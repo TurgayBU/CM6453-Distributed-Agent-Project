@@ -62,7 +62,8 @@ DB = "app.db"
 SCHEMA = \"\"\"...the schema above...\"\"\"
 
 ENDPOINTS = [
-    {"method": "GET", "path": "/api/<table>", "description": "..."},
+    {"method": "GET", "path": "/api/books", "description": "List books"},
+    {"method": "POST", "path": "/api/books", "description": "Create a book"},
 ]
 
 
@@ -82,15 +83,34 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length", 0))
-        return json.loads(self.rfile.read(length) or b"{}")
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            return None  # invalid JSON: the caller answers 400
+        return data if isinstance(data, dict) else None
 
     def do_GET(self):
-        ...  # route self.path, e.g. rows = db().execute("SELECT * FROM ...").fetchall()
-             # self.send_json(200, [dict(r) for r in rows])
+        try:
+            ...  # route self.path, e.g. rows = db().execute("SELECT * FROM books").fetchall()
+                 # self.send_json(200, [dict(r) for r in rows])
+        except sqlite3.Error as exc:
+            self.send_json(500, {"error": str(exc)})
 
     def do_POST(self):
-        ...
+        data = self.read_json()
+        if data is None:
+            return self.send_json(400, {"error": "Invalid JSON"})
+        try:
+            ...  # validate required fields (400), then INSERT with ? placeholders;
+                 # conn = db(); cur = conn.execute(...); conn.commit()  (same connection!)
+                 # self.send_json(201, {"id": cur.lastrowid, ...})
+        except sqlite3.IntegrityError as exc:
+            self.send_json(400, {"error": str(exc)})
+        except sqlite3.Error as exc:
+            self.send_json(500, {"error": str(exc)})
+
+    # do_PUT and do_DELETE follow the same pattern as do_POST
 
 
 if __name__ == "__main__":
@@ -370,6 +390,27 @@ def _generate(llm: Any, prompt: str) -> str:
     return llm.generate(prompt)
 
 
+_REVIEW = None
+
+
+def self_review(code: str, limit: int = 4) -> list:
+    """Kod incelemesi ajanının (review-agent) otomatik kurallarından ciddi olanlar:
+    ["backend/app.py:74 do_POST içinde hata yönetimi yok ... → <öneri>", ...].
+    İnceleme ajanı yüklenemezse boş liste (kontrol atlanır)."""
+    global _REVIEW
+    try:
+        if _REVIEW is None:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "review_agent_role", ROOT / "worker-agents" / "review-agent" / "role.py")
+            _REVIEW = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(_REVIEW)
+        found = _REVIEW.blocking(_REVIEW.static_review({OUTPUT_FILE: code}))
+    except Exception:  # noqa: BLE001
+        return []
+    return [f"{f.file}:{f.line} {f.message} → {f.fix}" for f in found[:limit]]
+
+
 def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
     """Görevi çalıştırır. Kontrolden geçmeyen cevapta sebebi modele söyleyip
     yeniden dener. Dönen sözlük S3-05'te TASK_RESULT mesajına dönüşür:
@@ -388,6 +429,14 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
         code = extract_code(raw)
         check = validate(code, context)
         if check.ok:
+            # S4-04 ile uyum: kod incelemesinin otomatik kurallarını burada da çalıştır. Ciddi
+            # sorun varsa (ör. do_POST'ta hata yönetimi yok) inceleme turunu beklemeden düzelt.
+            # Son denemede sorun kalsa da kodu gönder: kararı kod incelemesi verir.
+            issues = self_review(code)
+            if issues and attempt < max_attempts:
+                previous_error = ("kod incelemesinin otomatik kontrolleri ciddi sorun buldu, "
+                                  "düzelt: " + "; ".join(issues))
+                continue
             endpoints = check.details["endpoints"]
             return {
                 "status": "done",
