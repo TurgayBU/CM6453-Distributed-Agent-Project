@@ -1,0 +1,18 @@
+SYMBOL TABLE LAB - KLASOR ACIKLAMASI
+====================================
+
+teslim/                -> Hocaya gidecek 5 dosya (Obj.cpp, Scope.cpp, Struct.cpp, Tab.cpp, answers.pdf)
+symtab_OGRENCINO.zip   -> Ayni 5 dosyanin zip'i. Adini kendi numaranla degistir: symtab_<numaran>.zip
+ekran_goruntuleri/     -> answers.pdf icindeki 8 ekran goruntusu (ayri olarak da burada)
+ekstra/my_test.cpp     -> Kendi ek testim (farkli degerler: program Library, class Book, max = 25 ...)
+                          Teslim edilmez, sadece PDF'teki 3. bolum icin. Calistirmak icin lab klasorune
+                          kopyala:
+                          g++ -std=c++17 -Wall -Wextra -o my_test Struct.cpp Obj.cpp Scope.cpp Tab.cpp Errors.cpp Dump.cpp my_test.cpp
+                          ./my_test
+
+Teslimden once:
+ 1) answers.pdf'in ilk sayfasindaki "Name" ve "Student number" bos - doldur.
+ 2) zip adini symtab_<ogrenci numaran>.zip yap.
+ 3) Hoca verilen dosyalari (header, test_main.cpp, Makefile) istemiyor; onlari koyma.
+
+Kontrol: Orijinal header ve test_main.cpp ile derlendi, uyari yok, make test -> 6 passed, 0 failed.
