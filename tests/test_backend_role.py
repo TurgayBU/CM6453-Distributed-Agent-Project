@@ -411,3 +411,10 @@ def test_son_denemede_inceleme_sorunu_kalsa_da_kod_gonderilir():
     """Öz-kontrol yapımı düşürmez: son denemede kalan sorunu kod incelemesi değerlendirir."""
     result = role.run(TASK, CONTEXT, FakeLLM(fenced(UNSAFE_APP)), max_attempts=2)
     assert result["status"] == "done" and result["attempts"] == 2
+
+
+def test_her_denemenin_sebebi_bildirilir():
+    seen = []
+    role.run(TASK, CONTEXT, FakeLLM(fenced(UNSAFE_APP), fenced(SAFE_APP)),
+             on_attempt=lambda n, why: seen.append((n, why)))
+    assert len(seen) == 1 and seen[0][0] == 1 and "hata yönetimi" in seen[0][1]

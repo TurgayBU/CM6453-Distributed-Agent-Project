@@ -117,6 +117,10 @@ def main(argv=None) -> None:
     parser.add_argument("--no-browser", action="store_true", help="Tarayıcıyı açma")
     parser.add_argument("--tailscale", action="store_true",
                         help="Ajanlar Tailscale'deki bilgisayarlarda (config.TAILSCALE_ENDPOINTS)")
+    parser.add_argument("--model", default=None,
+                        help="Yerel modda bütün ajanlar bu Ollama modelini kullanır (ör. "
+                             "qwen2.5-coder:7b): tek bilgisayarda modeller arasında yükleme "
+                             "beklemesi olmaz")
     parser.add_argument("--ekip", action="store_true",
                         help="Ekip modu: görevler 'Ekibe katıl' ile eklenen bilgisayarlara gider")
     args = parser.parse_args(argv)
@@ -131,8 +135,11 @@ def main(argv=None) -> None:
 
     # S3-05: yerel ajanlar görev sonuçlarını panelin /api/results adresine gönderir
     from github_publisher import GitHubSession
+    extra = {"model_override": args.model} if args.model else {}
     control = ControlCenter(db_path, endpoints=endpoints, master_url=f"http://127.0.0.1:{args.port}",
-                            github=GitHubSession())
+                            github=GitHubSession(), **extra)
+    if args.model:
+        print(f"Yerel ajanların hepsi {args.model} modelini kullanacak.")
     control.events.add("system", f"Sistem başlatıldı ({db_note})")
     if args.tailscale:
         print(tailscale_instructions(endpoints, args.port))

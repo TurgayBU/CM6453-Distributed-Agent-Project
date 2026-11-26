@@ -612,3 +612,25 @@ def test_ayni_kalitede_hizli_bilgisayar_secilir():
     # kalite farkı büyükse hız önemsizdir: pakim (57) backend almaz
     pool.next_for("merve")
     assert pool.assign(backend("B5")) == "esra"
+
+
+def test_tek_bilgisayarda_eksik_model_yuklu_modele_duser(tmp_path, monkeypatch):
+    db_path = tmp_path / "agents.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript((DB_DIR / "schema.sql").read_text(encoding="utf-8"))
+        seed_agents(conn)
+    center = ControlCenter(db_path, network="local", projects_dir=tmp_path / "p")
+    try:
+        center._models_cache = (time.monotonic(), ["qwen2.5-coder:7b", "qwen3.5:4b"])
+        assert center._usable_model("gemma3:4b", "agent_merve") == "qwen2.5-coder:7b"
+        assert any("gemma3:4b bu bilgisayarda yüklü değil" in e["message"] for e in center.events.since(0))
+        assert center._usable_model("qwen3.5:4b (no-think)", "Master") == "qwen3.5:4b"
+        center._models_cache = (time.monotonic(), ["llama3.2:latest"])
+        assert center._usable_model("llama3.2", "x") == "llama3.2:latest"
+        center._models_cache = (time.monotonic(), None)                  # Ollama kapalı
+        assert center._usable_model("gemma3:4b", "x") == "gemma3:4b"
+        center.model_override = "qwen3.5:4b"
+        center._models_cache = (time.monotonic(), ["qwen3.5:4b", "qwen2.5-coder:7b"])
+        assert center._usable_model("gemma3:4b", "x") == "qwen3.5:4b"   # --model tercih edilir
+    finally:
+        center.shutdown()

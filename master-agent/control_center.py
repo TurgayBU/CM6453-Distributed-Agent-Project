@@ -236,6 +236,7 @@ class ControlCenter:
                  network: Optional[str] = None,
                  network_endpoints: Optional[dict] = None,
                  projects_dir: Optional[Path] = None,
+                 model_override: Optional[str] = None,
                  github=None) -> None:
         """master_url : yerel ajanların TASK_RESULT göndereceği panel adresi
                         (ör. http://127.0.0.1:8000); start.py verir.
@@ -261,6 +262,9 @@ class ControlCenter:
         # sunucular (requirements-service/server.py yönetir)
         self.extra_listeners: dict = {}
         self.listener_error: Optional[str] = None  # Tailscale adresinde açılamadıysa sebebi
+        # start.py --model: yerel ajanların hepsi bu modeli kullanır (tek bilgisayarda modeller
+        # arasında yükleme beklemesi olmaz, eksik model sorunu olmaz)
+        self.model_override = model_override
         self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
         self.github = github
         # Ekip modu: "Ekibe katıl" ile eklenen bilgisayarlar (team_pool.py)
@@ -315,6 +319,39 @@ class ControlCenter:
         return {name: (category, model) for name, category, model in rows}
 
     # ---------- ajanlar ----------
+    PREFERRED_MODELS = ("qwen2.5-coder:7b", "gemma3:4b", "qwen2.5:7b", "qwen3.5:4b")
+
+    def _installed_models(self) -> Optional[list]:
+        """Bu bilgisayarın Ollama'sındaki modeller (10 sn önbellek); Ollama kapalıysa None."""
+        cached = getattr(self, "_models_cache", None)
+        if cached and time.monotonic() - cached[0] < 10:
+            return cached[1]
+        try:
+            import pool_worker
+            models = pool_worker.ollama_models(config.OLLAMA_HOST)
+        except Exception:  # noqa: BLE001
+            models = None
+        self._models_cache = (time.monotonic(), models)
+        return models
+
+    def _usable_model(self, model: Optional[str], who: str) -> Optional[str]:
+        """Model bu bilgisayarda yüklü değilse yüklü bir modele düşer ve olay akışına yazar
+        (tek bilgisayarda çalışırken 'model yok' yüzünden adım düşmesin). Ollama kapalıysa
+        ya da hiç model yoksa olduğu gibi bırakır."""
+        installed = self._installed_models()
+        if not model or not installed:
+            return model
+        base = model.replace(" (no-think)", "")
+        names = {m: m for m in installed}
+        names.update({m[:-len(":latest")]: m for m in installed if m.endswith(":latest")})
+        if base in names:
+            return names[base]
+        choice = next((m for m in (self.model_override,) + self.PREFERRED_MODELS
+                       if m and m in names), installed[0])
+        self.events.add("system", f"{who}: {base} bu bilgisayarda yüklü değil, {names.get(choice, choice)} "
+                                  f"kullanılıyor (indirmek için: ollama pull {base})", agent=who)
+        return names.get(choice, choice)
+
     def start_local_agents(self) -> list[str]:
         """AGENT_ENDPOINTS'te adresi localhost olan ajanları bu bilgisayarda başlatır.
         Başka bilgisayardaki (Tailscale) ajanlara dokunmaz, sadece yoklar."""
@@ -329,6 +366,7 @@ class ControlCenter:
             category, model = info.get(name, (None, None))
             if category not in WORKER_CATEGORIES:
                 continue
+            model = self._usable_model(self.model_override or model, name)
             local = LocalAgent(name, category, model, url, master_url=self.master_url)
             try:
                 local.start()
@@ -1277,7 +1315,8 @@ class ControlCenter:
             return self._llm_factory(mode)
         if mode == "ollama":
             from llm_client import OllamaClient
-            return OllamaClient(model=config.MASTER_MODEL, base_url=config.OLLAMA_HOST,
+            model = self._usable_model(config.MASTER_MODEL, "Master")
+            return OllamaClient(model=model, base_url=config.OLLAMA_HOST,
                                 timeout=config.OLLAMA_TIMEOUT,
                                 think=getattr(config, "OLLAMA_THINK", None))
         from main import MockLLM
