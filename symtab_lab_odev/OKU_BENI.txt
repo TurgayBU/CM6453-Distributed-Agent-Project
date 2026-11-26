@@ -8,7 +8,7 @@ ekstra/my_test.cpp     -> Kendi ek testim (farkli degerler: program Library, cla
                           Teslim edilmez, sadece PDF'teki 3. bolum icin. Calistirmak icin lab klasorune
                           kopyala:
                           g++ -std=c++17 -Wall -Wextra -o my_test Struct.cpp Obj.cpp Scope.cpp Tab.cpp Errors.cpp Dump.cpp my_test.cpp
-                          ./my_test
+                          .\my_test.exe   (Windows PowerShell)
 
 Teslimden once:
  1) answers.pdf'in ilk sayfasindaki "Name" ve "Student number" bos - doldur.
@@ -16,3 +16,6 @@ Teslimden once:
  3) Hoca verilen dosyalari (header, test_main.cpp, Makefile) istemiyor; onlari koyma.
 
 Kontrol: Orijinal header ve test_main.cpp ile derlendi, uyari yok, make test -> 6 passed, 0 failed.
+
+Windows PowerShell'de 6 testi kontrol etmek icin (ekran goruntusu 04'teki komut):
+$p = 0; foreach ($n in 1..6) { $o = (.\symtab_test.exe $n | Out-String) -replace "`r", ""; $e = (Get-Content tests\t$n.out -Raw) -replace "`r", ""; if ($o.Trim() -eq $e.Trim()) { "PASS  test $n"; $p++ } else { "FAIL  test $n" } }; "$p passed, $(6 - $p) failed"
