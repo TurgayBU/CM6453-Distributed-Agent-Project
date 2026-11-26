@@ -37,14 +37,15 @@ from shared import config, protocol  # noqa: E402
 from agent_client import DispatchError, HttpAgentClient  # noqa: E402
 from agent_status import check_agent, update_status  # noqa: E402
 from distribution import distribute, dispatch_ready, handle_result as save_and_dispatch_ready  # noqa: E402
-from db_writer import _fail_dependents, save_task_result  # noqa: E402
+from db_writer import _fail_dependents, save_details, save_task_result  # noqa: E402
 import code_review  # noqa: E402
 from task_breakdown import break_down  # noqa: E402
 from agent_server import WorkerAgent, make_server  # noqa: E402
 from result_receiver import ResultError, expire_overdue, receive_result  # noqa: E402
-from task_runner import TaskRunner, ollama_llm_factory  # noqa: E402
-from project_writer import project_dir, project_files, project_zip, write_project  # noqa: E402
-from progress import requirement_progress  # noqa: E402
+from task_runner import TaskRunner, load_role, ollama_llm_factory  # noqa: E402
+from project_writer import (collect_files, project_dir, project_files, project_zip,  # noqa: E402
+                            write_project)
+from progress import _files as _output_files, requirement_progress  # noqa: E402
 from failure_types import AGENT_OFFLINE, TIMEOUT, classify_failure, hint_for, is_transient  # noqa: E402
 from failure_tracking import (OfflineTracker, due_retries, fail_offline, holding_tasks,  # noqa: E402
                               mark_failure_type, mark_retry_sent, retries_used, schedule_retry)
@@ -58,6 +59,7 @@ LOCAL_HOSTS = ("localhost", "127.0.0.1")
 WORKER_CATEGORIES = protocol.WORKER_CATEGORIES  # S4-02: integration dahil 5 kategori
 NETWORK_MODES = ("local", "tailscale", "team")
 TAILSCALE_RANGE = ipaddress.ip_network("100.64.0.0/10")
+TEST_FILE, APP_FILE = "testing/test_app.py", "backend/app.py"  # S4-03: testleri tekrar çalıştır
 
 
 def _assigned_models() -> dict:
@@ -1089,6 +1091,55 @@ class ControlCenter:
         if not row or row[0] is None:
             raise KeyError("Gereksinim bulunamadı")
         return int(row[0])
+
+    # ---------- S4-03: testleri tekrar çalıştır ----------
+    def rerun_tests(self, task_id: str) -> dict:
+        """Testing adımının kayıtlı test dosyasını (task_results) backend'in güncel koduna
+        karşı LLM çağırmadan yeniden çalıştırır ve adımın details/summary'sini günceller.
+
+        Backend kodu: proje klasöründeki backend/app.py (elle düzenlenmiş olabilir), yoksa
+        backend adımının veritabanındaki son başarılı sonucu. Dosyalar TASK_RESULT ile
+        Master'a geldiği için ekip modunda da çalışır (test hangi bilgisayarda üretilmiş
+        olursa olsun). Görev / dosya yoksa KeyError, testing adımı değilse ValueError."""
+        with self._connect() as conn:
+            task = conn.execute("SELECT id, requirement_id, category FROM tasks WHERE task_id = ?",
+                                (str(task_id),)).fetchone()
+            if task is None:
+                raise KeyError("Görev bulunamadı")
+            task_row, requirement_id, category = task
+            if category != "testing":
+                raise ValueError("Yalnızca testing adımının testleri yeniden çalıştırılabilir")
+            result = conn.execute("SELECT id, output FROM task_results WHERE task_id = ? "
+                                  "ORDER BY id DESC LIMIT 1", (task_row,)).fetchone()
+            stored = collect_files(conn, requirement_id)
+            old = (requirement_progress(conn, requirement_id) or {}).get("steps", [])
+        test_code = _output_files(result[1] if result else None).get(TEST_FILE)
+        if not test_code:
+            raise KeyError(f"Kayıtlı test dosyası yok ({TEST_FILE}): testing adımı henüz "
+                           "dosya üretmedi")
+        disk_app = project_dir(self.projects_dir, requirement_id) / APP_FILE
+        if disk_app.is_file():
+            app_code, source = disk_app.read_text(encoding="utf-8"), str(disk_app)
+        else:
+            app_code, source = stored.get(APP_FILE), "veritabanı (backend adımının son sonucu)"
+        if not app_code:
+            raise KeyError(f"Backend kodu yok ({APP_FILE}): backend adımı başarılı bitmedi")
+        role = load_role("testing")
+        report = role.run_saved_tests(test_code, app_code)
+        previous = next((s.get("details") or {} for s in old if s["task_id"] == str(task_id)), {})
+        details = {**previous, **{k: report[k] for k in role.REPORT_KEYS},
+                   "rerun_at": _now(), "backend_source": source}
+        summary = report["error"] or role.unittest_report.summary_text(report)
+        with self._connect() as conn:
+            save_details(conn, result[0], details)
+            conn.execute("UPDATE task_results SET summary = ? WHERE id = ?", (summary, result[0]))
+            conn.commit()
+        names = ", ".join(report["failing_tests"])
+        self.events.add("result", f"Testler yeniden çalıştırıldı (LLM'siz): {summary}"
+                                  + (f" — geçmeyen: {names}" if names else ""),
+                        task_id=str(task_id), failure_kind=report["failure_kind"])
+        return {"task_id": str(task_id), "requirement_id": requirement_id,
+                "summary": summary, "details": details}
 
     def project_info(self, requirement_id) -> dict:
         target = project_dir(self.projects_dir, requirement_id)

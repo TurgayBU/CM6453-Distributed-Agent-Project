@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS task_results (
     finished_at TIMESTAMP,  -- when the result arrived
     duration_seconds REAL
         CHECK (duration_seconds IS NULL OR duration_seconds >= 0),
+    details TEXT,           -- S4-03: role-specific JSON from TASK_RESULT.details (e.g. test counts)
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     FOREIGN KEY (task_id)
