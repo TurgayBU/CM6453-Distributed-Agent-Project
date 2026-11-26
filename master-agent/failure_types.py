@@ -11,7 +11,8 @@ TRANSIENT = (LLM_UNREACHABLE, AGENT_OFFLINE, TIMEOUT)
 HINTS = {
     LLM_UNREACHABLE: "Ollama kapalı görünüyor: ajanın bilgisayarında Ollama'yı başlatın.",
     MODEL_MISSING: "Model indirilmemiş: ajanın bilgisayarında 'ollama pull <model>' çalıştırın.",
-    VALIDATION_FAILED: "Ajan çıktısı geçerli bulunmadı: görev başka ajana atanacak.",
+    VALIDATION_FAILED: "Model, denemelerin hiçbirinde kontrolleri geçen kod üretemedi: daha güçlü "
+                       "bir model seçin ya da gereksinimi sadeleştirip tekrar çalıştırın.",
     TIMEOUT: "Ajandan zamanında sonuç gelmedi: ajan yavaş ya da kapalı olabilir.",
     AGENT_OFFLINE: "Ajan görev sırasında kapandı: ajanın bilgisayarını kontrol edin.",
     ROLE_ERROR: "Ajanın rol kodunda beklenmeyen hata: ajan loglarına bakın.",

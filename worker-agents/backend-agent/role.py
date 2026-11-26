@@ -158,6 +158,10 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "Access-Control-Allow-Origin: * header. GET on a list path returns 200 and a JSON list.",
         "5. Define a module-level list named ENDPOINTS describing every endpoint, for example:",
         'ENDPOINTS = [{"method": "GET", "path": "/api/books", "description": "List books"}]',
+        "   Write one concrete path per resource (GET /api/products, GET /api/cart, ...). "
+        "Do NOT write generic paths such as /api/<table> or /api/{resource}, and never take a "
+        "table name from the URL: that is SQL injection. Only an id may be a path parameter "
+        "(/api/products/<id>).",
         "6. Importing the file must NOT start the server. Create the tables and start "
         f'http.server.HTTPServer(("0.0.0.0", {DEFAULT_PORT}), Handler) only inside '
         'if __name__ == "__main__":.',
@@ -243,6 +247,11 @@ def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optio
                   if str(ep.get("method", "")).upper() == "GET"
                   and not re.search(r"[<{:]", ep["path"])]
     if not list_paths:
+        generic = [ep["path"] for ep in endpoints if re.match(r"^/api/[<{:]", str(ep.get("path", "")))]
+        if generic:
+            return (f"ENDPOINTS'te genel yol var ({generic[0]}): tablo adını URL'den alma. Her "
+                    "kaynak için ayrı, somut yollar yaz: GET /api/products, POST /api/products, "
+                    "PUT /api/products/<id> (yalnızca id parametre olabilir)")
         return "ENDPOINTS içinde parametresiz bir GET endpoint'i yok (ör. GET /api/books)"
 
     # Windows'ta venv'in python.exe'si gerçek yorumlayıcıyı alt süreç olarak başlatır;

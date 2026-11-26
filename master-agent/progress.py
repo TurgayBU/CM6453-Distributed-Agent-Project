@@ -173,10 +173,13 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
         step["review"] = code_review.review_view(conn, row_id) if has_reviews else None
         report = code_review.report_for_task(conn, row_id) if has_reviews else None
         if report:
-            path, text = report
+            # report_text: "text" adı gereksinim metnini (yukarıda) ezip panelin başlığında
+            # inceleme raporunu gösteriyordu
+            path, report_text = report
             step["files"] = [f for f in step["files"] if f["path"] != path] + [{
-                "path": path, "lines": text.count("\n") + (0 if text.endswith("\n") or not text else 1),
-                "bytes": len(text.encode("utf-8"))}]
+                "path": path,
+                "lines": report_text.count("\n") + (0 if report_text.endswith("\n") or not report_text else 1),
+                "bytes": len(report_text.encode("utf-8"))}]
         steps.append(step)
 
     order = {c: i for i, c in enumerate(PIPELINE)}
