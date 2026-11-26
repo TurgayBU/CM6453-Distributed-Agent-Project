@@ -636,6 +636,17 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                                "açık ve bağlı mı? Uzak ajanlar sonuç gönderemez.")
         elif info["mode"] == "tailscale" and not info["reachable"]:
             info["warning"] = "Panel Tailscale adresinde açılamadı; olay akışındaki hataya bakın."
+        elif info["mode"] == "team" and info["tailscale_ip"] and \
+                info["tailscale_ip"] != info["configured_ip"]:
+            # Ekip arkadaşı yanlışlıkla sağ üstten "Ekip"i seçti: kendi bilgisayarı ayrı bir
+            # (boş) ekibin Master'ı oldu. Katılmak için Yerel + "Ekibe katıl" gerekir.
+            info["warning"] = (
+                f"Bu bilgisayar ({info['tailscale_ip']}) şu an kendi ekibinin Master'ı; ekibin "
+                f"Master'ı {info['configured_ip']}. Ekibe katılmak istiyorsanız sağ üstten "
+                "Yerel'e geçin ve aşağıdaki 'Ekibe katıl' kartında Aktif et'e basın. Master bu "
+                "bilgisayar olacaksa diğerleri 'Master adresi' alanına "
+                f"http://{info['tailscale_ip']}:{port} yazmalı.")
+            info["other_master"] = info["configured_ip"]
         elif info["tailscale_ip"] and info["tailscale_ip"] != info["configured_ip"]:
             info["warning"] = (f"Bu bilgisayarın Tailscale IP'si {info['tailscale_ip']}, "
                                f"config'te {info['configured_ip']} yazıyor. Komutlarda doğru "

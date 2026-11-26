@@ -223,3 +223,19 @@ def test_dinleyici_acilamazsa_sebep_uyarida(panel_server, cc, monkeypatch):
     errors = [e for e in cc.events.since(0) if e["kind"] == "error" and "203.0.113.7" in e["message"]]
     assert len(errors) == 1                              # her denemede olay akışına yazılmaz
     s.post(f"{base}/network", json={"mode": "local"}, timeout=10)
+
+
+def test_ekip_arkadasi_yanlislikla_ekip_secerse_uyari_yol_gosterir(panel_server, cc, monkeypatch):
+    """Mahmut'un panelinde sağ üstten 'Ekip' seçildi: bilgisayarı boş bir ekibin Master'ı
+    oldu ve uyarı 'config.PANEL_TAILSCALE_IP'yi güncelleyin' diyordu. Artık ne yapacağını söyler."""
+    srv, s, base = panel_server
+    monkeypatch.setattr(control_center, "detect_tailscale_ip", lambda: "100.104.232.0")
+    cc.extra_listeners["100.104.232.0"] = None  # dinleyici açılmış say (bu makinede o IP yok)
+    try:
+        net = s.post(f"{base}/network", json={"mode": "team"}, timeout=10).json()
+        assert net["other_master"] == config.PANEL_TAILSCALE_IP
+        assert "Yerel'e geçin" in net["warning"] and "Ekibe katıl" in net["warning"]
+        assert "100.104.232.0" in net["warning"] and "config" not in net["warning"]
+    finally:
+        cc.extra_listeners.clear()
+        s.post(f"{base}/network", json={"mode": "local"}, timeout=10)
