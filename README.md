@@ -74,8 +74,8 @@ Tests (no Ollama needed): `python3 -m pytest -q`
 
 ### Team mode (recommended for distributed runs)
 
-1. The Master (Turgay) runs `python3 start.py --ekip`, or selects **Ekip** at the top right of the dashboard.
-2. Each teammate runs `python3 start.py` on their own computer. In the **Ekibe katıl** (Join team) card they see their Tailscale IP and device name, pick one of their Ollama models and press **Aktif et** (Activate).
+1. Whoever selects **Ekip** at the top right of their dashboard (or runs `python3 start.py --ekip`) becomes the Master of a team. Anyone on the team can be the Master; there should be one at a time.
+2. Each teammate runs `python3 start.py` on their own computer and stays in **Yerel** (Local) mode. The **Ekibe katıl** (Join team) card shows their Tailscale IP and device name and lists the open teams found on the Tailscale network ("Açık ekipler"). They pick the team, one of their Ollama models and press **Aktif et** (Activate).
 3. Within a few seconds the computer appears in the **Ekip bilgisayarları** (Team computers) card on the Master's dashboard.
 
 The Master Agent still breaks the requirement down and keeps the dependency order. Each subtask goes to the computer that is **idle at that moment** and whose model best fits the task's skill weights. If no computer is idle, the task waits in a queue. If a computer drops out mid-task, its task moves to another computer, and transient failures (Ollama down, timeout) are retried automatically.

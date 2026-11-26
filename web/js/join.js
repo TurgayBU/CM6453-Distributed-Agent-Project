@@ -62,7 +62,11 @@ function renderJoin() {
     const saved = { ...joinSavedForm(), ...join.form };
     const active = Boolean(st.active);
     const name = active ? st.name : (saved.name || st.device_name || "");
-    const master = active ? st.master_url : (saved.master_url || st.default_master || "");
+    // Master, sağ üstten "Ekip"i seçen kişidir: ağda bulunan açık ekipler listelenir. Hatırlanan
+    // adres artık açık bir ekip değilse (ör. Master başkası oldu) bulunan ekip seçilir.
+    const masters = st.masters || [];
+    const savedOk = saved.master_url && (!masters.length || masters.some((m) => m.url === saved.master_url));
+    const master = active ? st.master_url : (savedOk ? saved.master_url : (st.default_master || ""));
     const models = st.models || [];
     const chosen = active ? st.model : (models.includes(saved.model) ? saved.model : models[0] || "");
 
@@ -129,10 +133,39 @@ function renderJoin() {
                        class="flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-accent-purple hover:opacity-90 text-[#fff] disabled:opacity-50">
                        <i data-lucide="power" class="w-4 h-4"></i>Aktif et</button>`}
         </div>
+        ${active ? "" : mastersRow(st, masters, master)}
         ${noOllama}
         ${statusLine ? `<div class="mt-3 rounded-lg border border-surface-600/50 bg-surface-700/30 px-3 py-2">${statusLine}</div>` : ""}
         ${error}`;
     renderIcons();
+}
+
+function mastersRow(st, masters, current) {
+    if (st.team_mode_here) {
+        return `<p class="text-[11px] text-gray-500 mt-2">Bu bilgisayar şu an bir ekibin Master'ı (sağ üstte Ekip seçili). Kendi ekibinize katılabilirsiniz; başka bir ekibe katılmak için önce sağ üstten Yerel'e geçin.</p>`;
+    }
+    const chips = masters.map((m) => {
+        const on = m.url === current;
+        return `<button type="button" onclick="pickMaster('${escapeHtml(m.url)}')"
+                    class="flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition-colors
+                           ${on ? "border-accent-purple/70 bg-accent-purple/15 text-gray-100" : "border-surface-600/60 bg-surface-700/40 text-gray-300 hover:border-accent-purple/50"}">
+                    <i data-lucide="crown" class="w-3 h-3"></i>${escapeHtml(m.name)}
+                    <span class="font-mono text-gray-500">${escapeHtml(m.ip)}</span>
+                    <span class="text-gray-500">· ${m.members} bilgisayar</span></button>`;
+    }).join("");
+    return `
+        <div class="flex flex-wrap items-center gap-2 mt-3">
+            <span class="text-[11px] text-gray-400">Açık ekipler:</span>
+            ${chips || `<span class="text-[11px] text-amber-300">Ağda açık ekip bulunamadı. Master olacak kişi kendi panelinde sağ üstten <span class="font-medium">Ekip</span>'i seçmeli.</span>`}
+            <button type="button" onclick="loadJoinStatus(true)" class="text-[11px] text-gray-400 underline hover:text-gray-200">Yenile</button>
+        </div>`;
+}
+
+function pickMaster(url) {
+    const input = document.getElementById("join-master");
+    if (input) input.value = url;
+    joinReadForm();
+    renderJoin();
 }
 
 async function joinTeam() {

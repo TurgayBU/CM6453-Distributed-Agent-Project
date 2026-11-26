@@ -434,6 +434,13 @@ class ControlCenter:
         return {"team_mode": True, "name": member["name"], "agent_name": MEMBER_PREFIX + member["name"],
                 "task": payload}
 
+    def pool_info(self) -> dict:
+        """GET /api/pool/info: ağdaki 'Ekibe katıl' kartları açık ekipleri bununla bulur."""
+        snap = self.pool.snapshot() if self.network == "team" else {"active": 0, "waiting": 0}
+        return {"team_mode": self.network == "team",
+                "name": socket.gethostname().split(".")[0].lower(),
+                "active": snap["active"], "waiting": snap["waiting"]}
+
     def pool_leave(self, name: str) -> None:
         self.pool.leave(name)
 
@@ -444,7 +451,8 @@ class ControlCenter:
         cached = getattr(self, "_join_defaults", None)
         if refresh or cached is None or time.monotonic() - cached[0] > 20:
             port = (urlparse(self.master_url).port if self.master_url else None) or 8000
-            cached = self._join_defaults = (time.monotonic(), pool_worker.join_defaults(port))
+            cached = self._join_defaults = (time.monotonic(), pool_worker.join_defaults(
+                port, team_mode_here=self.network == "team"))
         status = self.pool_worker.status() if self.pool_worker else {"active": False}
         return {**cached[1], **status}
 
@@ -499,6 +507,7 @@ class ControlCenter:
         for name in changed:
             self.status.pop(name, None)
             self.last_seen.pop(name, None)
+        self._join_defaults = None  # "Ekibe katıl": bu bilgisayar Master mı, değişti
         dropped = [n for n in changed if n not in new]  # ör. ekip modunda sabit ajan yok
         if dropped:
             with self._connect() as conn:
