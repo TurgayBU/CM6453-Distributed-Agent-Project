@@ -238,8 +238,9 @@ class RequirementHandler(SimpleHTTPRequestHandler):
 
     def _cors(self) -> None:
         # index.html başka bir sunucudan (ör. Live Server) açılırsa da çalışsın.
-        # GitHub ve proje indirme adresleri hariç: başka siteler bunlara erişemesin.
-        if self.path.startswith(("/api/github", "/api/project.zip")):
+        # GitHub, proje indirme, test çalıştırma ve ekibe katılma adresleri hariç: başka
+        # siteler bunlara erişemesin.
+        if self.path.startswith(("/api/github", "/api/project.zip", "/api/tests/rerun", "/api/pool/local")):
             return
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
@@ -523,7 +524,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
     # ---------- GitHub (yalnızca bu bilgisayardan, panelin kendi sayfasından) ----------
     LOCAL_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
-    def _private_request(self) -> bool:
+    def _private_request(self, what: str = "GitHub işlemleri") -> bool:
         """GitHub ve proje indirme adresleri kullanıcının hesabına/çıktısına dokunur:
         - Tailscale'deki başka bir bilgisayardan gelen istek reddedilir (403).
         - Başka bir web sitesinin tarayıcı üzerinden attığı istek reddedilir: Origin
@@ -534,7 +535,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             return False
         if self.client_address[0] not in self.LOCAL_CLIENTS:
             self._send_json(HTTPStatus.FORBIDDEN, {
-                "error": "GitHub işlemleri yalnızca paneli çalıştıran bilgisayardan yapılabilir."})
+                "error": f"{what} yalnızca paneli çalıştıran bilgisayardan yapılabilir."})
             return False
         origin = self.headers.get("Origin")
         if origin:
@@ -658,6 +659,10 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 self._update_remote_listener()
                 return self._send_json(HTTPStatus.OK, self._network_info())
             if path == "/api/tests/rerun":
+                # Üretilen kodu bu bilgisayarda çalıştırır: yalnızca panelin kendi sayfasından
+                # ve bu bilgisayardan (Tailscale'deki başka bilgisayar ya da başka bir site değil)
+                if not self._private_request("Testleri yeniden çalıştırma"):
+                    return
                 data = self._read_json()
                 task_id = str(data.get("task_id") or "").strip()
                 if not task_id:

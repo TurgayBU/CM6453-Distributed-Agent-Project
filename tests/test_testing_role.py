@@ -446,6 +446,10 @@ def test_rerun_tests_endpoint_updates_details_without_calling_llm(tmp_path):
         # 5) Hata durumları: olmayan görev -> 404, yanlış kategori -> 400
         assert s.post(f"{base}/tests/rerun", json={"task_id": "yok"}, timeout=5).status_code == 404
         assert s.post(f"{base}/tests/rerun", json={"task_id": ids["backend"][0]}, timeout=5).status_code == 400
+        # Üretilen kodu çalıştırdığı için başka bir sitenin sayfasından çağrılamaz
+        r = s.post(f"{base}/tests/rerun", json={"task_id": ids["testing"][0]},
+                   headers={"Origin": "https://evil.example"}, timeout=5)
+        assert r.status_code == 403 and "Access-Control-Allow-Origin" not in r.headers
     finally:
         cc.shutdown()
         srv.shutdown()
