@@ -1,5 +1,5 @@
 """
-Worker ajanları (frontend, backend, database, testing, integration) tek bilgisayarda başlatır (demo / sunum için, S2-08).
+Worker ajanları (frontend, backend, database, testing, integration, review) tek bilgisayarda başlatır (demo / sunum için, S2-08).
 
 Adresler ve ajan adları shared/config.py'deki AGENT_ENDPOINTS'ten, kategoriler
 ve modeller veritabanından (yoksa varsayılan eşlemeden) okunur.
@@ -30,6 +30,7 @@ DEFAULT_CATEGORIES = {
     "agent_esra": "database",
     "agent_okan": "testing",
     "agent_ilayda": "integration",
+    "agent_melisa_review": "review",
 }
 
 

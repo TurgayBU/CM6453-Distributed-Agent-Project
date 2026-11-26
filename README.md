@@ -2,7 +2,7 @@
 
 CM6453 Software Processes Term Project — Distributed Agent System
 
-A Master Agent takes a software requirement, breaks it into subtasks and sends each subtask over the network to the best-suited local LLM agent (database, backend, frontend, testing), chosen by measured model skills. The agents write the code; an Integration Agent checks that the pieces fit together, and the result is a runnable project that can be downloaded or published to GitHub.
+A Master Agent takes a software requirement, breaks it into subtasks and sends each subtask over the network to the best-suited local LLM agent (database, backend, frontend, testing), chosen by measured model skills. The agents write the code; a Code Review Agent reviews each step for security holes and missing error handling (sending serious problems back to the author agent), an Integration Agent checks that the pieces fit together, and the result is a runnable project that can be downloaded or published to GitHub.
 
 ## 🗓 Sprint Status
 
@@ -11,7 +11,7 @@ A Master Agent takes a software requirement, breaks it into subtasks and sends e
 | 1 | Core Infrastructure + Requirements | ✅ Completed | [Sprint 1 Report](docs/sprint-reports/Sprint%201%20Report%20(EN).md) |
 | 2 | Agent Management | ✅ Completed | [Sprint 2 Report](docs/sprint-reports/Sprint%202%20Report%20(EN).md) |
 | 3 | Distributed Development | ✅ Completed | [Sprint 3 Report](docs/sprint-reports/Sprint%203%20Report%20(EN).md) |
-| 4 | Integration + Testing | ⏳ In progress (S4-01, S4-02, S4-05, S4-06) | — |
+| 4 | Integration + Testing | ✅ Completed (S4-01 – S4-07) | — |
 | 5 | Final + Demo | — | — |
 
 ## 🏗 Project Structure
@@ -27,7 +27,8 @@ CM6453-Distributed-Agent-Project/
 │   ├── backend-agent/
 │   ├── database-agent/    # SQLite schema, skill scores, migrations
 │   ├── testing-agent/
-│   └── integration-agent/ # S4-02: do the files fit together? → integration/report.md
+│   ├── integration-agent/ # S4-02: do the files fit together? → integration/report.md
+│   └── review-agent/      # S4-04: code review (security, error handling) → review/<step>.md
 ├── shared/                # Shared models, config, message protocol
 ├── requirements-service/  # Requirement form + dashboard REST API
 ├── web/                   # 🌐 Monitoring dashboard
@@ -54,7 +55,7 @@ python3 start.py
 Everything else happens in the dashboard (the UI is in Turkish); there is no need to watch the terminal:
 
 - **Submit a requirement:** type the requirement and press **Görevleri dağıt** (Distribute tasks). The Master splits it into five steps (database → backend → frontend + testing → integration) and shows which agent gets each step, the agent's score and whether it accepted the task.
-- **Build progress:** a progress bar and per-step status; each step shows its generated files, and failures show their type and a hint on what to do (S4-05).
+- **Build progress:** a progress bar and per-step status; each step shows its generated files and its code review status (S4-04), and failures show their type and a hint on what to do (S4-05).
 - **Message stream:** every message between the Master and the agents (`TASK_ASSIGN`, `TASK_ACK`, `TASK_RESULT`, `HEARTBEAT`) is shown live.
 - **Agent cards:** each agent can be switched **On / Off**; no tasks are sent to an agent that is off.
 - **Demo'yu sıfırla** (Reset demo): clears agent queues and task history.
@@ -87,7 +88,7 @@ The teammate's computer opens the connection (it polls the Master: "any work for
 
 ### Generated project and GitHub
 
-As results arrive, the generated files are written to `projects/<requirement-id>/` (ignored by git): `database/schema.sql`, `backend/app.py`, `frontend/index.html`, `testing/test_app.py`, `integration/report.md`, a `README.md` and a `run.py` that starts the application. In the build card:
+As results arrive, the generated files are written to `projects/<requirement-id>/` (ignored by git): `database/schema.sql`, `backend/app.py`, `frontend/index.html`, `testing/test_app.py`, `integration/report.md`, `review/<step>.md`, a `README.md` and a `run.py` that starts the application. In the build card:
 
 - **Projeyi indir (.zip)** (Download project): the whole folder.
 - **GitHub ile giriş yap → GitHub'a gönder** (Sign in with GitHub → Push to GitHub): the project goes as a single commit to a **new** `cm6453-…` repository in the signed-in user's own account. Pushing the same build again adds a new commit to the same repository.
@@ -117,7 +118,7 @@ User → Master Agent → (task breakdown, agent selection) → HTTP → Worker 
 | Folder | What it does | Details |
 |--------|--------------|---------|
 | `master-agent/` | Receives the requirement, breaks it down, selects agents, dispatches tasks, records results, handles failures and the team pool | [README](master-agent/README.md) |
-| `worker-agents/` | Agent server and agent roles (database, backend, frontend, testing, integration) | [README](worker-agents/README.md) |
+| `worker-agents/` | Agent server and agent roles (database, backend, frontend, testing, integration, review) | [README](worker-agents/README.md) |
 | `worker-agents/database-agent/` | SQLite schema, skill profiles, migrations | [README](worker-agents/database-agent/README.md) |
 | `shared/` | `models.py`, `config.py`, `protocol.py` | [README](shared/README.md) |
 | `requirements-service/` | Requirement → prompt pipeline, dashboard API | [README](requirements-service/README.md) |

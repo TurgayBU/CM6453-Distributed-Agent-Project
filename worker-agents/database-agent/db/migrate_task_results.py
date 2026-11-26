@@ -23,6 +23,7 @@ NEW_RESULT_COLUMNS = {
     "started_at": "TIMESTAMP",
     "finished_at": "TIMESTAMP",
     "duration_seconds": "REAL CHECK (duration_seconds IS NULL OR duration_seconds >= 0)",
+    "details": "TEXT",  # S4-03: TASK_RESULT.details (JSON), ör. testing için test sayıları
 }
 
 

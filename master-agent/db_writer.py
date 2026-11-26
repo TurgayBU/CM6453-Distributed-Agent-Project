@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -159,9 +160,12 @@ def _duration(started_at, finished_at):
 def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
                  error=None, attempts=None, summary=None, file_path=None,
                  started_at=None, finished_at=None, duration_seconds=None,
-                 fail_dependents=True):
+                 fail_dependents=True, details=None, hold=False):
     """save_result'ın ayrıntılı sonuç döndüren hâli (handle_result kullanır).
     fail_dependents=False (S4-05): görev yeniden denenecek, bağımlılar beklemeye devam eder.
+    details (S4-03): TASK_RESULT.details; task_results.details sütunu varsa JSON yazılır.
+    hold=True (S4-04): başarılı sonuç kaydedilir ama görev 'in_progress' kalır; kod
+    incelemesi bitmeden bağımlı görevler gönderilmez (code_review.accept_task 'done' yapar).
     Döndürür: {"result_id", "requirement_id", "blocked": [başarısız sayılan task_id'ler]}"""
     if status not in ("done", "failed"):
         raise DBWriteError(f"Geçersiz sonuç durumu: {status!r}")
@@ -215,8 +219,11 @@ def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
                 duration_seconds,
             ),
         )
+        if details:
+            save_details(conn, cur.lastrowid, details)
+        task_status = "in_progress" if hold and status == "done" else status
         conn.execute(
-            "UPDATE tasks SET status = ? WHERE id = ?", (status, tasks_row_id)
+            "UPDATE tasks SET status = ? WHERE id = ?", (task_status, tasks_row_id)
         )
         blocked = (_fail_dependents(conn, tasks_row_id)
                    if status == "failed" and fail_dependents else [])
@@ -247,7 +254,7 @@ def save_result(conn, task_uuid, agent_name, model_name, status,
                         started_at, finished_at, duration_seconds)["result_id"]
 
 
-def save_task_result(conn, message, fail_dependents=True):
+def save_task_result(conn, message, fail_dependents=True, hold=False):
     """S3-07: Ajandan gelen TASK_RESULT mesajını (shared.protocol) kaydeder.
     Mesajda isteğe bağlı files, model_name, attempts, summary, file_path,
     started_at, finished_at, duration_seconds da olabilir
@@ -269,7 +276,19 @@ def save_task_result(conn, message, fail_dependents=True):
         finished_at=msg.get("finished_at"),
         duration_seconds=duration,
         fail_dependents=fail_dependents,
+        details=msg.get("details"),
+        hold=hold,
     )
+
+
+def save_details(conn, result_id, details):
+    """S4-03: task_results.details'e JSON yazar. Eski veritabanında sütun yoksa sessiz geçer
+    (start.py migrate_task_results ile ekler)."""
+    try:
+        conn.execute("UPDATE task_results SET details = ? WHERE id = ?",
+                     (json.dumps(details, ensure_ascii=False), result_id))
+    except sqlite3.OperationalError:
+        pass
 
 
 def dependency_context(conn, task_row_id):
@@ -286,6 +305,9 @@ def dependency_context(conn, task_row_id):
         """SELECT p.id, p.category FROM task_dependencies d
            JOIN tasks p ON p.id = d.depends_on_task_id WHERE d.task_id = ? ORDER BY p.id""",
         (task_row_id,)).fetchall()
+    from conflict_resolution import merge_files
+    rank = {c: i for i, c in enumerate(('database', 'backend', 'frontend', 'testing', 'integration'))}
+    deps.sort(key=lambda r: (rank.get(r[1], 99), r[0]))
     for parent_id, category in deps:
         res = conn.execute(
             """SELECT result_status, output, file_path, summary FROM task_results
@@ -302,7 +324,9 @@ def dependency_context(conn, task_row_id):
         except (TypeError, ValueError):
             pass
         if files:
-            context["files"].update(files)
+            warnings = merge_files(context["files"], files, category)
+            if warnings:
+                context.setdefault("file_collisions", []).extend(warnings)
         context["outputs"][category] = {
             "status": status,
             "file_path": file_path,
@@ -334,7 +358,15 @@ def ready_tasks(conn, requirement_id=None):
     for r in conn.execute(sql, params).fetchall():
         payload = json.loads(r[5])
         # önceki görevlerin çıktıları göreve eklenir (TASK_ASSIGN context alanı)
-        payload["context"] = dependency_context(conn, r[0])
+        context = dependency_context(conn, r[0])
+        if 'S4-07 REVISION:' in payload.get('description', ''):
+            previous = conn.execute("SELECT output FROM task_results WHERE task_id=? AND result_status='done' ORDER BY id DESC LIMIT 1", (r[0],)).fetchone()
+            if previous:
+                try:
+                    context['revision_files'] = json.loads(previous[0] or '{}')
+                except (TypeError, ValueError):
+                    pass
+        payload["context"] = context
         items.append({"task_row_id": r[0], "task_id": r[1], "category": r[2],
                       "routing_id": r[3], "agent_name": r[4], "payload": payload})
     return items

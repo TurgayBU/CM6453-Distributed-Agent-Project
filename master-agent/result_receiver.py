@@ -91,10 +91,14 @@ def _parse(ts: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def expire_overdue(conn, timeout_s: float, now: Optional[datetime] = None) -> list[dict]:
+def expire_overdue(conn, timeout_s: float, now: Optional[datetime] = None,
+                   skip: Optional[set] = None) -> list[dict]:
     """Gönderilmesinin üzerinden `timeout_s` saniye geçtiği hâlde sonucu gelmeyen
     (in_progress) görevleri "failed" yapar. task_routing.sent_at yerel saatle
-    yazılır (db_writer), karşılaştırma da yerel saatle yapılır."""
+    yazılır (db_writer), karşılaştırma da yerel saatle yapılır.
+    skip (S4-04): atlanacak görev satırları (tasks.id); ör. kod incelemesi süren görevler:
+    ajan sonucunu göndermiştir, görev incelemeyi beklediği için in_progress'tir."""
+    skip = skip or set()
     now = now or datetime.now()
     rows = conn.execute(
         """SELECT t.id, t.task_id, t.category, a.agent_name, tr.id, tr.sent_at
@@ -106,7 +110,7 @@ def expire_overdue(conn, timeout_s: float, now: Optional[datetime] = None) -> li
     expired = []
     for task_row, task_id, category, agent, routing_id, sent_at in rows:
         sent = _parse(sent_at)
-        if sent is None:
+        if sent is None or task_row in skip:
             continue
         sent = sent.replace(tzinfo=None) if sent.tzinfo is None else sent.astimezone().replace(tzinfo=None)
         if (now - sent).total_seconds() < timeout_s:

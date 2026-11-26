@@ -12,6 +12,8 @@ Kontrol merkezi: tüm sistemi tek süreçte yönetir (start.py ve web paneli iç
   görev tutan ajan art arda 3 yoklamada cevap vermezse görevi agent_offline sayar ve
   geçici hatalarda (Ollama kapalı, ajan kapandı, zaman aşımı) görevi aynı ajana
   artan beklemeyle (10, 20, 40 sn) en fazla MAX_TASK_RETRIES kez yeniden gönderir
+- S4-04: her kod görevinin çıktısını, bağımlı görevler çalışmadan önce Code Review Agent'a
+  inceletir; ciddi sorun varsa görevi yorumlarla kodu yazan ajana geri gönderir (code_review.py)
 """
 import ipaddress
 import logging
@@ -34,14 +36,16 @@ sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 from shared import config, protocol  # noqa: E402
 from agent_client import DispatchError, HttpAgentClient  # noqa: E402
 from agent_status import check_agent, update_status  # noqa: E402
-from distribution import distribute, handle_result as save_and_dispatch_ready  # noqa: E402
-from db_writer import _fail_dependents  # noqa: E402
+from distribution import distribute, dispatch_ready, handle_result as save_and_dispatch_ready  # noqa: E402
+from db_writer import _fail_dependents, save_details, save_task_result  # noqa: E402
+import code_review  # noqa: E402
 from task_breakdown import break_down  # noqa: E402
 from agent_server import WorkerAgent, make_server  # noqa: E402
 from result_receiver import ResultError, expire_overdue, receive_result  # noqa: E402
-from task_runner import TaskRunner, ollama_llm_factory  # noqa: E402
-from project_writer import project_dir, project_files, project_zip, write_project  # noqa: E402
-from progress import requirement_progress  # noqa: E402
+from task_runner import TaskRunner, load_role, ollama_llm_factory  # noqa: E402
+from project_writer import (collect_files, project_dir, project_files, project_zip,  # noqa: E402
+                            write_project)
+from progress import _files as _output_files, requirement_progress  # noqa: E402
 from failure_types import (AGENT_OFFLINE, TIMEOUT, can_reassign, classify_failure,  # noqa: E402
                            hint_for, is_transient)
 from failure_tracking import (OfflineTracker, due_retries, fail_offline, holding_tasks,  # noqa: E402
@@ -60,6 +64,7 @@ LOCAL_HOSTS = ("localhost", "127.0.0.1")
 WORKER_CATEGORIES = protocol.WORKER_CATEGORIES  # S4-02: integration dahil 5 kategori
 NETWORK_MODES = ("local", "tailscale", "team")
 TAILSCALE_RANGE = ipaddress.ip_network("100.64.0.0/10")
+TEST_FILE, APP_FILE = "testing/test_app.py", "backend/app.py"  # S4-03: testleri tekrar çalıştır
 
 
 def _assigned_models() -> dict:
@@ -74,21 +79,66 @@ def _assigned_models() -> dict:
     return AGENT_MODELS
 
 
-def detect_tailscale_ip() -> Optional[str]:
-    """Bu bilgisayarın Tailscale IP'si; Tailscale bağlı değilse None.
+def _in_tailscale_range(ip) -> bool:
+    try:
+        return ipaddress.ip_address(str(ip).strip()) in TAILSCALE_RANGE
+    except ValueError:
+        return False
 
-    Tailscale'in sabit adresine (100.100.100.100) giden UDP soketinin yerel adresi,
-    işletim sisteminin o yol için seçtiği arayüzün IP'sidir. connect() paket göndermez."""
+
+def _udp_tailscale_ip() -> Optional[str]:
+    """Tailscale'in sabit adresine (100.100.100.100) giden UDP soketinin yerel adresi,
+    işletim sisteminin o yol için seçtiği arayüzün IP'sidir. connect() paket göndermez.
+    Linux/Windows'ta çalışır; macOS'taki Tailscale uygulamasında genellikle Wi-Fi
+    adresini verir, o yüzden aşağıdaki yollar da denenir."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("100.100.100.100", 53))
             ip = sock.getsockname()[0]
     except OSError:
         return None
+    return ip if _in_tailscale_range(ip) else None
+
+
+def _interface_tailscale_ip() -> Optional[str]:
+    """Ağ arayüzlerinde 100.64.0.0/10 aralığındaki adres (macOS/Linux: ifconfig, ip)."""
+    import re
+    import subprocess
+    for cmd in (["ifconfig"], ["ip", "-4", "-o", "addr"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for ip in re.findall(r"inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)", out):
+            if _in_tailscale_range(ip):
+                return ip
+    return None
+
+
+def _cli_tailscale_ip() -> Optional[str]:
     try:
-        return ip if ipaddress.ip_address(ip) in TAILSCALE_RANGE else None
-    except ValueError:
+        import join
+        return join.tailscale_ip(join.tailscale_cli(join.is_wsl()))
+    except Exception:  # noqa: BLE001
         return None
+
+
+_ts_cache = {"at": 0.0, "ip": None}
+
+
+def detect_tailscale_ip() -> Optional[str]:
+    """Bu bilgisayarın Tailscale IP'si; Tailscale bağlı değilse None.
+    Sırayla: UDP yolu, ağ arayüzleri, tailscale komutu. Arayüz/komut yolları süreç
+    çalıştırdığı için sonuç 30 sn saklanır (panel durumu birkaç saniyede bir sorar)."""
+    ip = _udp_tailscale_ip()
+    if ip:
+        return ip
+    now = time.monotonic()
+    if _ts_cache["at"] and now - _ts_cache["at"] < 30:
+        return _ts_cache["ip"]
+    ip = _interface_tailscale_ip() or _cli_tailscale_ip()
+    _ts_cache.update(at=now, ip=ip)
+    return ip
 
 
 def _now() -> str:
@@ -215,6 +265,7 @@ class ControlCenter:
         # Tailscale modunda panelin Tailscale IP'sinde de dinlemesi için açılan ek
         # sunucular (requirements-service/server.py yönetir)
         self.extra_listeners: dict = {}
+        self.listener_error: Optional[str] = None  # Tailscale adresinde açılamadıysa sebebi
         self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
         self.github = github
         # Ekip modu: "Ekibe katıl" ile eklenen bilgisayarlar (team_pool.py)
@@ -253,10 +304,14 @@ class ControlCenter:
         self.max_reassignments = getattr(config, "MAX_REASSIGNMENTS", 2)
         self.allow_cross_category = getattr(config, "ALLOW_CROSS_CATEGORY_REASSIGN", True)
         self.min_fallback_score = getattr(config, "MIN_FALLBACK_SCORE", 0)
-        if self.db_path.exists():  # eski veritabanında S4-05/S4-06 sütunları yoksa ekle
+        # S4-04: kod incelemesi (her kod görevi bağımlıları çalışmadan önce incelenir)
+        self.review_rounds = getattr(config, "REVIEW_MAX_ROUNDS", 2)
+        self.review_timeout = getattr(config, "REVIEW_TIMEOUT", 600)
+        if self.db_path.exists():  # eski veritabanında S4-04/S4-05/S4-06 sütunları yoksa ekle
             with self._connect() as conn:
                 add_failure_type(conn)
                 add_reassign_columns(conn)
+                code_review.ensure_table(conn)  # S4-04: code_reviews tablosu
 
     # ---------- veritabanı ----------
     def _connect(self) -> sqlite3.Connection:
@@ -505,6 +560,7 @@ class ControlCenter:
             "modes": ["local", "team"] + (["tailscale"] if self.network == "tailscale" else []),
             "pool": self.pool.snapshot(),
             "tailscale_ip": detected,
+            "device_name": socket.gethostname().split(".")[0].lower(),
             "configured_ip": config.PANEL_TAILSCALE_IP,
             "panel_url": panel_url,
             "agents": agents,
@@ -575,7 +631,9 @@ class ControlCenter:
         """Görev tutan ajan art arda 3 yoklamada çevrimdışıysa zaman aşımını (15 dk)
         beklemeden görevi agent_offline sayar; bağımlıları da failed olur (S3-07)."""
         with self._connect() as conn:
-            holding = holding_tasks(conn)
+            # S4-04: incelemesi süren görevin sonucu zaten geldi; ajan kapansa da görev kaybolmaz
+            under_review = code_review.open_review_task_rows(conn)
+            holding = [h for h in holding_tasks(conn) if h["task_row"] not in under_review]
             lost = self.offline_tracker.observe(self.status, {h["agent_name"] for h in holding})
             # Yanlış alarm olmasın: yoklama 1,5 sn'de zaman aşımına uğrar ve Windows'ta
             # "localhost" isteği bazen ~2 sn sürer. Kayıp ilan etmeden önce uzun süreli
@@ -598,9 +656,20 @@ class ControlCenter:
         for item in failed:
             self._report_failure(item["category"], AGENT_OFFLINE, item["hint"], item["recovery"],
                                  item["blocked"], item["agent_name"], item["task_id"])
+        for item in failed:
+            if not item.get("recovery"):
+                self._finalize_conflicts_for_task(item["task_id"])
         if any(item.get("reassign") for item in failed):
             self.process_retries()
         return failed
+
+    def _finalize_conflicts_for_task(self, task_id):
+        from conflict_resolution import finalize_if_stopped
+        with self._connect() as conn:
+            row = conn.execute("SELECT requirement_id FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            changed = bool(row) and finalize_if_stopped(conn, row[0])
+        if changed:
+            self._write_project(row[0])
 
     # ---------- S4-05 + S4-06: yeniden deneme ve yeniden atama ----------
     def _current_agent_id(self, conn, task_row: int) -> Optional[int]:
@@ -609,7 +678,6 @@ class ControlCenter:
             (task_row,),
         ).fetchone()
         return row[0] if row else None
-
     def _plan_retry(self, conn, task_row: int, failure_type: str) -> Optional[dict]:
         """Geçici hata ve hak varsa görevi aynı ajana yeniden göndermeyi planlar."""
         agent_id = self._current_agent_id(conn, task_row)
@@ -657,6 +725,8 @@ class ControlCenter:
                 weights = None
 
         agents = load_worker_agents(conn)
+        if category != code_review.REVIEW_CATEGORY:
+            agents = [a for a in agents if a.get("category") != code_review.REVIEW_CATEGORY]
         for a in agents:
             if a["agent_id"] in self.status:
                 a["status"] = self.status[a["agent_id"]]
@@ -818,6 +888,8 @@ class ControlCenter:
                 conn.commit()
             self._report_failure(item["category"], AGENT_OFFLINE, hint, recovery, blocked,
                                  item["agent_name"], item["task_id"])
+            if not recovery:
+                self._finalize_conflicts_for_task(item["task_id"])
             done.append({
                 **item,
                 "ok": False,
@@ -874,6 +946,8 @@ class ControlCenter:
 
     def _record_result_locked(self, message: dict) -> dict:
         self._sync_pool_routing()  # ekipten gelen sonuç, ataması DB'ye yazılmadan gelmiş olabilir
+        if self._is_review_result(message):  # S4-04: review ajanının inceleme sonucu
+            return self._record_review_result(message)
         with self._connect() as conn:
             info = receive_result(conn, message)
         agent, category = info["agent_name"], info["category"]
@@ -898,6 +972,14 @@ class ControlCenter:
         self.status.pop(agent, None)
         if info["recorded"] and str(agent).startswith(MEMBER_PREFIX):
             self.pool.complete(agent, info["task_id"], info["status"] == "done")
+        if info["recorded"]:  # S4-04: kod incelemesi
+            if info["status"] == "done" and code_review.is_enabled(config, category):
+                reviewer = self._reviewer()
+                if reviewer is not None:
+                    return self._start_review(message, info, reviewer)
+                self._review_skipped(info)  # review ajanı yok: eski akış (incelemesiz) devam eder
+            if info["status"] == "failed" and self._rework_failed(message, info):
+                return info
         if info["recorded"]:
             ft = info.get("failure_type")
             row, will_recover = None, False
@@ -908,6 +990,13 @@ class ControlCenter:
                     will_recover = bool(row) and self._can_recover(conn, row[0], ft, agent)
             info["dispatched"] = self._continue_chain(message, info, fail_dependents=not will_recover)
             if ft and row:  # sonuç kaydedildikten sonra türü yaz, gerekirse yeniden dene / aktar
+                with self._connect() as conn:
+                    # S4-07 may have replaced the failed integration task's wire ID.
+                    still_current = conn.execute("SELECT 1 FROM tasks WHERE task_id=?", (info["task_id"],)).fetchone()
+                if not still_current:
+                    self.events.add("run", "S4-07: conflict revision scheduled", task_id=info["task_id"])
+                    self._write_project(info["requirement_id"])
+                    return info
                 with self._connect() as conn:
                     hint = self._record_failure_type(conn, row[0], ft, agent)
                     recovery = self._plan_recovery(
@@ -921,6 +1010,251 @@ class ControlCenter:
                                      agent, info["task_id"])
             self._write_project(info["requirement_id"])
         return info
+
+    # ---------- S4-04: kod incelemesi ----------
+    def _reviewer(self) -> Optional[str]:
+        """Bu moddaki review ajanı; yoksa ya da kapalıysa None (inceleme atlanır).
+        Ekip modunda inceleme de ekip havuzuna gider (boştaki en uygun bilgisayar yapar)."""
+        if self.network == "team":
+            return POOL_AGENT if self.pool.has_active() else None
+        rows = self._agent_rows()
+        for name in self.endpoints:
+            if rows.get(name, (None, None))[0] == code_review.REVIEW_CATEGORY and \
+                    self.status.get(name) != "offline":
+                return name
+        return None
+
+    def _is_review_result(self, message: dict) -> bool:
+        task_id = message.get("task_id") if isinstance(message, dict) else None
+        if not task_id:
+            return False
+        with self._connect() as conn:
+            return code_review.get_review(conn, task_id) is not None
+
+    def _review_skipped(self, info: dict) -> None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
+                               (info["task_id"],)).fetchone()
+            if row is None or not code_review.table_exists(conn):
+                return
+            previous = code_review.rework_in_progress(conn, row[0])
+            if previous:
+                code_review.set_rework(conn, previous["review_id"], "done")
+            code_review.create_review(conn, row[0], None, status="skipped",
+                                      summary="Review ajanı çalışmıyor; inceleme atlandı")
+            conn.commit()
+        self.events.add("review", f"{info['category']}: review ajanı çalışmıyor, kod incelemesi "
+                                  "atlandı", task_id=info["task_id"])
+
+    def _start_review(self, message: dict, info: dict, reviewer: str) -> dict:
+        """Kod görevinin başarılı sonucu: kaydedilir, görev 'in_progress' kalır (bağımlılar
+        bekler) ve çıktı review ajanına gönderilir. Review ajanı yoksa incelemesiz devam edilir."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
+                               (info["task_id"],)).fetchone()[0]
+            previous = code_review.rework_in_progress(conn, row)
+            save_task_result(conn, message, hold=True)
+            if previous:  # düzeltilmiş sürüm geldi; bir sonraki turda yeniden incelenir
+                code_review.set_rework(conn, previous["review_id"], "done")
+                conn.commit()
+        self._write_project(info["requirement_id"])
+        info["review"] = self._send_review(row, info, reviewer)
+        info["dispatched"] = [] if info["review"] else \
+            self._accept_after_review(row, info["requirement_id"])
+        return info
+
+    def _send_review(self, row: int, info: dict, reviewer: str) -> Optional[dict]:
+        category = info["category"]
+        with self._connect() as conn:
+            review_id, round_no = code_review.create_review(conn, row, reviewer)
+            payload = code_review.review_payload(conn, row, review_id, round_no)
+            conn.commit()
+        try:
+            ok = bool(self._client_for(info["requirement_id"]).send(reviewer, payload))
+            error = "" if ok else "Gönderim başarısız oldu"
+        except Exception as exc:  # noqa: BLE001  ajan kapalı: inceleme atlanır, yapım durmaz
+            ok, error = False, str(exc)
+        if not ok:
+            with self._connect() as conn:
+                code_review.finish_review(conn, review_id, "error",
+                                          summary=f"İnceleme gönderilemedi: {error}")
+                conn.commit()
+            self.events.add("error", f"{category} kod incelemesine gönderilemedi ({error}); "
+                                     "inceleme atlandı", agent=reviewer, task_id=info["task_id"])
+            return None
+        self.status.pop(reviewer, None)
+        self.events.add("review", f"Kod incelemesi → {reviewer}: {category} çıktısı inceleniyor "
+                                  f"(tur {round_no})", agent=reviewer, task_id=info["task_id"],
+                        review_id=review_id)
+        return {"review_id": review_id, "round": round_no, "agent": reviewer}
+
+    def _record_review_result(self, message: dict) -> dict:
+        """Review ajanının TASK_RESULT'ı: onay -> görev 'done' ve sıradakiler gönderilir;
+        ciddi sorun -> görev yorumlarla kodu yazan ajana geri gönderilir (hak varsa)."""
+        msg = protocol.validate_message(message, expected_type=protocol.TASK_RESULT)
+        review_id, agent = msg["task_id"], msg["agent_name"]
+        with self._connect() as conn:
+            review = code_review.get_review(conn, review_id)
+        category, row, req = review["category"], review["task_row"], review["requirement_id"]
+        info = {"task_id": review["task_id"], "review_id": review_id, "category": "review",
+                "reviewed_category": category, "agent_name": agent, "requirement_id": req,
+                "status": msg["status"], "recorded": False, "dispatched": []}
+        if review["status"] != code_review.OPEN:
+            self.events.add("system", f"İnceleme sonucu ← {agent}: {category} incelemesi zaten "
+                                      f"'{review['status']}'; geç gelen sonuç yok sayıldı", agent=agent)
+            return info
+        if review["agent_name"] not in (agent, POOL_AGENT):
+            raise ResultError(f"İnceleme {agent} ajanına atanmadı (atanan: {review['agent_name']})", 409)
+        self._unsynced.pop(review_id, None)
+        if str(agent).startswith(MEMBER_PREFIX):
+            self.pool.complete(agent, review_id, msg["status"] == "done")
+        self.status.pop(agent, None)
+        info["recorded"] = True
+        details = msg.get("details") or {}
+        report = next(iter((msg.get("files") or {}).values()), None)
+        summary, model = msg.get("summary") or "", msg.get("model_name")
+
+        def finish(status, text=None):
+            with self._connect() as conn:
+                code_review.finish_review(conn, review_id, status, details, report,
+                                          text or summary, model, agent)
+                conn.commit()
+
+        if msg["status"] == "failed":
+            finish("error", f"İnceleme yapılamadı: {msg.get('error')}")
+            self.events.add("error", f"Kod incelemesi ← {agent}: {category} incelenemedi "
+                                     f"({msg.get('error')}); görev incelenmeden kabul edildi",
+                            agent=agent, task_id=review["task_id"])
+            info["dispatched"] = self._accept_after_review(row, req)
+            return info
+
+        serious = int(details.get("serious") or 0)
+        if details.get("verdict") != "changes_requested":
+            finish("approved", summary or "Onaylandı")
+            self.events.add("review", f"Kod incelemesi ← {agent}: {category} onaylandı "
+                                      f"({summary or 'ciddi sorun yok'})",
+                            agent=agent, task_id=review["task_id"], status="approved")
+            info["dispatched"] = self._accept_after_review(row, req)
+            return info
+
+        with self._connect() as conn:
+            used = code_review.rounds_sent_back(conn, row)
+        if used >= self.review_rounds:
+            finish("accepted_with_issues")
+            self.events.add("error", f"{category}: {self.review_rounds} düzeltme turundan sonra "
+                                     f"hâlâ {serious} ciddi sorun var; yapım devam ediyor, sorunlar "
+                                     f"review/{category}.md raporunda",
+                            agent=agent, task_id=review["task_id"], status="accepted_with_issues")
+            info["dispatched"] = self._accept_after_review(row, req)
+            return info
+
+        feedback = details.get("feedback") or \
+            code_review.fallback_feedback(details.get("findings") or [], review["round"])
+        finish("changes_requested")
+        author, error = self._send_back(row, review, feedback)
+        if error is None:
+            self.events.add("review", f"Kod incelemesi ← {agent}: {category} için {serious} ciddi "
+                                      f"sorun ({summary}); görev yorumlarla {author} ajanına "
+                                      f"düzeltmesi için geri gönderildi ({used + 1}/{self.review_rounds})",
+                            agent=agent, task_id=review["task_id"], status="changes_requested")
+            self._write_project(req)
+            return info
+        with self._connect() as conn:
+            code_review.set_rework(conn, review_id, "failed", error)
+            conn.execute("UPDATE code_reviews SET status = 'accepted_with_issues' WHERE review_id = ?",
+                         (review_id,))
+            conn.commit()
+        self.events.add("error", f"{category} düzeltmesi için {author} ajanına geri gönderilemedi "
+                                 f"({error}); görev sorunlarıyla kabul edildi",
+                        agent=author, task_id=review["task_id"])
+        info["dispatched"] = self._accept_after_review(row, req)
+        return info
+
+    def _send_back(self, row: int, review: dict, feedback: str) -> tuple:
+        """Görevi inceleme yorumlarıyla kodu yazan ajana geri gönderir.
+        Döndürür: (ajan adı, hata ya da None)."""
+        with self._connect() as conn:
+            routing_id, author, payload = code_review.rework_payload(conn, row, feedback,
+                                                                     review["round"])
+            code_review.mark_rework_sent(conn, routing_id, payload)
+            code_review.set_rework(conn, review["review_id"], "sent")
+            conn.commit()
+        # Ekip modunda görev yine havuza gider: o an boştaki en uygun bilgisayar düzeltir
+        target = POOL_AGENT if is_pool_agent(author) else author
+        try:
+            ok = bool(self._client_for(review["requirement_id"]).send(target, payload))
+            error = None if ok else "Gönderim başarısız oldu"
+        except Exception as exc:  # noqa: BLE001
+            error = str(exc)
+        if error is None:
+            self._sync_pool_routing()
+            self.status.pop(author, None)
+        return author, error
+
+    def _rework_failed(self, message: dict, info: dict) -> bool:
+        """Geri gönderilen görevin düzeltmesi başarısız olduysa incelenmiş önceki sürüm
+        kullanılır: görev 'done' olur, bağımlılar o sürümle devam eder. Böyle bir durum
+        değilse False (normal hata akışı, S4-05)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
+                               (info["task_id"],)).fetchone()
+            review = code_review.rework_in_progress(conn, row[0]) if row else None
+            if review is None:
+                return False
+            code_review.set_rework(conn, review["review_id"], "failed", info["error"])
+            conn.execute("UPDATE code_reviews SET status = 'accepted_with_issues' WHERE review_id = ?",
+                         (review["review_id"],))
+            conn.execute("UPDATE task_routing SET error_message = NULL WHERE id = "
+                         "(SELECT MAX(id) FROM task_routing WHERE task_id = ?)", (row[0],))
+            conn.commit()
+        self.events.add("error", f"{info['category']} düzeltmesi başarısız ({info['error']}); "
+                                 "incelenen önceki sürüm kullanılıyor, sorunlar "
+                                 f"review/{info['category']}.md raporunda",
+                        agent=info["agent_name"], task_id=info["task_id"])
+        info["dispatched"] = self._accept_after_review(row[0], info["requirement_id"])
+        return True
+
+    def _accept_after_review(self, row: int, requirement_id) -> list:
+        """İncelemesi biten görevi 'done' yapar ve sırası gelen görevleri gönderir."""
+        with self._connect() as conn:
+            code_review.accept_task(conn, row)
+            conn.commit()
+        dispatched = self._dispatch_ready_logged(requirement_id)
+        self._write_project(requirement_id)
+        return dispatched
+
+    def _dispatch_ready_logged(self, requirement_id) -> list:
+        self._begin_distributing()
+        try:
+            with self._connect() as conn:
+                dispatched = dispatch_ready(conn, self._client_for(requirement_id), requirement_id,
+                                            fail_on_dispatch_error=False)
+            self._sync_pool_routing()
+        finally:
+            self._finish_distributing()
+        self._log_dispatched(dispatched)
+        return dispatched
+
+    def check_review_timeouts(self) -> list:
+        """REVIEW_TIMEOUT içinde sonucu gelmeyen incelemeler: görev incelenmeden kabul edilir."""
+        dispatched = []
+        with self._result_lock:
+            with self._connect() as conn:
+                expired = code_review.expired_reviews(conn, self.review_timeout)
+                for review in expired:
+                    code_review.finish_review(
+                        conn, review["review_id"], "error",
+                        summary=f"İnceleme zaman aşımı: {int(self.review_timeout)} sn içinde sonuç gelmedi")
+                conn.commit()
+            for review in expired:
+                self._unsynced.pop(review["review_id"], None)
+                self.events.add("error", f"{review['category']} kod incelemesi zaman aşımına uğradı "
+                                         f"({review['agent_name']}); görev incelenmeden kabul edildi",
+                                agent=review["agent_name"], task_id=review["task_id"])
+                dispatched.extend(self._accept_after_review(review["task_row"], review["requirement_id"]))
+        if any(d.get("reassigned") for d in dispatched):
+            self.process_retries()
+        return expired
 
     # ---------- S4-01: proje klasörü ----------
     def _write_project(self, requirement_id) -> Optional[dict]:
@@ -944,6 +1278,55 @@ class ControlCenter:
         if not row or row[0] is None:
             raise KeyError("Gereksinim bulunamadı")
         return int(row[0])
+
+    # ---------- S4-03: testleri tekrar çalıştır ----------
+    def rerun_tests(self, task_id: str) -> dict:
+        """Testing adımının kayıtlı test dosyasını (task_results) backend'in güncel koduna
+        karşı LLM çağırmadan yeniden çalıştırır ve adımın details/summary'sini günceller.
+
+        Backend kodu: proje klasöründeki backend/app.py (elle düzenlenmiş olabilir), yoksa
+        backend adımının veritabanındaki son başarılı sonucu. Dosyalar TASK_RESULT ile
+        Master'a geldiği için ekip modunda da çalışır (test hangi bilgisayarda üretilmiş
+        olursa olsun). Görev / dosya yoksa KeyError, testing adımı değilse ValueError."""
+        with self._connect() as conn:
+            task = conn.execute("SELECT id, requirement_id, category FROM tasks WHERE task_id = ?",
+                                (str(task_id),)).fetchone()
+            if task is None:
+                raise KeyError("Görev bulunamadı")
+            task_row, requirement_id, category = task
+            if category != "testing":
+                raise ValueError("Yalnızca testing adımının testleri yeniden çalıştırılabilir")
+            result = conn.execute("SELECT id, output FROM task_results WHERE task_id = ? "
+                                  "ORDER BY id DESC LIMIT 1", (task_row,)).fetchone()
+            stored = collect_files(conn, requirement_id)
+            old = (requirement_progress(conn, requirement_id) or {}).get("steps", [])
+        test_code = _output_files(result[1] if result else None).get(TEST_FILE)
+        if not test_code:
+            raise KeyError(f"Kayıtlı test dosyası yok ({TEST_FILE}): testing adımı henüz "
+                           "dosya üretmedi")
+        disk_app = project_dir(self.projects_dir, requirement_id) / APP_FILE
+        if disk_app.is_file():
+            app_code, source = disk_app.read_text(encoding="utf-8"), str(disk_app)
+        else:
+            app_code, source = stored.get(APP_FILE), "veritabanı (backend adımının son sonucu)"
+        if not app_code:
+            raise KeyError(f"Backend kodu yok ({APP_FILE}): backend adımı başarılı bitmedi")
+        role = load_role("testing")
+        report = role.run_saved_tests(test_code, app_code)
+        previous = next((s.get("details") or {} for s in old if s["task_id"] == str(task_id)), {})
+        details = {**previous, **{k: report[k] for k in role.REPORT_KEYS},
+                   "rerun_at": _now(), "backend_source": source}
+        summary = report["error"] or role.unittest_report.summary_text(report)
+        with self._connect() as conn:
+            save_details(conn, result[0], details)
+            conn.execute("UPDATE task_results SET summary = ? WHERE id = ?", (summary, result[0]))
+            conn.commit()
+        names = ", ".join(report["failing_tests"])
+        self.events.add("result", f"Testler yeniden çalıştırıldı (LLM'siz): {summary}"
+                                  + (f" — geçmeyen: {names}" if names else ""),
+                        task_id=str(task_id), failure_kind=report["failure_kind"])
+        return {"task_id": str(task_id), "requirement_id": requirement_id,
+                "summary": summary, "details": details}
 
     def project_info(self, requirement_id) -> dict:
         target = project_dir(self.projects_dir, requirement_id)
@@ -1006,7 +1389,11 @@ class ControlCenter:
             self.events.add("error", f"{info['category']} başarısız olduğu için "
                                      f"{len(saved['blocked'])} bağımlı görev çalıştırılmayacak",
                             task_id=info["task_id"])
-        for item in saved["dispatched"]:
+        self._log_dispatched(saved["dispatched"])
+        return saved["dispatched"]
+
+    def _log_dispatched(self, dispatched: list) -> None:
+        for item in dispatched:
             if item["send_status"] == "sent":
                 self.events.add("run", f"Sıra {item['category']} görevinde: önceki çıktılarla "
                                        f"{item['agent_name']} ajanına gönderildi",
@@ -1031,8 +1418,9 @@ class ControlCenter:
                 conn.commit()
             self._report_failure(item["category"], AGENT_OFFLINE, hint, rec, blocked,
                                  item["agent_name"], item["task_id"])
+            if rec is None:
+                self._finalize_conflicts_for_task(item["task_id"])
             item["reassigned"] = bool(rec and rec.get("kind") == "reassign")
-        return saved["dispatched"]
 
     def _begin_distributing(self) -> None:
         with self._early_lock:
@@ -1052,8 +1440,11 @@ class ControlCenter:
                                 agent=message.get("agent_name"))
 
     def check_timeouts(self) -> list[dict]:
+        self.check_review_timeouts()  # S4-04
         with self._connect() as conn:
-            expired = expire_overdue(conn, self.task_timeout)
+            # S4-04: incelemesi süren görevlerin ajanı işini bitirdi; onlar zaman aşımına düşmez
+            expired = expire_overdue(conn, self.task_timeout,
+                                     skip=code_review.open_review_task_rows(conn))
             for item in expired:  # S3-07: zaman aşımına uğrayanı bekleyenler de failed olur
                 row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
                                    (item["task_id"],)).fetchone()
@@ -1072,6 +1463,9 @@ class ControlCenter:
         for item in expired:
             self._report_failure(item["category"], TIMEOUT, item.get("hint", ""), item.get("recovery"),
                                  item.get("blocked", []), item["agent_name"], item["task_id"])
+        for item in expired:
+            if not item.get("recovery"):
+                self._finalize_conflicts_for_task(item["task_id"])
         if any(item.get("reassign") for item in expired):
             self.process_retries()
         return expired

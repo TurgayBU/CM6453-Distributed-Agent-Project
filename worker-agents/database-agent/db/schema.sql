@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS agents (
         'database',
         'testing',
         'integration',
+        'review',
         'master',
         'scrum_master'
     )),
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS task_results (
     finished_at TIMESTAMP,  -- when the result arrived
     duration_seconds REAL
         CHECK (duration_seconds IS NULL OR duration_seconds >= 0),
+    details TEXT,           -- S4-03: role-specific JSON from TASK_RESULT.details (e.g. test counts)
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     FOREIGN KEY (task_id)
@@ -127,3 +129,34 @@ CREATE TABLE IF NOT EXISTS task_dependencies (
 
 CREATE INDEX IF NOT EXISTS idx_task_results_task ON task_results(task_id);
 CREATE INDEX IF NOT EXISTS idx_task_dependencies_parent ON task_dependencies(depends_on_task_id);
+
+-- S4-04: Code reviews. Every finished code task (database, backend, frontend, testing) is
+-- reviewed before the tasks that depend on it run. A review with serious problems sends the
+-- task back to the agent that wrote it; the fixed output is reviewed again (next round).
+CREATE TABLE IF NOT EXISTS code_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id TEXT NOT NULL UNIQUE,     -- task_id of the review TASK_ASSIGN / TASK_RESULT
+    task_id INTEGER NOT NULL,           -- reviewed task
+    round INTEGER NOT NULL CHECK (round >= 1),
+    agent_name TEXT,                    -- reviewer
+    status TEXT NOT NULL DEFAULT 'sent'
+        CHECK (status IN ('sent', 'approved', 'changes_requested',
+                          'accepted_with_issues', 'skipped', 'error')),
+    serious_count INTEGER,
+    warning_count INTEGER,
+    findings TEXT,                      -- JSON list of findings
+    report TEXT,                        -- review/<category>.md
+    summary TEXT,
+    model_name TEXT,
+    rework_status TEXT
+        CHECK (rework_status IS NULL OR rework_status IN ('sent', 'done', 'failed')),
+    rework_error TEXT,
+    sent_at TIMESTAMP,
+    finished_at TIMESTAMP,
+
+    FOREIGN KEY (task_id)
+        REFERENCES tasks(id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_code_reviews_task ON code_reviews(task_id);

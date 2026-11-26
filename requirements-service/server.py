@@ -24,6 +24,7 @@ Yalnızca Python standart kütüphanesi kullanır (pip install gerekmez).
 - GET  /api/project.zip     üretilen projeyi zip olarak indirir (?requirement_id=N)
 - GET  /api/progress        son gereksinimin yapım ilerlemesi (?requirement_id=N ile başkası)
 - GET  /api/output/<task_id> görevin ürettiği dosyalar (kod görüntüleyici için)
+- POST /api/tests/rerun     S4-03: kayıtlı testleri güncel backend'e karşı yeniden çalıştırır (LLM'siz)
 
 Üretilen her hat generated/<requirement_id>.json olarak saklanır.
 Master Agent ileride bu dosyaları (veya API'yi) okuyup adımları sırayla çalıştırabilir.
@@ -71,6 +72,7 @@ CATEGORY_META = {
     "database": {"role": "Database Agent", "icon": "database", "color": "emerald"},
     "testing": {"role": "Testing Agent", "icon": "test-tubes", "color": "amber"},
     "integration": {"role": "Integration Agent", "icon": "git-merge", "color": "rose"},
+    "review": {"role": "Code Review Agent", "icon": "shield-check", "color": "blue"},
 }
 
 DEFAULT_SEED_AGENTS = [
@@ -80,6 +82,7 @@ DEFAULT_SEED_AGENTS = [
     ("agent_esra", "database", "busy", "qwen2.5-coder:7b", 79, 73, 73),
     ("agent_okan", "testing", "offline", "gemma3:4b", 76, 73, 73),
     ("agent_ilayda", "integration", "offline", "gemma3:4b", 76, 73, 73),
+    ("agent_melisa_review", "review", "offline", "qwen2.5-coder:7b", 79, 73, 73),
     ("agent_turgay", "scrum_master", "online", "qwen2.5:7b", 72, 77, 73),
 ]
 
@@ -235,8 +238,9 @@ class RequirementHandler(SimpleHTTPRequestHandler):
 
     def _cors(self) -> None:
         # index.html başka bir sunucudan (ör. Live Server) açılırsa da çalışsın.
-        # GitHub ve proje indirme adresleri hariç: başka siteler bunlara erişemesin.
-        if self.path.startswith(("/api/github", "/api/project.zip")):
+        # GitHub, proje indirme, test çalıştırma ve ekibe katılma adresleri hariç: başka
+        # siteler bunlara erişemesin.
+        if self.path.startswith(("/api/github", "/api/project.zip", "/api/tests/rerun", "/api/pool/local")):
             return
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
@@ -390,7 +394,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)})
 
-        if path in ("/api/run", "/api/reset", "/api/agents/power", "/api/network"):
+        if path in ("/api/run", "/api/reset", "/api/agents/power", "/api/network", "/api/tests/rerun"):
             return self._control_post(path)
 
         if path == "/api/results":
@@ -520,7 +524,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
     # ---------- GitHub (yalnızca bu bilgisayardan, panelin kendi sayfasından) ----------
     LOCAL_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
-    def _private_request(self) -> bool:
+    def _private_request(self, what: str = "GitHub işlemleri") -> bool:
         """GitHub ve proje indirme adresleri kullanıcının hesabına/çıktısına dokunur:
         - Tailscale'deki başka bir bilgisayardan gelen istek reddedilir (403).
         - Başka bir web sitesinin tarayıcı üzerinden attığı istek reddedilir: Origin
@@ -531,7 +535,7 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             return False
         if self.client_address[0] not in self.LOCAL_CLIENTS:
             self._send_json(HTTPStatus.FORBIDDEN, {
-                "error": "GitHub işlemleri yalnızca paneli çalıştıran bilgisayardan yapılabilir."})
+                "error": f"{what} yalnızca paneli çalıştıran bilgisayardan yapılabilir."})
             return False
         origin = self.headers.get("Origin")
         if origin:
@@ -598,8 +602,12 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         try:
             server = ThreadingHTTPServer((ip, port), self.server.RequestHandlerClass)
         except OSError as exc:
-            control.events.add("error", f"Panel {ip}:{port} adresinde açılamadı: {exc}")
+            error = f"Panel {ip}:{port} adresinde açılamadı: {exc}"
+            if getattr(control, "listener_error", None) != error:  # her denemede tekrar yazma
+                control.events.add("error", error)
+            control.listener_error = error
             return
+        control.listener_error = None
         threading.Thread(target=server.serve_forever, daemon=True).start()
         control.extra_listeners[ip] = server
         control.events.add("system", f"Panel uzak ajanlar için http://{ip}:{port} adresinde de dinliyor")
@@ -607,6 +615,12 @@ class RequirementHandler(SimpleHTTPRequestHandler):
     def _network_info(self) -> dict:
         host, port = self._panel_address()
         info = self.control.network_info(port)
+        ip = info["tailscale_ip"]
+        if info["mode"] in ("tailscale", "team") and host not in ("0.0.0.0", "", "::") and \
+                ip and ip not in self.control.extra_listeners:
+            # Ekip moduna geçildiğinde IP henüz bulunamamış ya da Tailscale sonradan bağlanmış
+            # olabilir: panel durumu her istendiğinde (birkaç saniyede bir) yeniden denenir
+            self._update_remote_listener()
         if host in ("0.0.0.0", "", "::"):
             info["reachable"] = True
         else:
@@ -615,7 +629,8 @@ class RequirementHandler(SimpleHTTPRequestHandler):
             info["warning"] = ("Bu bilgisayarda Tailscale IP'si bulunamadı. Tailscale açık ve bağlı "
                                "olmalı; yoksa ekip arkadaşlarının bilgisayarları bu panele ulaşamaz.")
         elif info["mode"] == "team" and not info["reachable"]:
-            info["warning"] = "Panel Tailscale adresinde açılamadı; olay akışındaki hataya bakın."
+            info["warning"] = getattr(self.control, "listener_error", None) or \
+                "Panel Tailscale adresinde açılamadı; olay akışındaki hataya bakın."
         elif info["mode"] == "tailscale" and not info["tailscale_ip"]:
             info["warning"] = ("Bu bilgisayarda Tailscale IP'si bulunamadı. Tailscale uygulaması "
                                "açık ve bağlı mı? Uzak ajanlar sonuç gönderemez.")
@@ -643,12 +658,25 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 self.control.set_network(mode)
                 self._update_remote_listener()
                 return self._send_json(HTTPStatus.OK, self._network_info())
+            if path == "/api/tests/rerun":
+                # Üretilen kodu bu bilgisayarda çalıştırır: yalnızca panelin kendi sayfasından
+                # ve bu bilgisayardan (Tailscale'deki başka bilgisayar ya da başka bir site değil)
+                if not self._private_request("Testleri yeniden çalıştırma"):
+                    return
+                data = self._read_json()
+                task_id = str(data.get("task_id") or "").strip()
+                if not task_id:
+                    raise ValueError("'task_id' zorunludur")
+                return self._send_json(HTTPStatus.OK, self.control.rerun_tests(task_id))
             data = self._read_json()
             result = self.control.set_power(data.get("agent_name", ""), bool(data.get("on")))
             return self._send_json(HTTPStatus.OK, result)
         except ValidationError as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Geçersiz girdi", "fields": exc.errors})
-        except (ValueError, KeyError) as exc:
+        except KeyError as exc:
+            code = HTTPStatus.NOT_FOUND if path == "/api/tests/rerun" else HTTPStatus.BAD_REQUEST
+            return self._send_json(code, {"error": str(exc).strip("'\"")})
+        except ValueError as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc).strip("'\"")})
         except RuntimeError as exc:
             return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})

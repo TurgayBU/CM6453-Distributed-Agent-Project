@@ -23,9 +23,7 @@ Tek başına denemek için (Ollama açık olmalı):
 import argparse
 import ast
 import inspect
-import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -33,14 +31,18 @@ from typing import Any, Optional
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
+sys.path.insert(0, str(HERE))
 
 from codegen import (  # noqa: E402
     compile_error, extract_code, has_main_guard, non_stdlib_imports,
 )
+import unittest_report  # noqa: E402  (S4-03: unittest çıktısı -> sayılar + başarısızlık türü)
 
 CATEGORY = "testing"
 OUTPUT_FILE = "testing/test_app.py"
 APP_FILE = "backend/app.py"
+# S4-03: TASK_RESULT.details'e giden test raporu alanları
+REPORT_KEYS = ("tests_run", "passed", "failed", "skipped", "failing_tests", "failure_kind")
 
 
 @dataclass
@@ -112,47 +114,30 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "7. Include if __name__ == \"__main__\": unittest.main() at the end.",
         "8. Reply with exactly one ```python code block and nothing else.",
     ]
+    revision_files = context.get("revision_files") or {}
+    if isinstance(revision_files, dict) and revision_files:
+        parts += ["", "Previous files to revise (preserve valid behavior):"]
+        for path, content in revision_files.items():
+            if isinstance(content, str):
+                parts += [str(path), content[:12000]]
+        parts += ["Return the complete corrected file, not a diff."]
     if previous_error:
         parts += ["", f"Your previous answer was rejected because: {previous_error}",
                   "Fix this problem and send the complete file again."]
     return "\n".join(p for p in parts if p is not None)
 
 
-def _run_tests(test_code: str, app_code: str, timeout: float = 30) -> Optional[str]:
-    """Test dosyasını app.py ile birlikte geçici bir klasörde çalıştırır.
+def run_saved_tests(test_code: str, app_code: str, timeout: float = 30) -> dict:
+    """Test dosyasını app.py ile birlikte geçici bir klasörde LLM'siz çalıştırır (S4-03).
 
-    Testlerin kendisi başarısız olabilir (assertEqual vs.) — bu sorun değil,
-    test edilen backend kodu yanlış olabilir. Ama test dosyası çalıştırılamıyorsa
-    (SyntaxError, ImportError, NameError vb.) bu modele geri bildirilir.
-    Sorun yoksa None, varsa kısa bir hata metni döndürür.
+    Testlerin kendisi başarısız olabilir (assertEqual vs.) — bu test edilen backend
+    hakkında bir bulgudur (failure_kind=backend_failure), yeniden denenmez. Ama test
+    dosyası çalıştırılamıyorsa (SyntaxError, ImportError, NameError, "Ran 0 tests"
+    vb.: failure_kind=test_file_broken) sebep (error) modele geri bildirilir.
+    Döner: {tests_run, passed, failed, skipped, failing_tests, failure_kind, error}.
+    Master'daki "Testleri tekrar çalıştır" da bunu kullanır.
     """
-    # ignore_cleanup_errors: Windows'ta testlerin açtığı app.db bir an daha kilitli
-    # kalabilir; silinemeyen geçici klasör hata sayılmasın.
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        tmp_path = Path(tmp)
-        (tmp_path / "app.py").write_text(app_code, encoding="utf-8")
-        (tmp_path / "test_app.py").write_text(test_code, encoding="utf-8")
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-m", "unittest", "test_app", "-v"],
-                cwd=tmp, capture_output=True, text=True, timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            return (f"testler {timeout:.0f} sn içinde bitmedi; sonsuz döngü veya "
-                    "sunucuyu kapatmayan bir setUp olabilir")
-        stderr = proc.stderr or ""
-        # unittest exit code: 0 = pass, 1 = test failures/errors, 2 = usage error
-        # returncode >= 2 → test dosyası hiç yüklenemedi
-        if proc.returncode >= 2:
-            lines = [ln for ln in stderr.strip().splitlines() if ln.strip()]
-            last = lines[-1] if lines else f"çıkış kodu {proc.returncode}"
-            return f"test dosyası çalıştırılamadı: {last}"
-        # returncode == 1 olabilir; test modülü import edilemiyorsa bu da hatadır
-        if proc.returncode == 1 and "Failed to import test module" in stderr:
-            lines = [ln for ln in stderr.strip().splitlines() if ln.strip()]
-            last = lines[-1] if lines else "import hatası"
-            return f"test dosyası çalıştırılamadı: {last}"
-    return None
+    return unittest_report.run_unittest(test_code, app_code, timeout)
 
 
 def validate(code: str, context: Optional[dict] = None,
@@ -176,14 +161,16 @@ def validate(code: str, context: Optional[dict] = None,
         return Validation(False, "test_* ile başlayan test metodu bulunamadı")
 
     app_code = _app_code(context or {})
+    details = {"test_count": test_count}
     if run_tests and app_code:
-        error = _run_tests(code, app_code)
-        if error:
-            return Validation(False, error)
+        report = run_saved_tests(code, app_code)
+        if report["failure_kind"] == unittest_report.TEST_FILE_BROKEN:
+            return Validation(False, report["error"],
+                              details={"failure_kind": unittest_report.TEST_FILE_BROKEN})
+        # S4-03: testler çalıştı; backend'in geçemediği testler bulgu olarak raporlanır
+        details.update({k: report[k] for k in REPORT_KEYS})
 
-    return Validation(True, details={
-        "test_count": test_count,
-    })
+    return Validation(True, details=details)
 
 
 def _generate(llm: Any, prompt: str) -> str:
@@ -198,13 +185,18 @@ def _generate(llm: Any, prompt: str) -> str:
 
 
 def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
-    """Görevi çalıştırır. Kontrolden geçmeyen cevapta sebebi modele söyleyip
-    yeniden dener. Dönen sözlük S3-05'te TASK_RESULT mesajına dönüşür:
+    """Görevi çalıştırır. Kontrolden geçmeyen cevapta (test dosyası bozuk) sebebi
+    modele söyleyip yeniden dener. Testler çalışıp backend bazılarını geçemezse
+    yeniden denenmez: bu backend hakkında bir bulgudur (S4-03). Dönen sözlük S3-05'te
+    TASK_RESULT mesajına dönüşür; ek alanlar TASK_RESULT.details'e gider:
 
         {"status": "done" | "failed", "files": {"testing/test_app.py": "..."},
-         "test_count": n, "attempts": n, "error": "...", "summary": "..."}
+         "test_count": n, "attempts": n, "error": "...", "summary": "...",
+         "tests_run": n, "passed": n, "failed": n, "skipped": n,
+         "failing_tests": ["TestBookAPI.test_x"],
+         "failure_kind": None | "backend_failure" | "test_file_broken"}
     """
-    previous_error = None
+    previous_error, broken = None, None
     code = ""
     for attempt in range(1, max_attempts + 1):
         try:
@@ -216,19 +208,22 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
         check = validate(code, context)
         if check.ok:
             test_count = check.details["test_count"]
+            summary = f"{test_count} test metodu"
+            if "tests_run" in check.details:
+                summary = unittest_report.summary_text(check.details)
             return {
                 "status": "done",
                 "files": {OUTPUT_FILE: code},
-                "test_count": test_count,
                 "attempts": attempt,
                 "error": "",
-                "summary": f"{test_count} test metodu",
+                "summary": summary,
+                **check.details,
             }
-        previous_error = check.reason
+        previous_error, broken = check.reason, check.details.get("failure_kind")
     return {"status": "failed", "files": {OUTPUT_FILE: code} if code else {}, "test_count": 0,
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli kod üretilemedi; son sebep: {previous_error}",
-            "summary": ""}
+            "summary": "", **({"failure_kind": broken} if broken else {})}
 
 
 def main(argv=None) -> int:

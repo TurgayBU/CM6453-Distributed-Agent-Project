@@ -20,6 +20,7 @@ AGENTS = {
     "agent_esra": "database",
     "agent_okan": "testing",
     "agent_ilayda": "integration",   # S4-02
+    "agent_melisa_review": "review",  # S4-04
     "agent_mahmut": "master",
 }
 

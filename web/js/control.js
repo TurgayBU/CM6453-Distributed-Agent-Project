@@ -120,6 +120,7 @@ const EVENT_STYLE = {
     error: { icon: "alert-triangle", color: "text-rose-400", label: "HATA" },
     status: { icon: "heart-pulse", color: "text-emerald-400", label: "HEARTBEAT" },
     run: { icon: "play", color: "text-purple-400", label: "MASTER" },
+    review: { icon: "shield-check", color: "text-sky-400", label: "REVIEW" },
     system: { icon: "settings", color: "text-gray-400", label: "SİSTEM" },
 };
 const STATUS_COLOR = { online: "text-emerald-400", busy: "text-amber-400", offline: "text-gray-500" };

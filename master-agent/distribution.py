@@ -105,6 +105,15 @@ def handle_result(conn, message: dict, send: Callable, fail_dependents: bool = T
     fail_dependents=False (S4-05): başarısız görev yeniden denenecek, bağımlılar bekler.
     Döndürür: save_result() çıktısı + "dispatched" (dispatch_ready çıktısı)."""
     saved = save_task_result(conn, message, fail_dependents=fail_dependents)
+    from conflict_resolution import plan_resolution, finalize_if_stopped
+    category = conn.execute("SELECT category FROM tasks WHERE task_id=?", (message["task_id"],)).fetchone()[0]
+    if category == "integration":
+        plan_resolution(conn, message, saved["requirement_id"])
     saved["dispatched"] = dispatch_ready(conn, send, saved["requirement_id"],
                                          fail_on_dispatch_error=fail_on_dispatch_error)
+    pending_reassign = (not fail_on_dispatch_error) and any(
+        d["send_status"] == "failed" for d in saved["dispatched"]
+    )
+    if fail_dependents and not pending_reassign:
+        finalize_if_stopped(conn, saved["requirement_id"])
     return saved

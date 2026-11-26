@@ -101,7 +101,7 @@ function renderProgress(force) {
     }
 
     // Değişmeyen kısımları her yoklamada yeniden çizme (seçim, kaydırma bozulmasın)
-    const key = JSON.stringify(p.steps.map((s) => [s.status, s.agent, s.reassigned_from, s.reassigned_to, s.summary, s.error, s.files.length, s.attempts]));
+    const key = JSON.stringify([p.steps.map((s) => [s.task_id, s.status, s.agent, s.reassigned_from, s.reassigned_to, s.summary, s.error, s.files.length, s.attempts, s.details, s.review]), p.conflicts || []]);
     if (!force && key === progressState.renderedKey) {
         tickProgress();
         return;
@@ -121,6 +121,14 @@ function renderProgress(force) {
 
     renderBar(p);
     renderPipeline(p);
+    let conflicts = document.getElementById("build-conflicts");
+    if (!conflicts) {
+        conflicts = document.createElement("section");
+        conflicts.id = "build-conflicts";
+        conflicts.className = "mt-3 text-sm";
+        card.appendChild(conflicts);
+    }
+    conflicts.innerHTML = (p.conflicts || []).length ? '<h3 class="font-semibold mb-2">Conflict resolution (S4-07)</h3>' + p.conflicts.map(c => `<p class="mb-1"><strong>${escapeHtml(c.status)}</strong> · ${escapeHtml(c.category)} · ${escapeHtml(c.problem)} <span class="text-gray-400">(${escapeHtml(c.history.join(" → "))})</span></p>`).join("") : "";
     renderFiles(p);
     tickProgress();
     renderIcons();
@@ -159,6 +167,49 @@ function shortError(text) {
     return t.length > 160 ? t.slice(0, 157) + "…" : t;
 }
 
+function testingDetail(s) {
+    const d = s.details || {};
+    if (d.tests_run == null) return "";
+    const failed = d.failed || 0;
+    const names = Array.isArray(d.failing_tests) ? d.failing_tests : [];
+    const color = failed ? "text-amber-400" : "text-emerald-400";
+    const skip = d.skipped ? ` <span class="text-gray-500">(${d.skipped} atlandı)</span>` : "";
+    const list = names.length
+        ? `<ul class="mt-1 space-y-0.5 text-[11px] font-mono text-rose-400/90">${names
+            .map((n) => `<li class="truncate" title="${escapeHtml(n)}">✗ ${escapeHtml(n)}</li>`)
+            .join("")}</ul>`
+        : "";
+    return `<div class="mt-2"><p class="text-[11px] font-medium ${color}">${d.passed ?? 0}/${d.tests_run} test geçti <span class="text-gray-500 font-normal">(${d.passed ?? 0}/${d.tests_run} tests passed)</span>${skip}</p>${list}</div>`;
+}
+
+async function rerunTests(taskId, btn) {
+    const oldHtml = btn ? btn.innerHTML : "";
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i data-lucide="loader" class="w-3 h-3 animate-spin"></i>Çalıştırılıyor…`;
+        renderIcons();
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/tests/rerun`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ task_id: taskId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        delete progressState.outputs[taskId];
+        await refreshProgress(true);
+        if (window.pollEvents) pollEvents();
+    } catch (e) {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = oldHtml;
+            renderIcons();
+        }
+        alert(`Testler çalıştırılamadı: ${e.message}`);
+    }
+}
+
 function stepBox(s) {
     const v = STATUS_VIEW[s.status] || STATUS_VIEW.pending;
     const style = STEP_STYLE[s.category] || { icon: "bot", color: "text-gray-400" };
@@ -166,19 +217,32 @@ function stepBox(s) {
         ? `<span class="font-mono tabular-nums" data-live="${escapeHtml(s.task_id)}">${formatDuration(liveSeconds(s.elapsed_seconds))}</span>`
         : s.elapsed_seconds != null ? `<span class="font-mono tabular-nums">${formatDuration(s.elapsed_seconds)}</span>` : "";
     let detail = "";
+    const testReport = s.category === "testing" ? testingDetail(s) : "";
     if (s.status === "pending" && s.waiting_for.length) {
         detail = `<p class="text-[11px] text-gray-500 mt-2">Önce bitmeli: ${escapeHtml(s.waiting_for.join(", "))}</p>`;
     } else if (s.status === "in_progress") {
-        detail = `<p class="text-[11px] text-blue-400/90 mt-2 flex items-center gap-1.5"><i data-lucide="loader" class="w-3 h-3 animate-spin"></i>Model kodu yazıyor ve kontrol ediliyor</p>`;
+        const r = s.review;
+        const doing = r && r.status === "sent" ? `Kod inceleniyor (tur ${r.round})`
+            : r && r.rework_status === "sent" ? "İnceleme yorumlarına göre düzeltiliyor"
+            : "Model kodu yazıyor ve kontrol ediliyor";
+        detail = `<p class="text-[11px] text-blue-400/90 mt-2 flex items-center gap-1.5"><i data-lucide="loader" class="w-3 h-3 animate-spin"></i>${doing}</p>`;
     } else if (s.status === "failed") {
-        detail = `<p class="text-[11px] text-rose-400/90 mt-2 line-clamp-3" title="${escapeHtml(s.error)}">${escapeHtml(shortError(s.error))}</p>`;
+        detail = `<p class="text-[11px] text-rose-400/90 mt-2 line-clamp-3" title="${escapeHtml(s.error)}">${escapeHtml(shortError(s.error))}</p>${testReport}`;
+    } else if (s.status === "done" && testReport) {
+        detail = testReport;
     } else if (s.status === "done" && s.summary) {
         detail = `<p class="text-[11px] text-gray-400 mt-2 line-clamp-2" title="${escapeHtml(s.summary)}">${escapeHtml(s.summary)}</p>`;
     }
     const files = s.files.length
-        ? `<button onclick="selectBuildFile('${escapeHtml(s.task_id)}', '${escapeHtml(s.files[0].path)}', true)" class="mt-2 inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline">
+        ? `<button onclick="selectBuildFile('${escapeHtml(s.task_id)}', '${escapeHtml(s.files[0].path)}', true)" class="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:underline">
                <i data-lucide="file-code" class="w-3 h-3"></i>${s.files.length} dosya</button>`
         : "";
+    const rerun = s.category === "testing" && s.files.length
+        ? `<button onclick="rerunTests('${escapeHtml(s.task_id)}', this)" title="Run tests again (kayıtlı testleri güncel backend koduna karşı LLM'siz çalıştırır)" class="inline-flex items-center gap-1 text-[11px] text-amber-400 hover:underline disabled:opacity-50">
+               <i data-lucide="rotate-cw" class="w-3 h-3"></i>Run tests again</button>`
+        : "";
+    const actions = (files || rerun) ? `<div class="mt-2 flex flex-wrap items-center gap-3">${files}${rerun}</div>` : "";
+    const review = reviewLine(s);
     const meta = [s.agent ? `<span class="font-mono">${escapeHtml(s.agent)}</span>` : "", s.attempts > 1 ? `${s.attempts}. denemede` : "", time]
         .filter(Boolean).join(" · ");
     const toAgent = s.agent || s.reassigned_to;
@@ -194,8 +258,34 @@ function stepBox(s) {
             </div>
             <p class="text-xs text-gray-300 mt-1.5 truncate" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</p>
             <p class="text-[11px] text-gray-500 mt-0.5">${meta || "&nbsp;"}</p>
-            ${reassignedBadge}${detail}${files}
+            ${reassignedBadge}${detail}${review}${actions}
         </div>`;
+}
+
+// S4-04: kod incelemesi durumu (adımın altında tek satır)
+function reviewLine(s) {
+    const r = s.review;
+    if (!r) return "";
+    const back = r.sent_back ? ` · ${r.sent_back} kez düzeltmeye gönderildi` : "";
+    const warn = r.warnings ? ` · ${r.warnings} uyarı` : "";
+    const view = {
+        sent: ["text-blue-400", "loader", `İnceleniyor (tur ${r.round})`],
+        approved: ["text-emerald-400", "shield-check", `İnceleme: onaylandı${warn}${back}`],
+        changes_requested: ["text-amber-400", "shield-alert",
+            `İnceleme: ${r.serious} ciddi sorun → düzeltmesi için geri gönderildi${back}`],
+        accepted_with_issues: ["text-rose-400", "shield-x",
+            `İnceleme: ${r.serious} ciddi sorun kaldı (raporda)${back}`],
+        skipped: ["text-gray-500", "shield", "İnceleme atlandı: review ajanı çalışmıyor"],
+        error: ["text-gray-500", "shield", "İnceleme yapılamadı"],
+    }[r.status];
+    if (!view) return "";
+    const [color, icon, text] = view;
+    const title = [r.summary, r.rework_error].filter(Boolean).join(" · ");
+    const open = r.report_path
+        ? ` onclick="selectBuildFile('${escapeHtml(s.task_id)}', '${escapeHtml(r.report_path)}', true)" role="button"`
+        : "";
+    return `<p class="text-[11px] ${color} mt-2 flex items-center gap-1.5 ${r.report_path ? "cursor-pointer hover:underline" : ""}"
+        title="${escapeHtml(title)}"${open}><i data-lucide="${icon}" class="w-3 h-3 shrink-0 ${r.status === "sent" ? "animate-spin" : ""}"></i>${escapeHtml(text)}</p>`;
 }
 
 function arrow() {
