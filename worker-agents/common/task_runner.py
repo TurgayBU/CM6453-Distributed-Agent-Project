@@ -47,7 +47,7 @@ ROOT = COMMON.parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(COMMON))
 
-from shared import protocol  # noqa: E402
+from shared import config, protocol  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +145,10 @@ def ollama_llm_factory(base_url: str, timeout: float = LLM_TIMEOUT) -> Callable:
             raise ValueError("ajanın modeli tanımlı değil (agent_server.py --model)")
         sys.path.insert(0, str(ROOT / "master-agent"))
         from llm_client import OllamaClient
-        return OllamaClient(model=model, base_url=base_url, timeout=timeout)
+        # Master gibi: qwen3.5 gibi modellerde düşünme modu kapalı (config.OLLAMA_THINK).
+        # Açıkken her görev dakikalar sürer; model puanları da düşünme kapalıyken ölçüldü.
+        return OllamaClient(model=model, base_url=base_url, timeout=timeout,
+                            think=getattr(config, "OLLAMA_THINK", None))
     return factory
 
 
