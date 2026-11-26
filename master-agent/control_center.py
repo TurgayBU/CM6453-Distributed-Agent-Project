@@ -265,6 +265,9 @@ class ControlCenter:
         # start.py --model: yerel ajanların hepsi bu modeli kullanır (tek bilgisayarda modeller
         # arasında yükleme beklemesi olmaz, eksik model sorunu olmaz)
         self.model_override = model_override
+        # ekip modu: görevin (wire id) sonucu kabul edilen bilgisayar; görev yeniden
+        # gönderilince (inceleme düzeltmesi, yeniden deneme) silinir
+        self._pool_delivered: dict = {}
         self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
         self.github = github
         # Ekip modu: "Ekibe katıl" ile eklenen bilgisayarlar (team_pool.py)
@@ -417,6 +420,7 @@ class ControlCenter:
     def _pool_assign(self, message: dict) -> bool:
         """'ekip' ajanına gelen görevi o an boşta olan bilgisayara verir; yoksa sıraya koyar.
         Bilgisayar görevi bir sonraki sorusunda (/api/pool/next) alır."""
+        self._pool_delivered.pop(str(message.get("task_id") or ""), None)  # yeni gönderim
         title = message.get("title") or message.get("category")
         member = self.pool.assign(message)
         if member:
@@ -814,9 +818,31 @@ class ControlCenter:
         self._sync_pool_routing()  # ekipten gelen sonuç, ataması DB'ye yazılmadan gelmiş olabilir
         if self._is_review_result(message):  # S4-04: review ajanının inceleme sonucu
             return self._record_review_result(message)
+        wire, sender = str(message.get("task_id") or ""), str(message.get("agent_name") or "")
+        delivered = self._pool_delivered.get(wire)
+        if sender.startswith(MEMBER_PREFIX) and delivered and delivered != sender:
+            # Görev, bağlantısı koptu sanılan bilgisayardan başkasına da verilmişti ve onlardan
+            # birinin sonucu zaten kabul edildi (görev incelemede bekliyor olabilir): ikinci
+            # sonuç yok sayılır, bilgisayar boşa çıkar.
+            self.pool.release(sender, wire)
+            self.events.add("system", f"TASK_RESULT ← {sender}: görev {delivered} tarafından "
+                                      "bitirilmişti, bu sonuç yok sayıldı", agent=sender, task_id=wire)
+            return {"task_id": wire, "agent_name": sender, "recorded": False,
+                    "reason": f"Görevin sonucu {delivered} tarafından zaten gönderildi"}
         with self._connect() as conn:
             info = receive_result(conn, message)
         agent, category = info["agent_name"], info["category"]
+        sender = info.get("sender") or agent
+        if info["recorded"] and str(sender).startswith(MEMBER_PREFIX):
+            self._pool_delivered[wire] = sender
+            while len(self._pool_delivered) > 500:
+                self._pool_delivered.pop(next(iter(self._pool_delivered)))
+        if info.get("took_over_from"):
+            self.events.add("system", f"{agent}: geç gelen sonuç kabul edildi (görev bağlantısı koptu "
+                                      f"sanılıp {info['took_over_from']} üzerine alınmıştı)",
+                            agent=agent, task_id=info["task_id"])
+        if not info["recorded"] and str(sender).startswith(MEMBER_PREFIX):
+            self.pool.release(sender, info["task_id"])  # görevi başkası bitirdi: bilgisayar boşa çıksın
         if not info["recorded"]:
             self.events.add("system", f"TASK_RESULT ← {agent}: {category} için {info['reason']}",
                             agent=agent, task_id=info["task_id"])

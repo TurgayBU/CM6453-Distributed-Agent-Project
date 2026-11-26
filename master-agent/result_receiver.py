@@ -40,6 +40,10 @@ class ResultError(Exception):
         self.not_yet_sent = not_yet_sent
 
 
+POOL_AGENT = "ekip"              # team_pool.POOL_AGENT (döngüsel import olmasın diye burada)
+POOL_MEMBER_PREFIX = "ekip/"     # team_pool.MEMBER_PREFIX
+
+
 def receive_result(conn, message: dict) -> dict:
     """TASK_RESULT mesajını doğrular ve görevin durumunu günceller.
 
@@ -60,10 +64,9 @@ def receive_result(conn, message: dict) -> dict:
     if row is None:
         raise ResultError(f"Görev bulunamadı: {msg['task_id']}", 404)
     task_row, task_status, category, requirement_id, assigned, routing_id, dispatch = row
-    if assigned != msg["agent_name"]:
-        raise ResultError(f"Görev {msg['agent_name']} ajanına atanmadı (atanan: {assigned})", 409)
-
+    sender = msg["agent_name"]
     info = {"task_id": msg["task_id"], "category": category, "agent_name": assigned,
+            "sender": sender,
             "requirement_id": requirement_id, "status": msg["status"],
             "files": sorted((msg.get("files") or {}).keys()),
             "summary": msg.get("summary") or "", "error": msg.get("error") or "",
@@ -72,6 +75,18 @@ def receive_result(conn, message: dict) -> dict:
     if task_status in FINISHED:
         return {**info, "recorded": False, "status": task_status,
                 "reason": f"Görev zaten '{task_status}'; tekrar ya da geç gelen sonuç yok sayıldı"}
+    if assigned != sender:
+        # Ekip modu: bilgisayar yük altında bir süre soramayınca bağlantısı koptu sanılıp görevi
+        # başkasına verilmiş olabilir. İlk bilgisayarın sonucu geç de gelse geçerlidir: kabul
+        # edilir, görev ona yazılır; diğerinin sonradan gelen sonucu yukarıda yok sayılır.
+        pool_member = str(sender).startswith(POOL_MEMBER_PREFIX)
+        pool_task = assigned == POOL_AGENT or str(assigned or "").startswith(POOL_MEMBER_PREFIX)
+        sender_row = conn.execute("SELECT id FROM agents WHERE agent_name = ?", (sender,)).fetchone() \
+            if pool_member and pool_task and dispatch == "sent" else None
+        if sender_row is None:
+            raise ResultError(f"Görev {sender} ajanına atanmadı (atanan: {assigned})", 409)
+        conn.execute("UPDATE task_routing SET agent_id = ? WHERE id = ?", (sender_row[0], routing_id))
+        info.update(agent_name=sender, took_over_from=assigned)
     if dispatch != "sent":
         raise ResultError(f"Görev ajana gönderilmemiş (gönderim durumu: {dispatch})", 409,
                           not_yet_sent=(dispatch == "pending"))
