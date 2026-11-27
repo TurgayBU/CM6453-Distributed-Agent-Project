@@ -533,3 +533,95 @@ def test_iskelet_prompta_girer_ve_kendisi_calisir():
            "        self.send_response(200); self.end_headers(); self.wfile.write(body)\n")
     report = u.run_unittest(role.TEST_SKELETON, app, timeout=20)
     assert report["failure_kind"] is None and report["passed"] == 1
+
+
+NOTES_APP = '''import json
+import sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+DB = "app.db"
+SCHEMA = """
+CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL);
+"""
+ENDPOINTS = [{"method": "POST", "path": "/api/notes", "description": "Create a note"}]
+
+
+def db():
+    return sqlite3.connect(DB)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        try:
+            conn = db()
+            cur = conn.execute("INSERT INTO notes (title) VALUES (?)", (data["title"],))
+            conn.commit()
+            status, body = 201, {"id": cur.lastrowid}
+        except sqlite3.Error as exc:
+            status, body = 500, {"error": str(exc)}
+        out = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(out)
+
+
+if __name__ == "__main__":
+    db().executescript(SCHEMA)
+    HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()
+'''
+
+NOTES_TEST_NO_TABLES = '''import json
+import threading
+import unittest
+import urllib.request
+from http.server import HTTPServer
+
+from app import Handler
+
+
+class TestAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_create_note(self):
+        req = urllib.request.Request(self.base + "/api/notes", data=json.dumps({"title": "a"}).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 201)
+            self.assertIn("id", json.loads(resp.read()))
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
+def test_tablolar_test_oncesi_kurulur():
+    """Tam deneme (27 Kasım, not uygulaması): backend tabloları yalnızca __main__'de kuruyor,
+    testler app'i import ettiği için her istek 'no such table' ile 500 döndü; doğru backend
+    0/3 test geçti. Artık testler tablolar kurulmuş halde çalışır."""
+    report = role.run_saved_tests(NOTES_TEST_NO_TABLES, NOTES_APP)
+    assert report["passed"] == 1 and report["failed"] == 0 and report["failure_kind"] is None, report
+
+
+def test_iskelet_tablolari_kendisi_de_kurar():
+    """Proje indirilip testler elle çalıştırılınca da (python -m unittest) tablolar olsun;
+    şema 'IF NOT EXISTS' içermese de ikinci kurulum testi bozmasın."""
+    skeleton = role.TEST_SKELETON.replace('status, body = self.request("GET", "/api/books")',
+                                          'status, body = self.request("POST", "/api/notes", {"title": "a"})'
+                                          ).replace("self.assertEqual(status, 200)", "self.assertEqual(status, 201)"
+                                          ).replace("self.assertIsInstance(body, list)", "self.assertIn('id', body)")
+    assert '"POST", "/api/notes"' in skeleton
+    assert "conn.executescript" in skeleton
+    report = role.run_saved_tests(skeleton, NOTES_APP)
+    assert report["failure_kind"] is None and report["passed"] == 1, report

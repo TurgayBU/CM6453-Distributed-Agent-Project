@@ -365,3 +365,13 @@ def f(c):
     c.execute("WITH t AS (SELECT 1) SELECT * FROM t")
 '''
     assert role.backend_tables(code) == ["books", "members", "loans", "payments", "borrow_transactions"]
+
+
+
+def test_testler_tablolar_kurulmus_calisir():
+    """Tam deneme (not uygulaması): backend tabloları yalnızca __main__'de kuruyor, testler
+    kurmuyordu; her istek 'no such table' ile 500 döndü ve doğru backend 0/3 geçti."""
+    import re as _re
+    no_setup = _re.sub(r"\n[ \t]*[^\n]*executescript\(SCHEMA\)[^\n]*", "", TESTS)
+    check = role.check_tests(context(**{"testing/test_app.py": no_setup}))
+    assert check.status == "pass", (check.detail, check.problems)
