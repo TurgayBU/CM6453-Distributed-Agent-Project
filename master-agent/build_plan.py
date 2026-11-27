@@ -279,7 +279,30 @@ def analysis_prompt(requirement: str) -> str:
     ])
 
 
-def parse_analysis(raw) -> Optional[dict]:
+# Gereksinimde geçmesi gereken sözcükler: model istenmeyen işlemleri de ekliyor (tam deneme:
+# 'not ekle, listele, sil' için ayrıntı ve güncelleme de eklendi, backend 16 dk sürdü)
+ACTION_WORDS = {
+    "create": ("add", "create", "new", "register", "write", "post", "ekle", "oluştur", "olustur",
+               "kaydet", "yaz", "yeni", "ödünç", "odunc", "borrow", "kayıt", "kayit"),
+    "view": ("view", "detail", "open", "show", "see", "read", "ayrıntı", "ayrinti", "detay",
+             "görüntüle", "goruntule", "gör", "gor", "aç", "oku", "incele"),
+    "update": ("update", "edit", "change", "modify", "return", "complete", "mark", "güncelle",
+               "guncelle", "düzenle", "duzenle", "değiştir", "degistir", "iade", "tamamla",
+               "işaretle", "isaretle", "takip"),
+    "delete": ("delete", "remove", "cancel", "sil", "kaldır", "kaldir", "iptal"),
+}
+
+
+def requested(requirement: str, action: str) -> bool:
+    """İşlem gereksinimde isteniyor mu? Liste her zaman (kayıtlar görülsün)."""
+    if action == "list":
+        return True
+    text = str(requirement or "").lower()
+    words = re.findall(r"[a-zçğıöşü]+", text)
+    return any(w.startswith(k) for w in words for k in ACTION_WORDS.get(action, ()))
+
+
+def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
     data = _json(raw)
     if not data:
         return None
@@ -305,6 +328,8 @@ def parse_analysis(raw) -> Optional[dict]:
         if not isinstance(op, dict):
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
+        if requirement and not requested(requirement, action):
+            continue
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
             ops.append({"entity": entity, "action": action,
@@ -391,9 +416,18 @@ def feature_prompt(requirement: str, feat: dict, number: int, total: int, analys
 
 
 def _texts(value, limit: int = 4) -> list:
-    if isinstance(value, str):
+    """Metin listesi; model bazen sözlük yazıyor ({'endpoint': ..., 'status': 500}): değerleri
+    düz metne çevrilir."""
+    if isinstance(value, (str, dict)):
         value = [value]
-    return [" ".join(str(v).split())[:200] for v in value or [] if str(v).strip()][:limit]
+    out = []
+    for v in value or []:
+        if isinstance(v, dict):
+            v = " ".join(str(x) for x in v.values() if str(x).strip())
+        text = " ".join(str(v).split())[:200]
+        if text:
+            out.append(text)
+    return out[:limit]
 
 
 def review_prompt(requirement: str, plan: dict) -> str:
@@ -421,7 +455,7 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
     analysis = None
     for _ in range(TRIES):
         try:
-            analysis = parse_analysis(_ask(llm, analysis_prompt(requirement)))
+            analysis = parse_analysis(_ask(llm, analysis_prompt(requirement)), requirement)
         except Exception:  # noqa: BLE001
             analysis = None
         if analysis:
@@ -455,7 +489,8 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
         if not isinstance(op, dict):
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
-        if entity in analysis["entities"] and action in ACTIONS and (entity, action) not in have:
+        if entity in analysis["entities"] and action in ACTIONS and (entity, action) not in have \
+                and requested(requirement, action):
             have.add((entity, action))
             title = " ".join(str(op.get("title") or "").split())[:80] or f"{entity} {ACTION_LABEL[action]}"
             analysis["operations"].append({"entity": entity, "action": action, "title": title})

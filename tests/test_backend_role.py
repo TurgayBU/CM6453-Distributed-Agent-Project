@@ -73,6 +73,8 @@ if __name__ == "__main__":
     HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()
 '''
 
+GOOD_APP = role.ensure_cors(GOOD_APP)  # tarayıcının CORS ön kontrolü (do_OPTIONS)
+
 
 def fenced(code, text="Here is the backend:"):
     return f"{text}\n```python\n{code}\n```\nGood luck!"
@@ -509,3 +511,18 @@ def test_cevapsiz_kapanan_get_bilinen_sorun_diye_gonderilmez():
     result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(broken)), max_attempts=2)
     assert result["status"] == "failed"
     assert "cevap gelmedi" in " ".join(result.get("attempt_errors") or [result.get("error") or ""])
+
+
+def test_cors_on_kontrolu_yoksa_eklenir_ve_smoke_yakalar():
+    """Turgay'ın açtığı not uygulaması: tarayıcı JSON POST'tan önce OPTIONS yolladı, backend
+    501 döndü, sayfa 'Not eklenirken hata oluştu' dedi. Python testleri ön kontrol yapmıyordu."""
+    raw = GOOD_APP.split("    def do_OPTIONS")[0] + "    def _x" + GOOD_APP.split("    def do_OPTIONS")[1]
+    assert "do_OPTIONS" not in raw and role.compile_error(raw) is None
+    error = role.smoke_test(raw, role.parse_endpoints(raw))
+    assert error and "OPTIONS /api/books" in error and "501" in error
+    fixed = role.ensure_cors(raw)
+    assert "def do_OPTIONS" in fixed and role.smoke_test(fixed, role.parse_endpoints(fixed)) is None
+    assert role.ensure_cors(fixed) == fixed
+    # run, model unutsa da kodu ön kontrollü gönderir
+    result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(raw)))
+    assert result["status"] == "done" and "def do_OPTIONS" in result["files"]["backend/app.py"]
