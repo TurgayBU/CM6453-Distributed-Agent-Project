@@ -115,7 +115,9 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "Use urllib.request to make requests; import json if you parse JSON. "
         "Keep the table creation at the top of setUpClass: app.py creates its tables only "
         "when it is started directly, so without it every request fails with 'no such table'.",
-        "6. Include at least 3 test methods.",
+        "6. Include at least 3 test methods. Never call one test method from another (a test "
+        "returns None): put shared steps such as creating a record in a helper method whose "
+        "name does not start with test_ and that returns the created record.",
         "7. Include if __name__ == \"__main__\": unittest.main() at the end.",
         "8. Reply with exactly one ```python code block and nothing else.",
         "",
@@ -220,6 +222,22 @@ def server_lifecycle_problem(code: str) -> Optional[str]:
     return None
 
 
+TEST_CALL_RE = re.compile(r"\bself\.(test_\w+)\s*\(")
+
+
+def test_call_problem(code: str) -> Optional[str]:
+    """Bir test başka bir test metodunu çağırıyor mu? Tam denemede (not uygulaması) test_get_note
+    `_, note = self.test_create_note()` yaptı: test metotları None döndürür, 3 testin 2'si
+    'cannot unpack non-iterable NoneType' ile kaldı ve doğru backend suçlandı."""
+    m = TEST_CALL_RE.search(code or "")
+    if not m:
+        return None
+    return (f"bir test başka bir test metodunu çağırıyor (self.{m.group(1)}()): test metotları "
+            "hiçbir şey döndürmez (None). Kayıt oluşturmak için adı test_ ile başlamayan, "
+            "oluşan kaydı döndüren bir yardımcı metot yaz (ör. def create_note(self): "
+            "status, body = self.request(\"POST\", ...); return body) ve testlerde onu çağır")
+
+
 def validate(code: str, context: Optional[dict] = None,
              run_tests: bool = True) -> Validation:
     """Üretilen test kodunu kontrol eder. Kontroller ucuzdan pahalıya sıralıdır;
@@ -239,7 +257,7 @@ def validate(code: str, context: Optional[dict] = None,
     test_count = _count_test_cases(code)
     if test_count == 0:
         return Validation(False, "test_* ile başlayan test metodu bulunamadı")
-    problem = server_lifecycle_problem(code)
+    problem = server_lifecycle_problem(code) or test_call_problem(code)
     if problem:  # çalıştırmadan yakala: her denemede 30 sn beklenmesin
         return Validation(False, problem, details={"failure_kind": unittest_report.TEST_FILE_BROKEN})
 

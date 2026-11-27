@@ -625,3 +625,17 @@ def test_iskelet_tablolari_kendisi_de_kurar():
     assert "conn.executescript" in skeleton
     report = role.run_saved_tests(skeleton, NOTES_APP)
     assert report["failure_kind"] is None and report["passed"] == 1, report
+
+
+def test_test_icinden_test_cagrisi_reddedilir():
+    """Tam deneme (27 Kasım, 2. kısa koşu): test_get_note `_, note = self.test_create_note()`
+    yaptı; 3 testin 2'si 'cannot unpack non-iterable NoneType' ile kaldı."""
+    code = NOTES_TEST_NO_TABLES.replace(
+        "    def test_create_note(self):",
+        "    def test_get_note(self):\n        _, note = self.test_create_note()\n\n    def test_create_note(self):")
+    check = role.validate(code, {"files": {"backend/app.py": NOTES_APP}})
+    assert not check.ok and "self.test_create_note()" in check.reason and "yardımcı metot" in check.reason
+    assert "Never call one test method from another" in role.build_prompt({"title": "t"}, {})
+    # test_ ile başlamayan yardımcı serbest
+    assert role.test_call_problem("def create(self): ...\n    self.create()\n    self.testing_mode()") is None
+
