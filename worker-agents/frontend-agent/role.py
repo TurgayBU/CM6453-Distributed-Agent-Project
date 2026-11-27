@@ -213,6 +213,7 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         f"Project requirement:\n{requirement}" if requirement else "",
         f"Your task: {title}" + (f" - {description}" if description else ""),
         "",
+        *plan_parts.spec_block(context, CATEGORY),
     ]
     if endpoints:
         parts += [f"The backend agent already built a JSON REST API running at {base}. "

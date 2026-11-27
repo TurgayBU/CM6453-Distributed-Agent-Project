@@ -6,11 +6,22 @@ class LLMError(Exception):
 
 
 class OllamaClient:
-    def __init__(self, model, base_url="http://127.0.0.1:11434", timeout=120, think=None):
+    def __init__(self, model, base_url="http://127.0.0.1:11434", timeout=120, think=None,
+                 num_ctx=None):
         """think: False/True ise Ollama'ya "think" alanı gönderilir (qwen3.5 gibi
-        düşünen modeller için); None ise hiç gönderilmez."""
+        düşünen modeller için); None ise hiç gönderilmez.
+        num_ctx: bağlam uzunluğu (token). Verilmezse config.OLLAMA_NUM_CTX. Ollama'nın
+        varsayılanı 2048-4096; daha uzun prompt'un BAŞI sessizce kesilir (backend prompt'u:
+        gereksinim + kurallar + iskelet + önceki kod bunu aşıyordu, model kuralları görmüyordu)."""
         self.model = model
         self.think = think
+        if num_ctx is None:
+            try:
+                from shared import config
+                num_ctx = getattr(config, "OLLAMA_NUM_CTX", None)
+            except ImportError:
+                num_ctx = None
+        self.num_ctx = num_ctx
         self.base_url = base_url
         self.timeout = timeout
 
@@ -26,6 +37,8 @@ class OllamaClient:
         Kod üretirken False verilmeli; JSON zorlaması kodu bir JSON alanına
         sarıp bozar (Sprint 2 model testlerinde görüldü)."""
         payload = {"model": self.model, "prompt": prompt, "stream": False}
+        if self.num_ctx:
+            payload["options"] = {"num_ctx": int(self.num_ctx)}
         if json_mode:
             payload["format"] = "json"
         if self.think is not None:

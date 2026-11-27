@@ -149,6 +149,9 @@ def collect_files(conn, requirement_id: int) -> dict:
     plan = load_plan(conn, requirement_id)  # Sprint 5: parça parça yapımın planı
     if plan:
         files["plan.md"] = plan_markdown(plan)
+        for name, text in (plan.get("spec") or {}).items():  # Master'ın belge seti
+            if isinstance(text, str) and safe_path(f"docs/{name}") is not None:
+                files[f"docs/{name}"] = text
 
     if files:
         for path, content in review_reports(conn, requirement_id).items():

@@ -574,44 +574,39 @@ REVIEW = json.dumps({"missing": [{"entity": "notes", "action": "view", "title": 
 
 
 class LayeredLLM:
-    def __init__(self):
+    def __init__(self, analysis=None, review=None):
         self.prompts = []
+        self.analysis, self.review = analysis or ANALYSIS, review or REVIEW
 
     def generate(self, prompt, json_mode=True):
         self.prompts.append(prompt)
         if "Analyse the requirement" in prompt:
-            return ANALYSIS
+            return self.analysis
         if "Review the build plan" in prompt:
-            return REVIEW
-        name = prompt.split("Feature ")[1].split("\n")[0]
-        return json.dumps({"goal": f"amaç: {name}", "rules": ["title zorunlu"],
-                           "errors": ["olmayan id 404"], "ui": f"ekran: {name}",
-                           "acceptance": ["201 döner"]})
+            return self.review
+        raise AssertionError("beklenmeyen istek: " + prompt[:120])
 
 
-def test_katmanli_plan_analiz_parcalar_gozden_gecirme_detay():
+def test_katmanli_plan_analiz_parcalar_gozden_gecirme_belgeler():
     steps, llm = [], LayeredLLM()
     plan = build_plan.make_plan(llm, "Basit not uygulaması: not ekle, sil, ayrıntısını gör",
                                 on_step=steps.append)
-    assert plan["layered"]
+    assert plan["layered"] and len(llm.prompts) == 2          # analiz + gözden geçirme; gerisi kodla
     got = [(p["name"], [f"{e['method']} {e['path']}" for e in p["endpoints"]]) for p in plan["parts"]]
     # liste her zaman eklenir ve önce gelir; endpoint'ler kodla belirlenir; gözden geçirme ayrıntıyı ekledi
-    assert got == [("notes listeleme", ["GET /api/notes"]), ("Not ekle", ["POST /api/notes"]),
+    assert got == [("List notes", ["GET /api/notes"]), ("Not ekle", ["POST /api/notes"]),
                    ("Not ayrıntısı", ["GET /api/notes/<id>"]), ("Not sil", ["DELETE /api/notes/<id>"])]
     assert plan["parts"][1]["endpoints"][0]["body"] == ["title", "content"]
     assert plan["resources"] == {"notes": [{"name": "title", "type": "TEXT"}, {"name": "content", "type": "TEXT"}]}
-    assert plan["parts"][3]["goal"] == "amaç: 4 of 4: Not sil" and plan["parts"][3]["rules"] == ["title zorunlu"]
     assert [s.split(":")[0] for s in steps] == ["Plan 1/4 analiz", "Plan 2/4 parçalar", "Plan 3/4 gözden geçirme",
-                                                 *["Plan 4/4 detay"] * 4]
+                                                 "Plan 4/4 belgeler"]
     assert "eklendi: Not ayrıntısı" in steps[2]
-    # detay isteği önceki parçaları ve sabit endpoint'leri görür
-    last = llm.prompts[-1]
-    assert "Endpoints of this feature (fixed" in last and "- DELETE /api/notes/<id>" in last
-    assert "- Not ekle: POST /api/notes" in last
-    # ajanlara giden parça metni kuralları ve hata durumlarını içerir
+    # belge seti: sözleşme + 4 ajan belgesi
+    assert sorted(plan["spec"]) == ["00-contract.md", "01-database.md", "02-backend.md", "03-frontend.md",
+                                    "04-testing.md"]
+    # ajanlara giden parça metni sözleşmenin hata kimliklerini içerir
     text = plan_parts.part_text(plan["parts"][1])
-    assert "Rules and error cases:" in text and "olmayan id 404" in text
-    assert "Hata durumları:" in build_plan.plan_markdown(plan)
+    assert "Rules and error cases:" in text and "Title is required" in text
     assert plan_parts.incremental({"build_mode": "parca", "plan": plan})
 
 
@@ -640,3 +635,102 @@ def test_parca_modunda_iskelet_planin_endpointlerini_gosterir():
     skeleton = prompt.split("Start from this skeleton")[1]
     assert '"path": "/api/notes"' in skeleton and "books" not in skeleton
     assert "/api/books" in backend.build_prompt(TASK, ctx)       # tek seferde örnek aynı kaldı
+
+
+# ---------------------------------------------------------------- Master'ın belge seti
+LIBRARY = json.dumps({"app_name": "Library", "entities": [
+    {"name": "books", "singular": "book", "fields": [
+        {"name": "title", "type": "TEXT", "required": True, "max_length": 200},
+        {"name": "author", "type": "TEXT", "required": True}]},
+    {"name": "members", "singular": "member", "fields": [{"name": "name", "type": "TEXT", "required": True}]},
+    {"name": "loans", "singular": "loan", "fields": [
+        {"name": "book_id", "type": "INTEGER", "required": True},
+        {"name": "member_id", "type": "INTEGER", "required": True},
+        {"name": "returned", "type": "BOOLEAN", "required": False}]}],
+    "operations": [{"entity": "books", "action": "list", "title": "Search books", "ui": "Book list"},
+                   {"entity": "loans", "action": "create", "title": "Borrow a book"},
+                   {"entity": "loans", "action": "update", "title": "Return a book"},
+                   {"entity": "loans", "action": "list", "title": "Track loans"},
+                   {"entity": "loans", "action": "delete", "title": "istenmedi: atılır"}],
+    "rules": [{"entity": "loans", "action": "create", "rule": "A book that is on loan cannot be borrowed again",
+               "error": "Book is already on loan"},
+              {"entity": "books", "action": "delete", "rule": "işlem yok: atılır"}]})
+LIB_REQ = "Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin, kütüphaneci iadeleri takip etsin"
+
+
+def library_plan():
+    return build_plan.make_plan(LayeredLLM(LIBRARY, '{"missing": []}'), LIB_REQ)
+
+
+def test_belgeler_birbiriyle_tutarli():
+    import re
+    import sqlite3 as sq
+    plan = library_plan()
+    docs = plan["spec"]
+    contract = docs["00-contract.md"]
+    # kitap ve üye eklenebilmeli (ödünç bunlara bağlı); istenmeyen silme ve kural atıldı
+    names = [p["name"] for p in plan["parts"]]
+    assert names == ["Search books", "Add books", "List members", "Add members", "Track loans",
+                     "Borrow a book", "Return a book"]
+    assert "`DELETE /api" not in contract and "işlem yok" not in contract
+    # her belgede geçen E/H/U/P kimliği sözleşmede tanımlı
+    defined = set(re.findall(r"\*\*([EUPR]\d+)\*\*", contract)) | set(re.findall(r"^\| (H\d+) \|", contract, re.M))
+    for name, text in docs.items():
+        used = set(re.findall(r"\b([EHUPR]\d+)\b", text))
+        assert used <= defined, (name, used - defined)
+    # hata metinleri tek ve sözleşmeyle aynı
+    messages = re.findall(r"^\| H\d+ \| \d+ \| .* \| `([^`]+)` \|$", contract, re.M)
+    assert len(messages) == len(set(messages)) and "Book is already on loan" in messages
+    assert '`error == "Book does not exist"`' in docs["04-testing.md"]
+    # şema gerçekten çalışır, iki kez de çalışır; ödünç tablosu kitaba ve üyeye bağlı
+    sql = docs["01-database.md"].split("```sql")[1].split("```")[0]
+    with sq.connect(":memory:") as conn:
+        conn.executescript(sql)
+        conn.executescript(sql)
+        fks = {r[2] for r in conn.execute("PRAGMA foreign_key_list(loans)")}
+        assert fks == {"books", "members"}
+    # arama gereksinimde var: yalnızca kitap listesinde; kapsam dışı listesinde arama yok
+    assert "?q=" in contract and "#books-search" in docs["03-frontend.md"]
+    assert "search and filtering" not in contract and "pagination" in contract
+    # frontend ve testing aynı kimlikleri kullanır
+    assert "#loan-form" in docs["03-frontend.md"] and 'id="loan-book-id"' in docs["03-frontend.md"]
+    assert "test_E6_search" not in docs["04-testing.md"] and "test_E1_search" in docs["04-testing.md"]
+
+
+def test_ajanlar_kendi_belgelerini_alir(tmp_path):
+    plan = library_plan()
+    ctx = {"requirement": LIB_REQ, "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": SCHEMA}}
+    back = backend.build_prompt(TASK, ctx)
+    assert "<specification>" in back and "# 00 · Shared contract" in back and "# 02 · Backend agent" in back
+    assert "# 03 · Frontend agent" not in back
+    front = frontend.build_prompt({"title": "UI"}, ctx)
+    assert "# 03 · Frontend agent" in front and "# 02 · Backend agent" not in front
+    assert "# 04 · Testing agent" in testing.build_prompt({"title": "T"}, ctx)
+    assert "# 01 · Database agent" in database.build_prompt({"title": "DB"}, {**ctx, "files": {}})
+    # belge yoksa prompt değişmez
+    assert "<specification>" not in backend.build_prompt(TASK, {"files": {"database/schema.sql": SCHEMA}})
+    # belgeler projeye docs/ olarak yazılır
+    with sqlite3.connect(tmp_path / "x.db") as conn:
+        conn.executescript((ROOT / "worker-agents" / "database-agent" / "db" / "schema.sql").read_text())
+        conn.execute("INSERT INTO requirements (requirement_text) VALUES ('x')")
+        build_plan.save_plan(conn, 1, plan)
+        from project_writer import collect_files
+        files = collect_files(conn, 1)
+    assert "docs/00-contract.md" in files and "docs/04-testing.md" in files and "plan.md" in files
+
+
+def test_ollama_baglam_uzunlugu_gonderilir(monkeypatch):
+    import llm_client
+    sent = {}
+
+    class Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"response": "ok"}
+
+    monkeypatch.setattr(llm_client.requests, "post", lambda url, json, timeout: sent.update(json) or Resp())
+    llm_client.OllamaClient("m").generate("x")
+    assert sent["options"]["num_ctx"] >= 8192   # varsayılan 2048-4096 uzun prompt'un başını keser
+    llm_client.OllamaClient("m", num_ctx=4096).generate("x")
+    assert sent["options"]["num_ctx"] == 4096

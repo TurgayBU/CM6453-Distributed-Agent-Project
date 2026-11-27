@@ -23,6 +23,7 @@ if _COMMON not in sys.path:
     sys.path.insert(0, _COMMON)
 
 from plan_parts import FIELD_TYPES, METHODS, endpoint_key, ident, normalize_path  # noqa: E402
+import spec_docs  # noqa: E402
 
 MAX_PARTS = 5
 TRIES = 2
@@ -260,22 +261,33 @@ MAX_FEATURES = 8
 def analysis_prompt(requirement: str) -> str:
     return "\n".join([
         "You are the Master agent of a software team. Analyse the requirement below before "
-        "anything is built.",
+        "anything is built. The team builds a small web app: a JSON REST API, a SQLite database "
+        "and one HTML page.",
         "",
         f"Project requirement:\n{requirement}",
         "",
-        "1. entities: the kinds of records the application stores (plural lowercase English "
-        "table names, e.g. notes, books, members) with their fields (without id). "
-        f"Field type is one of {', '.join(FIELD_TYPES)}.",
-        "2. operations: what the users must be able to do, each written as ONE of these actions "
-        f"on an entity: {', '.join(ACTIONS)}. Express domain actions this way, e.g. borrowing "
-        "a book = create on loans, returning it = update on loans, searching books = list on books.",
-        "3. Only what the requirement asks for. Always include list for every entity.",
-        "4. title: a short name for the operation in the language of the requirement.",
+        "1. app_name: a short English name for the app.",
+        "2. entities: the kinds of records the app stores, as plural lowercase English table "
+        "names (notes, books, members) with singular (note, book, member) and fields (without id "
+        f"and created_at). type is one of {', '.join(FIELD_TYPES)}. required: true if a record "
+        "makes no sense without it. max_length for TEXT fields (e.g. 200 for a title, 2000 for a "
+        "long text). A link to another table is a field named <singular>_id (e.g. book_id).",
+        "3. operations: what the users must be able to do, each written as ONE action on an "
+        f"entity: {', '.join(ACTIONS)}. Express domain actions this way: borrowing a book = create "
+        "on loans, returning it = update on loans, searching books = list on books. title: a short "
+        "English name. ui: one short sentence about this part of the page.",
+        "4. rules: business rules the requirement states or clearly implies, beyond simple field "
+        "checks (e.g. a book that is on loan cannot be borrowed again). Usually an empty list. "
+        "error: the English error message shown to the user.",
+        "5. Only what the requirement asks for. Always include list for every entity. Do NOT add "
+        "users, login, permissions, pagination, search or anything else that is not asked for.",
         "Reply with JSON only:",
-        '{"entities": [{"name": "notes", "fields": [{"name": "title", "type": "TEXT"}]}], '
-        '"operations": [{"entity": "notes", "action": "list", "title": "Notları listele"}, '
-        '{"entity": "notes", "action": "create", "title": "Not ekle"}]}',
+        '{"app_name": "Notes", "entities": [{"name": "notes", "singular": "note", "fields": ['
+        '{"name": "title", "type": "TEXT", "required": true, "max_length": 200}, '
+        '{"name": "content", "type": "TEXT", "required": false, "max_length": 2000}]}], '
+        '"operations": [{"entity": "notes", "action": "list", "title": "List notes", '
+        '"ui": "The notes, newest first"}, {"entity": "notes", "action": "create", "title": '
+        '"Add a note", "ui": "A form with title and content"}], "rules": []}',
     ])
 
 
@@ -306,7 +318,7 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
     data = _json(raw)
     if not data:
         return None
-    entities = {}
+    entities, singulars = {}, {}
     for ent in data.get("entities") or []:
         if not isinstance(ent, dict):
             continue
@@ -320,9 +332,21 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
                 continue
             fname = ident(f.get("name"))
             kind = str(f.get("type") or "TEXT").upper().split("(")[0].strip()
-            if fname and fname != "id" and fname not in {x["name"] for x in fields}:
-                fields.append({"name": fname, "type": kind if kind in FIELD_TYPES else "TEXT"})
+            if fname and fname not in ("id", "created_at") and fname not in {x["name"] for x in fields}:
+                field = {"name": fname, "type": kind if kind in FIELD_TYPES else "TEXT"}
+                if "required" in f:
+                    field["required"] = f.get("required") not in (False, "false", "no", 0)
+                try:
+                    length = int(f.get("max_length"))
+                    if field["type"] == "TEXT" and 1 <= length <= 10000:
+                        field["max_length"] = length
+                except (TypeError, ValueError):
+                    pass
+                fields.append(field)
         entities[name] = fields
+        sing = ident(ent.get("singular"))
+        if sing and sing != name:
+            singulars[name] = sing
     ops = []
     for op in data.get("operations") or []:
         if not isinstance(op, dict):
@@ -333,15 +357,36 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
             ops.append({"entity": entity, "action": action,
-                        "title": title or f"{entity} {ACTION_LABEL[action]}"})
+                        "title": title or f"{entity} {ACTION_LABEL[action]}",
+                        "ui": " ".join(str(op.get("ui") or "").split())[:200]})
     if not entities or not ops:
         return None
     for entity in entities:  # her varlığın bir liste işlemi olmalı (kayıtlar görülsün)
         if not any(o["entity"] == entity for o in ops):
             continue
         if (entity, "list") not in {(o["entity"], o["action"]) for o in ops}:
-            ops.append({"entity": entity, "action": "list", "title": f"{entity} {ACTION_LABEL['list']}"})
-    return {"entities": entities, "operations": ops}
+            ops.append({"entity": entity, "action": "list", "title": f"List {entity.replace('_', ' ')}",
+                        "ui": ""})
+    used = {o["entity"] for o in ops}
+    for e in list(used):  # bağlanılan tablo da kalır (loans.member_id → members)
+        for f in entities.get(e, []):
+            m = re.fullmatch(r"(\w+)_id", f["name"])
+            if m:
+                used |= {x for x in entities if singulars.get(x) == m.group(1) or x in (m.group(1) + "s", m.group(1))}
+    entities = {e: f for e, f in entities.items() if e in used}
+    have = {(o["entity"], o["action"]) for o in ops}
+    rules = []
+    for r in data.get("rules") or []:
+        if not isinstance(r, dict):
+            continue
+        entity, action = ident(r.get("entity")), str(r.get("action") or "").lower().strip()
+        text = " ".join(str(r.get("rule") or "").split())[:200]
+        if (entity, action) in have and action != "list" and text:
+            rules.append({"entity": entity, "action": action, "rule": text,
+                          "error": " ".join(str(r.get("error") or "Not allowed").split())[:120]})
+    app = " ".join(str(data.get("app_name") or "").split())[:40]
+    return {"entities": entities, "operations": ops, "rules": rules[:5], "app_name": app,
+            "singulars": singulars}
 
 
 def features_from(analysis: dict, max_features: int = MAX_FEATURES) -> list:
@@ -387,34 +432,6 @@ def features_from(analysis: dict, max_features: int = MAX_FEATURES) -> list:
     return feats
 
 
-def feature_prompt(requirement: str, feat: dict, number: int, total: int, analysis: dict,
-                   done: list) -> str:
-    fields = ", ".join(f"{f['name']} {f['type']}" for f in analysis["entities"].get(feat["resource"], []))
-    return "\n".join([
-        "You are the Master agent of a software team. Describe ONE feature in detail so that the "
-        "backend, frontend and testing agents can build and check it.",
-        "",
-        f"Project requirement:\n{requirement}",
-        "",
-        f"Feature {number} of {total}: {feat['name']}",
-        f"Table {feat['resource']}: id INTEGER, {fields}",
-        "Endpoints of this feature (fixed, do not change them):",
-        *[f"- {ep['method']} {ep['path']}" + (f" (JSON body: {', '.join(ep['body'])})" if ep.get('body') else "")
-          for ep in feat["endpoints"]],
-        *(["Features before this one:", *[f"- {d}" for d in done]] if done else []),
-        "",
-        "Write:",
-        "- goal: one sentence, what the user can do after this feature.",
-        "- rules: validation rules of the request (which fields are required, allowed values).",
-        "- errors: error cases with their HTTP status (missing field 400, unknown id 404 ...).",
-        "- ui: one sentence describing the part of the web page for this feature.",
-        "- acceptance: 2 or 3 short checks with status codes that prove the feature works.",
-        "Reply with JSON only:",
-        '{"goal": "...", "rules": ["title is required"], "errors": ["POST without title returns 400"], '
-        '"ui": "...", "acceptance": ["POST /api/notes with a title returns 201 and the new id"]}',
-    ])
-
-
 def _texts(value, limit: int = 4) -> list:
     """Metin listesi; model bazen sözlük yazıyor ({'endpoint': ..., 'status': 500}): değerleri
     düz metne çevrilir."""
@@ -449,9 +466,10 @@ def review_prompt(requirement: str, plan: dict) -> str:
 
 
 def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Optional[dict]:
-    """Katmanlı plan: (1) analiz: varlıklar, alanlar, işlemler; (2) parçalar ve endpoint'leri
-    kodla; (3) her parça ayrı istekle detaylandırılır; (4) Master planı gereksinime göre
-    gözden geçirir, eksik işlem varsa eklenir. Analiz çıkmazsa None."""
+    """Katmanlı plan: (1) analiz: tablolar, alanlar, işlemler, iş kuralları (modelin tek kısa
+    cevabı, kodla doğrulanır); (2) parçalar ve endpoint'leri kodla; (3) Master planı gereksinime
+    göre gözden geçirir, eksik işlem varsa eklenir; (4) belge seti (ortak sözleşme + database,
+    backend, frontend, testing belgeleri) analizden kodla yazılır. Analiz çıkmazsa None."""
     analysis = None
     for _ in range(TRIES):
         try:
@@ -462,6 +480,22 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
             break
     if not analysis:
         return None
+    # Başka tablonun bağlandığı tabloya kayıt eklenebilmeli: ödünç (loans.book_id) için kitap
+    # eklenemiyorsa uygulama kullanılamaz. Gereksinim söylemese de 'ekle' işlemi eklenir.
+    have = {(o["entity"], o["action"]) for o in analysis["operations"]}
+    for entity, fields in analysis["entities"].items():
+        if (entity, "create") not in have:
+            continue
+        for f in fields:
+            m = re.fullmatch(r"(\w+)_id", f["name"])
+            target = next((e for e in analysis["entities"]
+                           if m and (analysis["singulars"].get(e) == m.group(1) or e in (m.group(1) + "s", m.group(1)))), None)
+            for action in ("list", "create"):
+                if target and (target, action) not in have:
+                    have.add((target, action))
+                    analysis["operations"].append({
+                        "entity": target, "action": action, "ui": "",
+                        "title": f"{'List' if action == 'list' else 'Add'} {target.replace('_', ' ')}"})
     say("Plan 1/4 analiz: " + "; ".join(
         f"{e} ({', '.join(f['name'] for f in fs) or '-'})" for e, fs in analysis["entities"].items())
         + " · işlemler: " + ", ".join(o["title"] for o in analysis["operations"]))
@@ -500,25 +534,31 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
     say(f"Plan 2/4 parçalar: {len(plan['parts'])} — " + ", ".join(p["name"] for p in plan["parts"]))
     say("Plan 3/4 gözden geçirme: " + (f"eksik bulundu, eklendi: {', '.join(added)}" if added
                                        else "eksik işlem yok"))
-    done = []
-    for part in plan["parts"]:
-        detail = None
-        for _ in range(TRIES):
-            try:
-                detail = _json(_ask(llm, feature_prompt(requirement, part, part["no"], len(plan["parts"]),
-                                                        analysis, done)))
-            except Exception:  # noqa: BLE001
-                detail = None
-            if detail:
-                break
-        detail = detail or {}
-        part["goal"] = " ".join(str(detail.get("goal") or "").split())[:200]
-        part["rules"] = _texts(detail.get("rules"))
-        part["errors"] = _texts(detail.get("errors"))
-        part["ui"] = " ".join(str(detail.get("ui") or "").split())[:240]
-        part["acceptance"] = _texts(detail.get("acceptance"))
-        done.append(f"{part['name']}: " + ", ".join(f"{e['method']} {e['path']}" for e in part["endpoints"]))
-        say(f"Plan 4/4 detay: {part['no']}. {part['name']}" + ("" if detail else " (detay alınamadı)"))
+    # 4. belgeler: sözleşme + ajan belgeleri kodla yazılır (her seferinde tutarlı)
+    feats = features_from(analysis)
+    contract = spec_docs.build_contract(analysis, feats, requirement)
+    docs = spec_docs.render_docs(contract)
+    plan["spec"] = docs
+    plan["app_name"] = contract["app_name"]
+    errors = {e["id"]: e for e in contract["errors"]}
+    for part, row in zip(plan["parts"], contract["parts"]):
+        eps = [e for e in contract["endpoints"] if e["id"] in row["endpoints"]]
+        part["id"] = row["id"]
+        part["ui"] = row["ui"]
+        part["errors"] = [f"{errors[h]['id']}: {errors[h]['when']} -> {errors[h]['status']} "
+                          f"\"{errors[h]['message']}\"" for ep in eps for h in ep["errors"]
+                          if errors[h]["status"] != 500][:8]
+        part["acceptance"] = [f"{ep['id']} {ep['method']} {ep['path']} -> {ep['ok']}" for ep in eps]
+        part["rules"] = [f"{r['id']}: {r['rule']}" for r in contract["rules"]
+                         if r["entity"] == part["resource"] and r["action"] in part["actions"]]
+        for ep in part["endpoints"]:
+            ent = analysis["entities"][part["resource"]]
+            if ep["method"] in ("POST", "PUT"):
+                ep["body"] = [f["name"] for f in ent]
+    plan["resources"] = {e["name"]: [{"name": f["name"], "type": f["type"]} for f in e["fields"]]
+                         for e in contract["entities"]}
+    say(f"Plan 4/4 belgeler: {', '.join(docs)} ({len(contract['endpoints'])} endpoint, "
+        f"{len(contract['errors'])} hata kodu, {len(contract['rules'])} iş kuralı)")
     return plan
 
 
@@ -578,6 +618,8 @@ def make_plan(llm, requirement: str, max_parts: int = MAX_PARTS,
 
 def plan_markdown(plan: dict) -> str:
     lines = ["# Yapım planı (parça parça)", "", f"Gereksinim: {plan.get('requirement', '')}", ""]
+    if plan.get("spec"):
+        lines += ["Ajanların uyduğu belgeler: " + ", ".join(f"[`{n}`](docs/{n})" for n in plan["spec"]), ""]
     if plan.get("resources"):
         lines += ["## Tablolar", ""]
         for name, fields in plan["resources"].items():
