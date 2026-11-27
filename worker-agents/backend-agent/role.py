@@ -40,6 +40,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
+import plan_parts  # noqa: E402
 from codegen import (  # noqa: E402
     calls_builtin, compile_error, defines_method, extract_code, has_main_guard, import_check,
     non_stdlib_imports,
@@ -142,7 +143,7 @@ def _schema(context: dict) -> str:
 
 
 def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None,
-                 previous_code: Optional[str] = None) -> str:
+                 previous_code: Optional[str] = None, focus: Optional[str] = None) -> str:
     """Modele gidecek talimat. Modeller İngilizce talimata daha iyi uyduğu için
     talimat İngilizce; gereksinim ve görev metni olduğu gibi eklenir."""
     context = context or {}
@@ -168,7 +169,7 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
             (f"Write endpoints for EVERY table above ({', '.join(tables)}): at least "
              "GET /api/<table> (list) and POST /api/<table> (create), plus GET/PUT/DELETE "
              "/api/<table>/<id> where it makes sense. The frontend will call all of them."
-             if tables else ""),
+             if tables and not focus else ""),
             "",
         ]
     parts += [
@@ -197,6 +198,16 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         'if __name__ == "__main__":.',
         "7. Reply with exactly one ```python code block and nothing else.",
     ]
+    if focus:
+        # Parça parça yapım: bu adımda yalnızca bir parça; önceki parçalar çalışıyor
+        parts += ["", focus]
+        if previous_code and not previous_error:
+            parts += ["", "Current code (the earlier features are finished and tested):",
+                      "```python", previous_code.strip()[:16000], "```",
+                      "Add ONLY the new feature to this code. Keep every existing endpoint, "
+                      "ENDPOINTS entry and function exactly as it is; add the new endpoints to "
+                      "ENDPOINTS and route them in the do_* methods. Send the complete file."]
+            return "\n".join(p for p in parts if p is not None)
     parts += ["", "Start from this skeleton and complete it:", "```python", SKELETON.strip(), "```"]
     revision_files = context.get("revision_files") or {}
     if isinstance(revision_files, dict) and revision_files:
@@ -557,6 +568,8 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
         {"status": "done" | "failed", "files": {"backend/app.py": "..."},
          "endpoints": [...], "attempts": n, "error": "...", "summary": "..."}
     """
+    if plan_parts.incremental(context):
+        return run_parts(task, context, llm, on_attempt=on_attempt)
     previous_error = None
     code = ""
     previous_code = None
@@ -628,6 +641,114 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli kod üretilemedi; son sebep: {previous_error}",
             "attempt_errors": reasons, "summary": ""}
+
+
+def part_focus(context: dict, part: dict, total: int) -> str:
+    wanted = plan_parts.planned_endpoints(context, upto=part.get("no"))
+    return "\n".join([
+        f"This project is built feature by feature. Now build feature {part.get('no')} of {total}.",
+        plan_parts.part_text(part),
+        "",
+        "After this step ENDPOINTS must contain exactly these endpoints (earlier features + this one):",
+        *[f"- {m} {p}" for m, p in wanted],
+        "Do NOT add endpoints of later features yet; they are built in the next steps.",
+    ])
+
+
+def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3,
+              on_attempt: Optional[Any] = None) -> dict:
+    """Parça parça yapım (Sprint 5): her parçada model yalnızca o parçanın endpoint'lerini
+    mevcut koda ekler. Eklenen kod hemen denenir (derleme, import, sunucuyu gerçekten
+    başlatıp bütün endpoint'leri deneme) ve planın o ana kadarki bütün endpoint'leri hâlâ
+    yerinde mi diye bakılır. Geçmeyen parça, önceki parçalar bozulmadan yalnızca kendisi
+    düzeltilir; düzelmezse son çalışan kod korunur ve parça 'bilinen sorun' olarak raporlanır."""
+    parts = plan_parts.parts(context)
+    total = len(parts)
+    code = None            # son kabul edilen (bütün kontrollerden geçen) kod
+    endpoints = []
+    reasons, log, known = [], [], []
+    attempts = 0
+    for part in parts:
+        if not plan_parts.part_endpoints(part):
+            log.append({"no": part.get("no"), "name": part.get("name"), "status": "ekran",
+                        "attempts": 0})
+            continue
+        wanted = plan_parts.planned_endpoints(context, upto=part.get("no"))
+        focus = part_focus(context, part, total)
+        previous_error, attempt_code = None, None
+        accepted = False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            base = attempt_code if previous_error and attempt_code else code
+            try:
+                raw = _generate(llm, build_prompt(task, context, previous_error, base, focus=focus))
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                previous_error = f"LLM çağrısı başarısız: {exc}"
+                break
+            new = extract_code(raw)
+            check = validate(new, context)
+            problem = None if check.ok else check.reason
+            if problem is None:
+                missing = plan_parts.missing_endpoints(check.details["endpoints"], wanted)
+                lost = [f"{m} {p}" for m, p in map(plan_parts.endpoint_key, endpoints)
+                        if (m, p) not in {plan_parts.endpoint_key(e) for e in check.details["endpoints"]}]
+                if lost:
+                    problem = ("önceki parçaların endpoint'leri silinmiş: " + ", ".join(lost) +
+                               ". Mevcut kodu koru, yalnızca yeni parçayı ekle")
+                elif missing:
+                    problem = ("bu parçanın endpoint'leri ENDPOINTS'te yok: " + ", ".join(missing) +
+                               ". ENDPOINTS'e ekle ve do_* metotlarında karşıla")
+            if problem is None:
+                code, endpoints, accepted = new, check.details["endpoints"], True
+                log.append({"no": part.get("no"), "name": part.get("name"), "status": "tamam",
+                            "attempts": attempt})
+                break
+            reasons.append(f"{part.get('no')}. parça ({part.get('name')}), {attempt}. deneme: {problem}")
+            if on_attempt:
+                on_attempt(attempts, problem)
+            previous_error = problem
+            attempt_code = new if new and new.strip() else attempt_code
+        if not accepted:
+            known.append(f"{part.get('no')}. parça ({part.get('name')}) eklenemedi: {previous_error}")
+            log.append({"no": part.get("no"), "name": part.get("name"), "status": "eksik",
+                        "attempts": tries_per_part})
+    if code is None:
+        return {"status": "failed", "files": {}, "endpoints": [], "attempts": attempts,
+                "error": "parça parça yapımda hiçbir parça çalışır hale gelmedi; son sebep: "
+                         + (known[-1] if known else "plan boş"),
+                "attempt_errors": reasons, "parts": log, "summary": ""}
+    # Kod incelemesinin otomatik kuralları bütün dosyaya bir kez (S4-04 ile uyum)
+    issues = self_review(code)
+    if issues:
+        attempts += 1
+        error = "kod incelemesinin otomatik kontrolleri ciddi sorun buldu, düzelt: " + "; ".join(issues)
+        try:
+            fixed = extract_code(_generate(llm, build_prompt(task, context, error, code)))
+            check = validate(fixed, context)
+            keys = {plan_parts.endpoint_key(e) for e in endpoints}
+            if check.ok and keys <= {plan_parts.endpoint_key(e) for e in check.details["endpoints"]}:
+                code, endpoints = fixed, check.details["endpoints"]
+            else:
+                reasons.append(f"inceleme düzeltmesi: {check.reason or 'endpoint kayboldu'}")
+        except Exception as exc:  # noqa: BLE001
+            reasons.append(f"inceleme düzeltmesi: LLM çağrısı başarısız: {exc}")
+    tables = schema_tables(_schema(context))
+    used = [t for t in tables if re.search(rf"\b{re.escape(t)}\b", code, re.IGNORECASE)]
+    done = sum(1 for p in log if p["status"] == "tamam")
+    with_eps = sum(1 for p in log if p["status"] != "ekran")
+    return {
+        "status": "done",
+        "files": {OUTPUT_FILE: code},
+        "endpoints": endpoints,
+        "attempts": attempts,
+        "error": "",
+        "parts": log,
+        "build_mode": "parca",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"{len(endpoints)} endpoint, tablolar: {', '.join(used) or '-'} · parça parça: "
+                   f"{done}/{with_eps} parça" + (f" (eksik: {len(known)})" if known else ""),
+    }
 
 
 def main(argv=None) -> int:

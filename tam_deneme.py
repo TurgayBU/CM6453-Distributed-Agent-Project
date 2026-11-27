@@ -4,6 +4,7 @@ Tam deneme: ekip modunun bütün yapımını tek bilgisayarda, gerçek modellerl
     python3 tam_deneme.py                      # 3 ekip arkadaşı, yüklü modellerden farklı olanlar
     python3 tam_deneme.py --kisi 2 --model qwen2.5-coder:7b
     python3 tam_deneme.py --gereksinim "Basit bir not uygulaması: not ekle, listele, sil"
+    python3 tam_deneme.py --parca              # parça parça yapım (Sprint 5): önce plan.md
 
 Ne yapar:
 1. Ayrı bir veritabanı ve klasörle (projects/tam_deneme/<zaman>/) paneli ekip modunda açar
@@ -100,6 +101,9 @@ def main(argv=None) -> int:
     ap.add_argument("--gereksinim", default=DEFAULT_REQUIREMENT)
     ap.add_argument("--port", type=int, default=8010)
     ap.add_argument("--sure", type=int, default=75, help="En fazla kaç dakika beklensin")
+    ap.add_argument("--parca", action="store_true",
+                    help="Parça parça yapım: Master önce plan.md hazırlar, ajanlar dosyalarını "
+                         "parça parça büyütür (varsayılan: tek seferde)")
     args = ap.parse_args(argv)
 
     import pool_worker
@@ -146,14 +150,21 @@ def main(argv=None) -> int:
 
     report = [f"# Tam deneme {stamp}", "", f"- Gereksinim: {args.gereksinim}",
               f"- Ekip: " + ", ".join(f"{w.name} ({w.model})" for w in workers),
-              f"- Master modeli: {config.MASTER_MODEL}", ""]
+              f"- Master modeli: {config.MASTER_MODEL}",
+              f"- Yapım biçimi: {'parça parça' if args.parca else 'tek seferde'}", ""]
     started = time.time()
     try:
         say(f"Gereksinim çalıştırılıyor (Ollama): {args.gereksinim}")
-        info = center.run(args.gereksinim, "ollama")
+        info = center.run(args.gereksinim, "ollama", "parca" if args.parca else "tek")
         req_id = info["requirement_id"]
         say(f"Master {len(info['routes'])} adıma böldü ({info['duration_ms'] / 1000:.0f} sn)")
-        report.append(f"- Görev bölme: {len(info['routes'])} adım, {info['duration_ms'] / 1000:.0f} sn")
+        report.append(f"- Görev bölme: {len(info['routes'])} adım, {info['duration_ms'] / 1000:.0f} sn"
+                      + (" (plan dahil)" if info.get("plan_parts") else ""))
+        if info.get("plan_parts"):
+            report.append(f"- Plan: {len(info['plan_parts'])} parça — " + ", ".join(info["plan_parts"]))
+            say("Plan: " + ", ".join(info["plan_parts"]))
+        elif args.parca:
+            report.append("- Plan çıkarılamadı: tek seferde yapıldı")
 
         last = {}
         progress = None
@@ -222,6 +233,9 @@ def main(argv=None) -> int:
                 line = f"testler çalıştırılamadı: {exc}"
             report.append(f"- {line}")
             say(line)
+        plan_md = project / "plan.md"
+        if plan_md.is_file():
+            report += ["", "## Plan (plan.md)", "", *plan_md.read_text(encoding="utf-8").splitlines()[2:60]]
         integ = project / "integration" / "report.md"
         if integ.is_file():
             report += ["", "## Integration raporu (ilk satırlar)", "", *integ.read_text(encoding="utf-8").splitlines()[:25]]

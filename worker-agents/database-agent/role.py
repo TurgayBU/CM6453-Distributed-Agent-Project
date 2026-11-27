@@ -25,6 +25,7 @@ COMMON = ROOT / "worker-agents" / "common"
 sys.path.insert(0, str(COMMON))
 
 from codegen import extract_code  # noqa: E402
+import plan_parts  # noqa: E402
 
 
 @dataclass
@@ -89,6 +90,16 @@ Rules:
             "\nThis is the first database task of the project: create every table "
             "the requirement needs with CREATE TABLE IF NOT EXISTS. The backend agent "
             "will build its API on these tables.\n"
+        )
+
+    plan_tables = plan_parts.tables_text(context)
+    if plan_tables:
+        # Parça parça yapım: Master'ın planı tabloları ve alanları belirledi; bütün parçalar
+        # bu tablolar üzerinde çalışacak, o yüzden şema bir kez ve eksiksiz kurulur
+        prompt += (
+            "\nThe project plan defines these tables and columns. Create exactly these tables "
+            "(add id INTEGER PRIMARY KEY AUTOINCREMENT and, if useful, created_at; keep the "
+            "table and column names exactly as written):\n" + plan_tables + "\n"
         )
 
     if previous_error:
@@ -231,6 +242,16 @@ def validate(code: str, context: Optional[dict] = None) -> Validation:
         return Validation(
             False,
             f"Final schema cannot be run twice: {exc}",
+        )
+
+    planned = list(plan_parts.resources(context))
+    lowered = {t.lower() for t in all_tables}
+    missing = [t for t in planned if t.lower() not in lowered]
+    if missing:
+        return Validation(
+            False,
+            "The plan's tables are missing: " + ", ".join(missing)
+            + ". Create them with exactly these names",
         )
 
     tables = re.findall(

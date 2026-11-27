@@ -12,6 +12,7 @@ Her TASK_RESULT geldiğinde (ControlCenter) o gereksinimin klasörü güncelleni
         testing/test_app.py
         integration/report.md    S4-02: dosyalar birbirine uyuyor mu (uyumsuzluk varsa da yazılır)
         review/<adım>.md         S4-04: kod incelemesi raporları (güvenlik, hata yönetimi)
+        plan.md                  Sprint 5: parça parça yapımda Master'ın planı
 
     collect_files(conn, requirement_id) -> {"yol": "içerik"}   (veritabanındaki son sonuçlardan)
     write_project(conn, requirement_id, root) -> dict | None    (dosya yoksa None)
@@ -26,6 +27,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
+from build_plan import load_plan, plan_markdown
 from code_review import review_reports
 from progress import PIPELINE, requirement_progress
 
@@ -141,6 +143,10 @@ def collect_files(conn, requirement_id: int) -> dict:
     if records:
         report = 'integration/report.md'
         files[report] = files.get(report, '# Integration report\n') + report_section(records)
+
+    plan = load_plan(conn, requirement_id)  # Sprint 5: parça parça yapımın planı
+    if plan:
+        files["plan.md"] = plan_markdown(plan)
 
     if files:
         for path, content in review_reports(conn, requirement_id).items():
