@@ -155,7 +155,23 @@ def main(argv=None) -> int:
     started = time.time()
     try:
         say(f"Gereksinim çalıştırılıyor (Ollama): {args.gereksinim}")
-        info = center.run(args.gereksinim, "ollama", "parca" if args.parca else "tek")
+        say(f"Master ({config.MASTER_MODEL}) görevleri bölüyor" + (" ve planı hazırlıyor" if args.parca else "")
+            + "; 1-2 dakika sürebilir")
+        # Master'ın adımlarını (Plan 1/4 analiz, 2/4 parçalar ...) çalışırken terminale yaz
+        watching = threading.Event()
+
+        def watch_master():
+            last = max([e["id"] for e in center.events.since(0)] or [0])
+            while not watching.wait(1):
+                for e in center.events.since(last):
+                    last = max(last, e["id"])
+                    if e["kind"] == "run" and (e["message"].startswith("Plan") or "bölündü" in e["message"]):
+                        say("  Master: " + e["message"][:200])
+        threading.Thread(target=watch_master, daemon=True).start()
+        try:
+            info = center.run(args.gereksinim, "ollama", "parca" if args.parca else "tek")
+        finally:
+            watching.set()
         req_id = info["requirement_id"]
         say(f"Master {len(info['routes'])} adıma böldü ({info['duration_ms'] / 1000:.0f} sn)")
         report.append(f"- Görev bölme: {len(info['routes'])} adım, {info['duration_ms'] / 1000:.0f} sn"
