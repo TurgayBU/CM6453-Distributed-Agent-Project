@@ -580,7 +580,7 @@ class LayeredLLM:
 
     def generate(self, prompt, json_mode=True):
         self.prompts.append(prompt)
-        if "Analyse the requirement" in prompt:
+        if "Analyse ONLY the requirement" in prompt:
             return self.analysis
         if "Review the build plan" in prompt:
             return self.review
@@ -734,3 +734,21 @@ def test_ollama_baglam_uzunlugu_gonderilir(monkeypatch):
     assert sent["options"]["num_ctx"] >= 8192   # varsayılan 2048-4096 uzun prompt'un başını keser
     llm_client.OllamaClient("m", num_ctx=4096).generate("x")
     assert sent["options"]["num_ctx"] == 4096
+
+
+def test_gereksinimde_olmayan_tablo_ve_kural_atilir():
+    """Master ölçümü (27 Kasım): qwen3.5 not uygulamasına books/members ekledi (prompt'taki
+    örneği kopyaladı), qwen2.5-coder yapılacaklar listesine notes yazdı."""
+    req = "Basit bir not uygulaması: not ekle, listele, sil"
+    raw = json.dumps({"entities": [{"name": "notes", "source": "not", "fields": [{"name": "title"}]},
+                                   {"name": "books", "source": "kitap", "fields": [{"name": "title"}]}],
+                      "operations": [{"entity": "notes", "action": "create"}, {"entity": "books", "action": "create"}],
+                      "rules": [{"entity": "notes", "action": "create", "rule": "x", "source": "aynı saate"}]})
+    got = build_plan.parse_analysis(raw, req)
+    assert list(got["entities"]) == ["notes"] and got["rules"] == []
+    assert build_plan.from_requirement("randevusunu", "randevu alabilsin") is True     # Türkçe ek
+    assert build_plan.from_requirement(None, req) is None                             # yazılmamış: tutulur
+    prompt = build_plan.analysis_prompt(req)
+    assert '"name": "<plural table>"' in prompt and "notes" not in prompt and "books" not in prompt
+    assert build_plan.requested("müşteri randevu alabilsin", "create")
+    assert not build_plan.requested("Search books", "create")
