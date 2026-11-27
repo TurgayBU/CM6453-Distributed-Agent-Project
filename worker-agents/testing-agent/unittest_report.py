@@ -141,6 +141,25 @@ def broken_reason(output: str, returncode: int, report: dict) -> str:
     return f"test dosyası çalıştırılamadı: {error or _last_line(output) or f'çıkış kodu {returncode}'}"
 
 
+_CREATE_TABLES = ("import sqlite3, app\n"
+                  "schema = getattr(app, 'SCHEMA', None)\n"
+                  "if isinstance(schema, str) and schema.strip():\n"
+                  "    with sqlite3.connect(getattr(app, 'DB', 'app.db')) as conn:\n"
+                  "        conn.executescript(schema)\n")
+
+
+def _create_tables(cwd: str, env: dict) -> None:
+    """Backend tablolarını yalnızca doğrudan başlatılınca (__main__) kurar; testler ise app'i
+    import eder. Tam denemede (not uygulaması) testler tabloyu kurmadığı için her istek
+    'no such table' ile 500 döndü ve doğru backend 0/3 test geçti. Uygulama nasıl
+    çalışıyorsa (run.py → app.py) testler de öyle, tablolar kurulmuş halde çalışsın."""
+    try:
+        subprocess.run([sys.executable, "-c", _CREATE_TABLES], cwd=cwd, capture_output=True,
+                       timeout=10, env=env, stdin=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError):
+        pass  # tablolar kurulamazsa testler zaten hatayı gösterir
+
+
 def run_unittest(test_code: str, app_code: str, timeout: float = 30) -> dict:
     """Test dosyasını app.py ile birlikte geçici bir klasörde çalıştırır ve raporlar.
 
@@ -153,6 +172,7 @@ def run_unittest(test_code: str, app_code: str, timeout: float = 30) -> dict:
         tmp_path = Path(tmp)
         (tmp_path / "app.py").write_text(app_code, encoding="utf-8")
         (tmp_path / "test_app.py").write_text(test_code, encoding="utf-8")
+        _create_tables(tmp, env)
         try:
             proc = subprocess.run(
                 [sys.executable, "-m", "unittest", "test_app", "-v"],

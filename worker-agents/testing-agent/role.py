@@ -112,7 +112,9 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "setUpClass on port 0 (a free port) in a daemon thread, and in tearDownClass call "
         "server.shutdown() and server.server_close(). NEVER call join() on the server thread and "
         "never use a fixed port such as 9000: the tests would hang forever. "
-        "Use urllib.request to make requests; import json if you parse JSON.",
+        "Use urllib.request to make requests; import json if you parse JSON. "
+        "Keep the table creation at the top of setUpClass: app.py creates its tables only "
+        "when it is started directly, so without it every request fails with 'no such table'.",
         "6. Include at least 3 test methods.",
         "7. Include if __name__ == \"__main__\": unittest.main() at the end.",
         "8. Reply with exactly one ```python code block and nothing else.",
@@ -149,6 +151,7 @@ def run_saved_tests(test_code: str, app_code: str, timeout: float = 30) -> dict:
 
 TEST_SKELETON = '''
 import json
+import sqlite3
 import threading
 import unittest
 import urllib.error
@@ -161,6 +164,12 @@ import app
 class TestAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # app.py creates its tables only when started directly (__main__): create them here
+        try:
+            with sqlite3.connect(getattr(app, "DB", "app.db")) as conn:
+                conn.executescript(getattr(app, "SCHEMA", ""))
+        except sqlite3.Error:
+            pass  # the tables already exist
         # port 0: the OS picks a free port (9000 may be used by a running backend)
         cls.server = HTTPServer(("127.0.0.1", 0), app.Handler)
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"

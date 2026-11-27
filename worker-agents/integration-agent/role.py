@@ -754,6 +754,13 @@ def test_contract_problems(app_code, test_code):
     return list(dict.fromkeys(problems))
 
 
+_CREATE_TABLES = ("import sqlite3, app\n"
+                  "schema = getattr(app, 'SCHEMA', None)\n"
+                  "if isinstance(schema, str) and schema.strip():\n"
+                  "    with sqlite3.connect(getattr(app, 'DB', 'app.db')) as conn:\n"
+                  "        conn.executescript(schema)\n")
+
+
 def check_tests(context: dict, timeout: float = 60) -> Check:
     """Üretilen testleri birleştirilmiş backend'e karşı çalıştırır. Proje README'sindeki
     komutla aynı: backend klasöründe PYTHONPATH=. python -m unittest discover -s ../testing"""
@@ -771,6 +778,14 @@ def check_tests(context: dict, timeout: float = 60) -> Check:
         env = dict(os.environ)
         env["PYTHONPATH"] = str(backend_dir) + os.pathsep + env.get("PYTHONPATH", "")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Backend tablolarını yalnızca doğrudan başlatılınca kurar; testler app'i import eder.
+        # Uygulama (run.py → app.py) nasıl çalışıyorsa testler de tablolar kurulmuş çalışsın
+        # (tam deneme: tablo yokken doğru backend 0/3 test geçti, suç backend'e yazıldı).
+        try:
+            subprocess.run([sys.executable, "-c", _CREATE_TABLES], cwd=backend_dir, env=env,
+                           capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+        except (subprocess.SubprocessError, OSError):
+            pass
         try:
             proc = subprocess.run(
                 [sys.executable, "-m", "unittest", "discover", "-s", str(tmp / "testing"), "-v"],
