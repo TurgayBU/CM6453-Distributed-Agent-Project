@@ -191,7 +191,8 @@ def endpoint_prefix(path: str) -> str:
 
 
 # ---------------------------------------------------------------- prompt
-def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None) -> str:
+def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None,
+                 previous_code: Optional[str] = None) -> str:
     """Modele gidecek talimat. Modeller İngilizce talimata daha iyi uyduğu için
     talimat İngilizce; gereksinim ve görev metni olduğu gibi eklenir."""
     context = context or {}
@@ -250,7 +251,14 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
             if isinstance(content, str):
                 parts += [str(path), content[:12000]]
         parts += ["Return the complete corrected file, not a diff."]
-    if previous_error:
+    if previous_error and previous_code:
+        # Hedefli düzeltme: sıfırdan yazınca her denemede başka bir yer bozuluyordu
+        # (tam deneme: 3 denemede 3 farklı bozuk HTML)
+        parts += ["", "Your previous file:", "```html", previous_code.strip()[:16000], "```",
+                  f"It was rejected because: {previous_error}",
+                  "Fix ONLY this problem. Keep everything else exactly as it is and send the "
+                  "complete corrected file."]
+    elif previous_error:
         parts += ["", f"Your previous answer was rejected because: {previous_error}",
                   "Fix this problem and send the complete file again."]
     return "\n".join(p for p in parts if p is not None)
@@ -438,9 +446,10 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
     """
     previous_error = None
     code = ""
+    previous_code = None
     for attempt in range(1, max_attempts + 1):
         try:
-            raw = _generate(llm, build_prompt(task, context, previous_error))
+            raw = _generate(llm, build_prompt(task, context, previous_error, previous_code))
         except Exception as exc:  # Ollama kapalı / zaman aşımı: tekrar denemek fayda etmez
             return {"status": "failed", "files": {}, "endpoints_used": [], "attempts": attempt,
                     "error": f"LLM çağrısı başarısız: {exc}", "summary": ""}
@@ -458,6 +467,7 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
                 **check.details,
             }
         previous_error = check.reason
+        previous_code = code if code and code.strip() else previous_code
     return {"status": "failed", "files": {OUTPUT_FILE: code} if code else {}, "endpoints_used": [],
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli arayüz üretilemedi; son sebep: {previous_error}",

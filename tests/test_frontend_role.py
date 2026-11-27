@@ -323,3 +323,14 @@ def test_real_ollama_generates_valid_interface():
         pytest.skip("Ollama açık değil")
     out = role.run(TASK, CONTEXT, llm)
     assert out["status"] == "done", out["error"]
+
+
+def test_tekrar_denemede_onceki_html_verilir():
+    """Tam deneme: gemma3 3 denemede 3 farklı bozuk HTML üretti (her seferinde sıfırdan)."""
+    broken = GOOD_HTML.replace("</script>", "", 1)
+    assert broken != GOOD_HTML
+    llm = FakeLLM(fenced(broken), fenced(GOOD_HTML))
+    result = role.run(TASK, CONTEXT, llm)
+    assert result["status"] == "done" and result["attempts"] == 2
+    assert "Your previous file:" in llm.prompts[1] and "Fix ONLY this problem" in llm.prompts[1]
+    assert "Your previous file:" not in llm.prompts[0]

@@ -185,6 +185,24 @@ def main(argv=None) -> int:
                           f"| {s.get('attempts') or ''} | {fmt(s.get('elapsed_seconds'))} "
                           f"| {r.get('status') or ''} {('tur ' + str(r['round'])) if r.get('round') else ''} | {note} |")
 
+        # Geri çevrilen denemelerin sebepleri (backend): neden birden fazla deneme sürdü
+        with sqlite3.connect(db_path) as conn:
+            try:
+                rows = conn.execute(
+                    """SELECT t.category, r.details FROM task_results r JOIN tasks t ON t.id = r.task_id
+                       WHERE t.requirement_id = ? ORDER BY r.id""", (req_id,)).fetchall()
+            except sqlite3.Error:
+                rows = []
+        lines = []
+        for category, details in rows:
+            try:
+                errs = (json.loads(details or "{}") or {}).get("attempt_errors") or []
+            except ValueError:
+                errs = []
+            lines += [f"- {category}: {e[:300]}" for e in errs]
+        if lines:
+            report += ["", "## Geri çevrilen denemeler", ""] + lines
+
         project = work / "projects" / str(req_id)
         report += ["", "## Üretilen proje", f"- Klasör: {project}"]
         try:
