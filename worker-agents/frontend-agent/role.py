@@ -79,7 +79,10 @@ TEMPLATE = """
         headers: {"Content-Type": "application/json"},
         body: body ? JSON.stringify(body) : undefined,
       });
-      return res.json();
+      const text = await res.text();            // a 204 or empty answer has no JSON body
+      const data = text ? JSON.parse(text) : null;
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      return data;
     }
     // e.g. api("GET", "/api/<table>").then(rows => ...render rows...)
   </script>
@@ -238,7 +241,8 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "endpoints in tables or lists, and give a form for every POST endpoint. "
         "Refresh the list after a change.",
         "4. Show a short error message on the page when a request fails (use try/catch); "
-        "never use alert() for every result.",
+        "never use alert() for every result. Call the backend only through the api() helper "
+        "of the template: it also handles answers without a body (e.g. after DELETE).",
         "5. Close every tag you open; the file must be valid HTML.",
         "6. Reply with exactly one ```html code block and nothing else.",
     ]

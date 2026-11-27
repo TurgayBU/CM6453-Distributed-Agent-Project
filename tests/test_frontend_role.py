@@ -334,3 +334,9 @@ def test_tekrar_denemede_onceki_html_verilir():
     assert result["status"] == "done" and result["attempts"] == 2
     assert "Your previous file:" in llm.prompts[1] and "Fix ONLY this problem" in llm.prompts[1]
     assert "Your previous file:" not in llm.prompts[0]
+
+
+def test_sablonun_api_yardimcisi_govdesiz_cevabi_ve_hatayi_karsilar():
+    """Gerçek tarayıcı denemesi: silmeden sonra gövdesiz cevapta res.json() hata verdi."""
+    assert "await res.text()" in role.TEMPLATE and "if (!res.ok) throw" in role.TEMPLATE
+    assert "only through the api() helper" in role.build_prompt({"title": "x"}, {})

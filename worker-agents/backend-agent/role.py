@@ -275,6 +275,22 @@ def ensure_cors(code: str) -> str:
     return patched if compile_error(patched) is None else code
 
 
+NO_BODY_204 = re.compile(r"(\b\w+\(\s*)204(\s*,)")
+
+
+def browser_fixes(code: str) -> str:
+    """Tarayıcıda çalışması için iki düzeltme (Turgay'ın açtığı not uygulaması, gerçek
+    tarayıcıyla denendi):
+    - do_OPTIONS yoksa eklenir (CORS ön kontrolü, bkz. ensure_cors);
+    - gövdeli 204 cevabı (send_json(204, {})) 200 olur: 204'ün gövdesi olmaz, tarayıcıda
+      res.json() hata verir, sayfa silmeden sonra listeyi yenilemez (not silinir ama
+      ekranda kalır). send_response(204) (gövdesiz) olduğu gibi kalır."""
+    if not code:
+        return code
+    patched = NO_BODY_204.sub(r"\g<1>200\2", ensure_cors(code))
+    return patched if compile_error(patched) is None else ensure_cors(code)
+
+
 def parse_endpoints(code: str) -> Optional[list]:
     """Koddaki ENDPOINTS listesini (çalıştırmadan) okur; yoksa veya okunamazsa None."""
     try:
@@ -655,7 +671,7 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
         except Exception as exc:  # Ollama kapalı / zaman aşımı: tekrar denemek fayda etmez
             return {"status": "failed", "files": {}, "endpoints": [], "attempts": attempt,
                     "error": f"LLM çağrısı başarısız: {exc}", "summary": ""}
-        code = ensure_cors(extract_code(raw))
+        code = browser_fixes(extract_code(raw))
         check = validate(code, context)
         if check.ok:
             # S4-04 ile uyum: kod incelemesinin otomatik kurallarını burada da çalıştır. Ciddi
@@ -759,7 +775,7 @@ def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3,
             except Exception as exc:  # Ollama kapalı / zaman aşımı
                 previous_error = f"LLM çağrısı başarısız: {exc}"
                 break
-            new = ensure_cors(extract_code(raw))
+            new = browser_fixes(extract_code(raw))
             check = validate(new, context)
             problem = None if check.ok else check.reason
             if problem is None:
@@ -797,7 +813,7 @@ def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3,
         attempts += 1
         error = "kod incelemesinin otomatik kontrolleri ciddi sorun buldu, düzelt: " + "; ".join(issues)
         try:
-            fixed = ensure_cors(extract_code(_generate(llm, build_prompt(task, context, error, code))))
+            fixed = browser_fixes(extract_code(_generate(llm, build_prompt(task, context, error, code))))
             check = validate(fixed, context)
             keys = {plan_parts.endpoint_key(e) for e in endpoints}
             if check.ok and keys <= {plan_parts.endpoint_key(e) for e in check.details["endpoints"]}:
