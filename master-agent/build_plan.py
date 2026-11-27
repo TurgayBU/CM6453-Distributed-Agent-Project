@@ -64,7 +64,8 @@ def parts_prompt(requirement: str, max_parts: int = MAX_PARTS) -> str:
         "built and tested on its own, e.g. 'Add a note', 'List notes', 'Delete a note'.",
         "2. Order them so later features build on earlier ones (create before list, list before "
         "delete or update).",
-        "3. Cover the whole requirement and nothing more.",
+        "3. Cover the whole requirement and nothing more. Do NOT make a feature for storage, "
+        "the database or setup: the tables are created automatically.",
         '4. Reply with JSON only: {"parts": [{"name": "Add a note", "goal": "one sentence"}]}',
     ])
 
@@ -169,6 +170,61 @@ def parse_part(raw, plan_so_far: dict) -> Optional[dict]:
     }
 
 
+# Parça adındaki niyet → endpoint türü (İngilizce ve Türkçe)
+INTENTS = (
+    (("POST", False), ("add", "create", "new", "register", "ekle", "olustur",
+                       "oluştur", "kaydet", "yeni")),
+    (("DELETE", True), ("delete", "remove", "sil", "kaldir", "kaldır")),
+    (("PUT", True), ("update", "edit", "change", "modify", "guncelle", "güncelle", "duzenle",
+                     "düzenle", "degistir", "değiştir")),
+    (("GET", True), ("detail", "view", "open", "single", "detay", "ayrinti", "ayrıntı", "goruntule",
+                     "görüntüle")),
+    (("GET", False), ("list", "display", "show", "browse", "search", "listele", "goster", "göster",
+                      "ara", "liste")),
+)
+
+
+def _intent_of(part: dict) -> set:
+    text = f"{part.get('name', '')} {part.get('goal', '')}".lower()
+    words = set(re.findall(r"[a-zçğıöşü]+", text))
+    return {kind for kind, keys in INTENTS if any(k in words or any(w.startswith(k) for w in words)
+                                                    for k in keys)}
+
+
+def rebalance(plan: dict) -> dict:
+    """Model çoğu zaman bütün endpoint'leri ilk parçaya yazıyor (tam deneme: 'Store note data'
+    parçası 5 endpoint'in 5'ini aldı, 'Not ekle / listele / sil' parçaları boş kaldı; backend ve
+    testler fiilen tek seferde yazıldı). Her endpoint, adı o işi anlatan (ekle → POST, sil →
+    DELETE, güncelle → PUT, detay → GET /<id>) ilk parçaya taşınır. Liste endpoint'i, kaynağın
+    ilk parçasında kalır: eklenen kayıt görülsün ve backend her parçada denenebilsin."""
+    parts = plan.get("parts") or []
+    intents = [_intent_of(p) for p in parts]
+    first_of = {}
+    for i, part in enumerate(parts):
+        for ep in part.get("endpoints", []):
+            first_of.setdefault(ep["path"].split("/")[2], i)
+    for i, part in enumerate(parts):
+        keep = []
+        for ep in part.get("endpoints", []):
+            resource = ep["path"].split("/")[2]
+            kind = (ep["method"], "<" in ep["path"])
+            target = next((j for j, wants in enumerate(intents) if kind in wants), None)
+            is_list = kind == ("GET", False)
+            if is_list and target is not None and target > first_of.get(resource, i):
+                target = first_of.get(resource, i)
+            if target is not None and target != i and not (is_list and i == first_of.get(resource)):
+                parts[target].setdefault("endpoints", []).append(ep)
+                if not parts[target].get("resource"):
+                    parts[target]["resource"] = part.get("resource", resource)
+            else:
+                keep.append(ep)
+        part["endpoints"] = keep
+    order = {"GET": 0, "POST": 1, "PUT": 2, "DELETE": 3}
+    for part in parts:
+        part["endpoints"].sort(key=lambda ep: ("<" in ep["path"], order.get(ep["method"], 9)))
+    return plan
+
+
 def _ensure_list_endpoint(detail: dict, plan: dict) -> None:
     """Bir kaynağın ilk parçası liste endpoint'ini de (GET /api/<kaynak>) içerir. Parça
     'Not ekleme' gibi yalnızca POST olsa bile: eklenen kaydın görüldüğü (ve backend'in her
@@ -233,6 +289,12 @@ def make_plan(llm, requirement: str, max_parts: int = MAX_PARTS,
     if not any(p["endpoints"] for p in plan["parts"]):
         say("Plan: hiçbir parçada endpoint yok; tek parçalık plan kullanılıyor")
         return fallback_plan(requirement)
+    before = [len(p["endpoints"]) for p in plan["parts"]]
+    rebalance(plan)
+    after = [len(p["endpoints"]) for p in plan["parts"]]
+    if after != before:
+        say("Plan: endpoint'ler parçaların adına göre dağıtıldı (" +
+            ", ".join(f"{p['no']}. parça: {n}" for p, n in zip(plan["parts"], after)) + ")")
     return plan
 
 

@@ -523,3 +523,34 @@ def test_plan_cikmazsa_tek_seferde_yapilir(master):
         w.stop()
     with pytest.raises(ValueError, match="Bilinmeyen yapım biçimi"):
         center.run("Basit not uygulaması", mode="mock", build_mode="yanlis")
+
+
+def test_butun_endpointleri_ilk_parcaya_yazan_plan_dagitilir():
+    """Tam deneme (27 Kasım, parça parça 1. tur): 'Store note data' parçası 5 endpoint'in 5'ini
+    aldı, ekle/listele/sil parçaları boş kaldı; backend ve testler fiilen tek seferde yazıldı."""
+    parts = json.dumps({"parts": [{"name": "Store note data", "goal": "persistent storage"},
+                                  {"name": "Display stored notes", "goal": "render the list"},
+                                  {"name": "Add new entry", "goal": "write a new note"},
+                                  {"name": "Remove existing entry", "goal": "delete a note"}]})
+    everything = json.dumps({"resource": "notes", "fields": [{"name": "title"}],
+                             "endpoints": [{"method": m, "path": p} for m, p in (
+                                 ("GET", "/api/notes"), ("POST", "/api/notes"), ("GET", "/api/notes/<id>"),
+                                 ("PUT", "/api/notes/<id>"), ("DELETE", "/api/notes/<id>"))],
+                             "ui": "editor"})
+    ui = json.dumps({"resource": "notes", "endpoints": [], "ui": "bir ekran"})
+    steps = []
+    plan = build_plan.make_plan(ScriptLLM(parts, everything, ui), "Not uygulaması", on_step=steps.append)
+    got = [[f"{e['method']} {e['path']}" for e in p["endpoints"]] for p in plan["parts"]]
+    assert got == [["GET /api/notes", "GET /api/notes/<id>", "PUT /api/notes/<id>"],  # liste ilk parçada kalır
+                   [], ["POST /api/notes"], ["DELETE /api/notes/<id>"]]
+    assert any("adına göre dağıtıldı" in s for s in steps)
+    assert "Do NOT make a feature for storage" in build_plan.parts_prompt("x")
+    # Türkçe adlar da tanınır; zaten doğru dağılmış plan değişmez
+    tr = {"parts": [{"no": 1, "name": "Not ekle", "endpoints": [{"method": "GET", "path": "/api/notes"},
+                                                                {"method": "POST", "path": "/api/notes"},
+                                                                {"method": "DELETE", "path": "/api/notes/<id>"}]},
+                    {"no": 2, "name": "Not sil", "endpoints": []}]}
+    build_plan.rebalance(tr)
+    assert [[e["method"] for e in p["endpoints"]] for p in tr["parts"]] == [["GET", "POST"], ["DELETE"]]
+    plan = make_test_plan()
+    assert [len(p["endpoints"]) for p in plan["parts"]] == [2, 1, 0]
