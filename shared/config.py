@@ -35,6 +35,10 @@ DEFAULT_MODEL = "llama3.2"
 MASTER_MODEL = "qwen3.5:4b"  # model değerlendirmesinde Master için önerilen (S2-02)
 OLLAMA_THINK = False  # qwen3.5 düşünme modu kapalı; None verilirse Ollama varsayılanı kullanılır
 OLLAMA_TIMEOUT = 120  # seconds, LLM isteği zaman aşımı
+# Bağlam uzunluğu (token). Ollama'nın varsayılanı (2048-4096) uzun prompt'un başını sessizce
+# keser; ajan prompt'ları (kurallar + belge + önceki kod) 4-8 bin token. Bellek azsa düşürün:
+# export OLLAMA_NUM_CTX=8192
+OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX") or 16384)
 MIN_REQUIREMENT_LENGTH = 10  # karakter, temizlenmiş gereksinim için alt sınır
 
 # Redis (task queue) settings

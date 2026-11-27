@@ -92,6 +92,9 @@ Rules:
             "will build its API on these tables.\n"
         )
 
+    spec = "\n".join(plan_parts.spec_block(context, "database"))
+    if spec:
+        prompt += "\n" + spec + "\n"
     plan_tables = plan_parts.tables_text(context)
     if plan_tables:
         # Parça parça yapım: Master'ın planı tabloları ve alanları belirledi; bütün parçalar

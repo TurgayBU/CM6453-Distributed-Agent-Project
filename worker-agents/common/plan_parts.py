@@ -149,3 +149,28 @@ def missing_endpoints(code_endpoints: list, wanted: list) -> list:
     """Kodun ENDPOINTS listesinde olmayan plan endpoint'leri ('POST /api/notes')."""
     have = {endpoint_key(ep) for ep in code_endpoints or [] if isinstance(ep, dict)}
     return [f"{m} {p}" for m, p in wanted if (m, p) not in have]
+
+
+SPEC_FILES = {"contract": "00-contract.md", "database": "01-database.md", "backend": "02-backend.md",
+              "frontend": "03-frontend.md", "testing": "04-testing.md"}
+
+
+def spec_text(context: Optional[dict], category: str) -> str:
+    """Master'ın belge setinden bu ajana düşen kısım: ortak sözleşme + kendi belgesi."""
+    plan = (context or {}).get("plan")
+    docs = plan.get("spec") if isinstance(plan, dict) else None
+    if not isinstance(docs, dict) or category not in SPEC_FILES:
+        return ""
+    return "\n\n".join(d for d in (docs.get(SPEC_FILES["contract"]), docs.get(SPEC_FILES[category]))
+                       if isinstance(d, str) and d.strip())
+
+
+def spec_block(context: Optional[dict], category: str) -> list:
+    """Prompt'a eklenecek satırlar (belge yoksa boş liste)."""
+    text = spec_text(context, category)
+    if not text:
+        return []
+    return ["The Master agent wrote the project specification below. Follow it EXACTLY (names, "
+            "addresses, status codes, error texts, element ids); the other agents build against "
+            "the same contract. Where it differs from the general rules further down, the "
+            "specification wins.", "", "<specification>", text, "</specification>", ""]

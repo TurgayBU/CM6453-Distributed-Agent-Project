@@ -94,11 +94,13 @@ Next to the LLM choice the dashboard has **Yapım: Tek seferde / Parça parça**
 
 - **Tek seferde** (default): every agent writes its whole file in one LLM answer.
 - **Parça parça**: small local models write a short, focused piece much better than a whole file, so the build grows piece by piece:
-  1. **Plan:** the Master first asks for a list of small features (e.g. "Add a note", "Delete a note", "Top bar"), then details each feature in a separate request (table fields, endpoints, screen part, "done when" checks). Every answer is checked and normalised in code, and the result is written to `plan.md`.
+  1. **Plan and documents:** the Master analyses the requirement in one short, checked answer (tables, fields, operations, business rules); a review call adds anything missing. From this analysis the documents are written **by code**, so they always agree with each other: a shared contract (`docs/00-contract.md`: parts, data, API with ids `E1…`, error texts `H1…`, screen element ids `U1…`) and one document per agent (`01-database.md`, `02-backend.md`, `03-frontend.md`, `04-testing.md`). Every agent receives the contract plus its own document. Only what the requirement asks for is planned; tables that others link to (e.g. books for loans) get an add operation automatically.
   2. **Tables:** the Database Agent creates all tables of the plan once.
   3. **Features:** the Backend, Testing and Frontend agents grow their files one feature at a time. The new code is checked immediately: it is compiled and started, every endpoint is tried and the tests are run. The earlier features must still be there. A feature that fails is fixed on its own without touching the working code; if it still fails, the last working file is kept and the feature is reported as a known issue.
 
-Fix rounds (code review, S4-07) work on the existing file in one shot. If the plan cannot be made, the build falls back to one shot. Try it from the command line with `python3 tam_deneme.py --parca`.
+Fix rounds (code review, S4-07) work on the existing file in one shot. If the plan cannot be made, the build falls back to one shot. Try it from the command line with `python3 tam_deneme.py --parca`. Compare Master models with `python3 model_eval/master_plan_eval.py --model qwen3.5:4b --model qwen2.5-coder:7b` (4 requirements, scored against expected answers, a few minutes).
+
+Ollama is called with a context length of `OLLAMA_NUM_CTX` (default 16384; `export OLLAMA_NUM_CTX=8192` on low memory). Ollama's own default (2048–4096) silently cuts off the beginning of long prompts.
 
 ### Generated project and GitHub
 
