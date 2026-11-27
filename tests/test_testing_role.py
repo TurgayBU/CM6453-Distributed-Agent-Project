@@ -477,3 +477,59 @@ def test_testlerin_hepsi_kendi_hatasiyla_kalirsa_test_dosyasi_bozuktur():
     assert u.run_unittest(backend_bug, app)["failure_kind"] == u.BACKEND_FAILURE
     mixed = broken.replace("self.assertTrue(SCHEMA)", "self.assertEqual(app.list_books(), [1])")
     assert u.run_unittest(mixed, app)["failure_kind"] == u.BACKEND_FAILURE   # biri gerçek bulgu
+
+
+# Tam deneme (27 Kasım, qwen2.5-coder:7b): 3 denemenin 3'ünde de bu kalıp; testler hiç bitmedi
+HANGING_TESTS = """import unittest
+import threading
+import time
+import urllib.request
+from http.server import HTTPServer
+from app import Handler, ENDPOINTS, SCHEMA, db
+
+class TestLibraryAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server_thread = threading.Thread(target=lambda: HTTPServer(("0.0.0.0", 9000), Handler).serve_forever())
+        cls.server_thread.start()
+        time.sleep(1)  # Wait for the server to start
+
+    @classmethod
+    def tearDownClass(cls):
+        conn = db()
+        conn.execute("DELETE FROM Books")
+        conn.commit()
+        conn.close()
+        cls.server_thread.join()
+
+    def test_list_books(self):
+        response = urllib.request.urlopen("http://0.0.0.0:9000/api/books")
+        self.assertEqual(response.status, 200)
+
+if __name__ == "__main__":
+    unittest.main()
+"""
+
+
+def test_kapanmayan_sunucu_calistirmadan_yakalanir():
+    problem = role.server_lifecycle_problem(HANGING_TESTS)
+    assert problem and "shutdown()" in problem and "daemon=True" in problem
+    joined = HANGING_TESTS.replace("cls.server_thread.join()", "cls.server.shutdown()\n        cls.server_thread.join()")
+    assert "join()" in role.server_lifecycle_problem(joined)
+    assert role.server_lifecycle_problem(role.TEST_SKELETON) is None
+    v = role.validate(HANGING_TESTS, {"files": {"backend/app.py": "x = 1"}})
+    assert not v.ok and "shutdown" in v.reason                 # 30 sn beklemeden
+
+
+def test_iskelet_prompta_girer_ve_kendisi_calisir():
+    import unittest_report as u
+    prompt = role.build_prompt({"title": "Testler"}, {})
+    assert "setUpClass" in prompt and "port 0" in prompt and "NEVER call join()" in prompt
+    app = ("import json\nfrom http.server import BaseHTTPRequestHandler\n"
+           "class Handler(BaseHTTPRequestHandler):\n"
+           "    def log_message(self, *a): pass\n"
+           "    def do_GET(self):\n"
+           "        body = json.dumps([]).encode()\n"
+           "        self.send_response(200); self.end_headers(); self.wfile.write(body)\n")
+    report = u.run_unittest(role.TEST_SKELETON, app, timeout=20)
+    assert report["failure_kind"] is None and report["passed"] == 1
