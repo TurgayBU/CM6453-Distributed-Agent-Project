@@ -422,6 +422,21 @@ def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
     return None
 
 
+def _check_unknown_paths(port: int) -> Optional[str]:
+    """Tarayıcı backend adresini açınca "/" ve "/favicon.ico" ister. Tam denemede do_GET
+    parts[1]'e bakıp IndexError ile çöktü; her istekte terminale traceback düştü ve sayfa
+    cevap alamadı. Bilinmeyen yol 404 (JSON) dönmeli, çökmemeli."""
+    for path in ("/", "/favicon.ico", "/api/__yok__"):
+        got = _request(port, "GET", path)
+        if got is None:
+            return (f"GET {path} isteğine cevap gelmedi: do_GET bilinmeyen yolda çöküyor "
+                    "(ör. parts[1] IndexError). Yolu len(parts) ile kontrol et; tanımadığın her "
+                    "yol için 404 ve JSON hata dön")
+        if got[0] >= 500:
+            return f"GET {path} {got[0]} döndü; bilinmeyen yol için 404 ve JSON hata dönmeli"
+    return None
+
+
 def _check_cors(port: int, path: str) -> Optional[str]:
     """Tarayıcı gibi CORS ön kontrolü (OPTIONS) yapar; sayfa ancak buna 2xx ve
     Access-Control-Allow-Origin dönen backend'e JSON gönderebilir."""
@@ -506,7 +521,8 @@ def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optio
                 except ValueError:
                     return (f"GET {path} JSON döndürmedi (gelen: {body[:60]!r}); "
                             "cevabı json.dumps ile yaz")
-            error = _check_routes(port, endpoints, proc) or _check_cors(port, list_paths[0])
+            error = (_check_routes(port, endpoints, proc) or _check_cors(port, list_paths[0])
+                     or _check_unknown_paths(port))
             if error:
                 return error
         finally:
