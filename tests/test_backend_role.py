@@ -497,3 +497,15 @@ def test_son_denemede_yalnizca_endpoint_davranisi_hataliysa_kod_gonderilir():
     assert dead != GOOD_APP
     result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(dead)), max_attempts=2)
     assert result["status"] == "failed"
+
+
+def test_cevapsiz_kapanan_get_bilinen_sorun_diye_gonderilmez():
+    """Tam deneme (27 Kasım, 4. koşu): S4-07 düzeltmesinin son denemesinde GET /api/books
+    bağlantıyı cevapsız kapatıyordu (do_GET'te yakalanmayan hata). Yumuşak hata sayılıp
+    gönderildi; testler 0/4 (RemoteDisconnected). Artık bu sert hata: kod gönderilmez."""
+    broken = GOOD_APP.replace('rows = connect().execute("SELECT id, title, author FROM books").fetchall()',
+                              'rows = connect().execute("SELECT id, title, author FROM bookz").fetchall()')
+    assert broken != GOOD_APP
+    result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(broken)), max_attempts=2)
+    assert result["status"] == "failed"
+    assert "cevap gelmedi" in " ".join(result.get("attempt_errors") or [result.get("error") or ""])

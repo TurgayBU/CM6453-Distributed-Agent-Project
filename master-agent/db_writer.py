@@ -366,6 +366,11 @@ def ready_tasks(conn, requirement_id=None):
                     context['revision_files'] = json.loads(previous[0] or '{}')
                 except (TypeError, ValueError):
                     pass
+        # S4-07/inceleme düzeltmesinde _requeue'nun eklediği "ilk kodu yazan bilgisayar"
+        # bilgisi korunur (yoksa ekip modunda düzeltme rastgele bir bilgisayara gider)
+        previous_agent = (payload.get("context") or {}).get("previous_agent")
+        if previous_agent:
+            context["previous_agent"] = previous_agent
         payload["context"] = context
         items.append({"task_row_id": r[0], "task_id": r[1], "category": r[2],
                       "routing_id": r[3], "agent_name": r[4], "payload": payload})
