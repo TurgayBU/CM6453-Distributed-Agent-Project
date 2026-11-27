@@ -123,7 +123,9 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error as exc:
             self.send_json(500, {"error": str(exc)})
 
-    # do_PUT and do_DELETE follow the same pattern as do_POST
+    # do_PUT and do_DELETE follow the same pattern as do_POST: conn = db();
+    # cur = conn.execute(...); conn.commit() on ONE connection (db().commit() opens a new one
+    # and the change is lost)
 
 
 if __name__ == "__main__":
@@ -423,6 +425,84 @@ def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
     return None
 
 
+SAMPLE = {"INTEGER": 1, "INT": 1, "REAL": 1.5, "NUMERIC": 1, "BOOLEAN": True}
+
+
+def _sample_body(code: str, table: str) -> Optional[dict]:
+    """Koddaki SCHEMA'dan tablonun sütunları için geçerli görünen bir gövde (id, created_at ve
+    başka tabloya bağlanan *_id sütunları olan tablolar için None: geçerli kayıt kurulamaz)."""
+    m = re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?" + re.escape(table) +
+                  r"[\"`\]]?\s*\((.*?)\)\s*;", code, flags=re.I | re.S)
+    if not m:
+        return None
+    body, items, depth, cur = {}, [], 0, ""
+    for ch in m.group(1):  # üst düzey virgüllerden böl (CHECK (...) içindekiler hariç)
+        depth += (ch == "(") - (ch == ")")
+        if ch == "," and depth == 0:
+            items.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    items.append(cur)
+    for line in items:
+        parts = line.strip().split()
+        if len(parts) < 2 or parts[0].upper() in ("FOREIGN", "PRIMARY", "UNIQUE", "CHECK", "CONSTRAINT"):
+            continue
+        name, kind = parts[0].strip('"`[]'), parts[1].upper().split("(")[0]
+        if name.lower() in ("id", "created_at", "updated_at") or "PRIMARY" in line.upper():
+            continue
+        if name.lower().endswith("_id"):
+            return None
+        body[name] = SAMPLE.get(kind, "deneme")
+    return body or None
+
+
+def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
+    """Eklenen kayıt listede görünüyor mu? Tam denemede (belge setiyle ilk tur) POST 201 döndü
+    ama liste boş kaldı: kayıt bir bağlantıyla eklenip commit başka bir bağlantıda yapılmıştı
+    (db().execute(...); db().commit()). Tarayıcıda 'not ekledim, görünmüyor' demekti."""
+    posts = {ep["path"] for ep in endpoints if str(ep.get("method", "")).upper() == "POST"
+             and not re.search(r"[<{:]", str(ep.get("path", "")))}
+    lists = {ep["path"] for ep in endpoints if str(ep.get("method", "")).upper() == "GET"}
+    for path in sorted(posts & lists):
+        body = _sample_body(code, path.rstrip("/").split("/")[-1])
+        if body is None:
+            continue
+        before = _request(port, "GET", path)
+        got = _request(port, "POST", path, json.dumps(body).encode())
+        after = _request(port, "GET", path)
+        if not (before and got and after) or not (200 <= got[0] < 300):
+            continue  # geçerli gövde kurulamadı (ör. ek kural): bu kontrol karar vermez
+        try:
+            n_before, n_after = len(json.loads(before[1] or b"[]")), len(json.loads(after[1] or b"[]"))
+        except (ValueError, TypeError):
+            continue
+        if n_after <= n_before:
+            return (f"POST {path} {got[0]} döndü ama kayıt GET {path} listesinde yok: INSERT ile commit "
+                    "aynı bağlantıda yapılmalı (conn = db(); cur = conn.execute(...); conn.commit()). "
+                    "db().execute(...) ve db().commit() iki ayrı bağlantıdır, kayıt kaybolur")
+        # silme: aynı hata DELETE'te de (tam deneme: 200 döndü, not listede kaldı)
+        deletes = [ep["path"] for ep in endpoints if str(ep.get("method", "")).upper() == "DELETE"
+                   and ID_PATH.match(str(ep.get("path", ""))) and ID_PATH.match(ep["path"]).group(1) == path]
+        try:
+            new_id = (json.loads(got[1] or b"{}") or {}).get("id")
+        except (ValueError, AttributeError):
+            new_id = None
+        if deletes and isinstance(new_id, int):
+            gone = _request(port, "DELETE", f"{path}/{new_id}")
+            final = _request(port, "GET", path)
+            if gone and final and 200 <= gone[0] < 300:
+                try:
+                    ids = [r.get("id") for r in json.loads(final[1] or b"[]") if isinstance(r, dict)]
+                except (ValueError, TypeError):
+                    continue
+                if new_id in ids:
+                    return (f"DELETE {path}/{new_id} {gone[0]} döndü ama kayıt GET {path} listesinde hâlâ var: "
+                            "DELETE ile commit aynı bağlantıda yapılmalı (conn = db(); cur = conn.execute(...); "
+                            "conn.commit()). db().execute(...) ve db().commit() iki ayrı bağlantıdır")
+    return None
+
+
 def _check_unknown_paths(port: int) -> Optional[str]:
     """Tarayıcı backend adresini açınca "/" ve "/favicon.ico" ister. Tam denemede do_GET
     parts[1]'e bakıp IndexError ile çöktü; her istekte terminale traceback düştü ve sayfa
@@ -523,7 +603,7 @@ def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optio
                     return (f"GET {path} JSON döndürmedi (gelen: {body[:60]!r}); "
                             "cevabı json.dumps ile yaz")
             error = (_check_routes(port, endpoints, proc) or _check_cors(port, list_paths[0])
-                     or _check_unknown_paths(port))
+                     or _check_unknown_paths(port) or _check_roundtrip(port, code, endpoints))
             if error:
                 return error
         finally:

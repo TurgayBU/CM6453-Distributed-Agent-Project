@@ -550,3 +550,38 @@ def test_bilinmeyen_yolda_coken_do_get_yakalanir():
     error = role.smoke_test(crash, role.parse_endpoints(crash))
     assert error and "GET / " in error and "çöküyor" in error
     assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
+
+
+def test_eklenen_kayit_listede_gorunmeli():
+    """Belge setiyle ilk tam deneme: backend db().execute(...); db().commit() yazdı (iki ayrı
+    bağlantı). POST 201 döndü ama not listede hiç görünmedi; tarayıcıda 'ekledim, yok'."""
+    lost = GOOD_APP.replace(
+        '            conn = connect()\n            cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (data["title"], data["author"]))\n            conn.commit()',
+        '            cur = connect().execute("INSERT INTO books (title, author) VALUES (?, ?)", (data["title"], data["author"]))\n            connect().commit()')
+    assert lost != GOOD_APP
+    error = role.smoke_test(lost, role.parse_endpoints(lost))
+    assert error and "listesinde yok" in error and "conn.commit()" in error
+    assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
+    assert role._sample_body(GOOD_APP, "books") == {"title": "deneme", "author": "deneme", "available": 1}
+
+
+def test_silinen_kayit_listeden_kalkmali():
+    """Aynı denemede DELETE de iki bağlantı kullandı: 200 döndü, not listede kaldı."""
+    app = GOOD_APP.replace('{"method": "POST", "path": "/api/books", "description": "Create a book"},',
+                           '{"method": "POST", "path": "/api/books", "description": "Create a book"},\n'
+                           '    {"method": "DELETE", "path": "/api/books/<id>", "description": "Delete"},')
+    delete = '''
+    def do_DELETE(self):
+        parts = self.path.strip("/").split("/")
+        if len(parts) != 3 or not parts[2].isdigit():
+            return self._json(404, {"error": "yok"})
+        cur = connect().execute("DELETE FROM books WHERE id = ?", (int(parts[2]),))
+        connect().commit()
+        self._json(200, {"deleted": int(parts[2])})
+'''
+    broken = app.replace("\n\nif __name__", delete + "\n\nif __name__")
+    error = role.smoke_test(broken, role.parse_endpoints(broken))
+    assert error and "DELETE /api/books/" in error and "hâlâ var" in error
+    fixed = broken.replace('cur = connect().execute("DELETE FROM books WHERE id = ?", (int(parts[2]),))\n        connect().commit()',
+                           'conn = connect()\n        conn.execute("DELETE FROM books WHERE id = ?", (int(parts[2]),))\n        conn.commit()')
+    assert role.smoke_test(fixed, role.parse_endpoints(fixed)) is None
