@@ -23,6 +23,7 @@ Tek başına denemek için (Ollama açık olmalı):
 import argparse
 import ast
 import inspect
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,12 +108,18 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "3. Write a class that extends unittest.TestCase with methods named test_*.",
         "4. Each test method should test one behavior: correct status codes, "
         "JSON responses, CRUD operations, error handling, etc.",
-        "5. For HTTP testing, start the server on a free port in setUp using "
-        "threading and HTTPServer, and shut it down in tearDown. "
-        "Use urllib.request to make requests.",
+        "5. For HTTP testing follow the skeleton below exactly: start the server once in "
+        "setUpClass on port 0 (a free port) in a daemon thread, and in tearDownClass call "
+        "server.shutdown() and server.server_close(). NEVER call join() on the server thread and "
+        "never use a fixed port such as 9000: the tests would hang forever. "
+        "Use urllib.request to make requests; import json if you parse JSON.",
         "6. Include at least 3 test methods.",
         "7. Include if __name__ == \"__main__\": unittest.main() at the end.",
         "8. Reply with exactly one ```python code block and nothing else.",
+        "",
+        "Start from this skeleton (replace the example test with tests for the real endpoints "
+        "in ENDPOINTS; use the real field names from the code above):",
+        "```python", TEST_SKELETON.strip(), "```",
     ]
     revision_files = context.get("revision_files") or {}
     if isinstance(revision_files, dict) and revision_files:
@@ -140,6 +147,70 @@ def run_saved_tests(test_code: str, app_code: str, timeout: float = 30) -> dict:
     return unittest_report.run_unittest(test_code, app_code, timeout)
 
 
+TEST_SKELETON = '''
+import json
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import HTTPServer
+
+import app
+
+
+class TestAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # port 0: the OS picks a free port (9000 may be used by a running backend)
+        cls.server = HTTPServer(("127.0.0.1", 0), app.Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()      # stops serve_forever; never join() a serve_forever thread
+        cls.server.server_close()
+
+    def request(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read() or b"null")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"null")
+
+    def test_list_books(self):
+        status, body = self.request("GET", "/api/books")
+        self.assertEqual(status, 200)
+        self.assertIsInstance(body, list)
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
+def server_lifecycle_problem(code: str) -> Optional[str]:
+    """Testleri çalıştırmadan önce, testlerin hiç bitmemesine yol açan sunucu kalıbı.
+    Tam denemede (qwen2.5-coder:7b) 3 denemenin 3'ünde de testler sunucuyu serve_forever ile
+    daemon olmayan bir thread'de başlatıp tearDownClass'ta thread.join() bekledi: testler
+    30 sn'de bitmedi, model geri bildirimden ne yapacağını anlamadı."""
+    if "serve_forever" not in code:
+        return None
+    hint = ("cls.server = HTTPServer((\"127.0.0.1\", 0), app.Handler) ile başlat, "
+            "threading.Thread(target=cls.server.serve_forever, daemon=True).start() yap ve "
+            "tearDownClass'ta cls.server.shutdown(); cls.server.server_close() çağır")
+    if ".shutdown()" not in code:
+        return ("sunucu serve_forever ile başlatılıyor ama hiç shutdown() çağrılmıyor: testler "
+                "hiç bitmez. " + hint)
+    if re.search(r"def tear[Dd]own\w*\(.*?\):(?:(?!\n    def ).)*?\.join\(\)", code, flags=re.S):
+        return ("tearDown içinde thread.join() var: serve_forever thread'i kendiliğinden bitmez, "
+                "join sonsuza kadar bekler. join() kullanma; " + hint)
+    return None
+
+
 def validate(code: str, context: Optional[dict] = None,
              run_tests: bool = True) -> Validation:
     """Üretilen test kodunu kontrol eder. Kontroller ucuzdan pahalıya sıralıdır;
@@ -159,6 +230,9 @@ def validate(code: str, context: Optional[dict] = None,
     test_count = _count_test_cases(code)
     if test_count == 0:
         return Validation(False, "test_* ile başlayan test metodu bulunamadı")
+    problem = server_lifecycle_problem(code)
+    if problem:  # çalıştırmadan yakala: her denemede 30 sn beklenmesin
+        return Validation(False, problem, details={"failure_kind": unittest_report.TEST_FILE_BROKEN})
 
     app_code = _app_code(context or {})
     details = {"test_count": test_count}

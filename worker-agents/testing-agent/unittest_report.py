@@ -162,8 +162,11 @@ def run_unittest(test_code: str, app_code: str, timeout: float = 30) -> dict:
         except subprocess.TimeoutExpired:
             report = parse_unittest_output("")
             report.update(failure_kind=TEST_FILE_BROKEN,
-                          error=(f"testler {timeout:.0f} sn içinde bitmedi; sonsuz döngü veya "
-                                 "sunucuyu kapatmayan bir setUp olabilir"))
+                          error=(f"testler {timeout:.0f} sn içinde bitmedi: büyük ihtimalle sunucu "
+                                 "kapatılmıyor. Sunucuyu setUpClass'ta HTTPServer((\"127.0.0.1\", 0), "
+                                 "app.Handler) ile başlat, serve_forever'ı daemon=True bir thread'de "
+                                 "çalıştır, tearDownClass'ta server.shutdown() ve server.server_close() "
+                                 "çağır; thread.join() kullanma. İstekler timeout=5 ile yapılsın"))
             return report
     output = (proc.stderr or "") + "\n" + (proc.stdout or "")
     report = parse_unittest_output(output)
