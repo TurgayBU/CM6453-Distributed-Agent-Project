@@ -526,3 +526,14 @@ def test_cors_on_kontrolu_yoksa_eklenir_ve_smoke_yakalar():
     # run, model unutsa da kodu ön kontrollü gönderir
     result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(raw)))
     assert result["status"] == "done" and "def do_OPTIONS" in result["files"]["backend/app.py"]
+
+
+def test_govdeli_204_tarayicida_bozulur_200_olur():
+    """Not uygulaması gerçek tarayıcıda denendi: DELETE send_json(204, {}) döndü; 204'ün
+    gövdesi olmaz, res.json() hata verdi, sayfa listeyi yenilemedi (not ekranda kaldı)."""
+    code = GOOD_APP.replace("self._json(201, {\"id\": cur.lastrowid})", "self._json(204, {\"id\": cur.lastrowid})")
+    assert "_json(204," in code
+    fixed = role.browser_fixes(code)
+    assert "_json(204," not in fixed and "_json(200, {\"id\": cur.lastrowid})" in fixed
+    assert "self.send_response(204)" in fixed               # do_OPTIONS'ın gövdesiz 204'ü kalır
+    assert role.compile_error(fixed) is None
