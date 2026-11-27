@@ -77,6 +77,8 @@ def main():
         if FRONTEND.exists():
             webbrowser.open(FRONTEND.as_uri())
             print(f"Arayüz açıldı: {FRONTEND}")
+        else:
+            print("frontend/index.html yok: bu yapımda arayüz üretilmedi (yalnızca API çalışıyor)")
         print("Kapatmak için Ctrl+C")
         server.wait()
     except KeyboardInterrupt:

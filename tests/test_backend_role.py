@@ -537,3 +537,16 @@ def test_govdeli_204_tarayicida_bozulur_200_olur():
     assert "_json(204," not in fixed and "_json(200, {\"id\": cur.lastrowid})" in fixed
     assert "self.send_response(204)" in fixed               # do_OPTIONS'ın gövdesiz 204'ü kalır
     assert role.compile_error(fixed) is None
+
+
+def test_bilinmeyen_yolda_coken_do_get_yakalanir():
+    """Parça parça 2. tur: do_GET parts[1]'e baktı; tarayıcı backend adresini açınca ('/')
+    IndexError ile çöktü, terminal traceback'le doldu."""
+    crash = GOOD_APP.replace(
+        '    def do_GET(self):\n',
+        '    def do_GET(self):\n        parts = self.path.strip("/").split("/")\n'
+        '        if parts[1] != "books":\n            return self._json(404, {"error": "yok"})\n')
+    assert crash != GOOD_APP
+    error = role.smoke_test(crash, role.parse_endpoints(crash))
+    assert error and "GET / " in error and "çöküyor" in error
+    assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
