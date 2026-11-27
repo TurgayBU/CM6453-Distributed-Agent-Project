@@ -55,7 +55,10 @@ DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MOCK_DELAY = 2.0      # sn; sahte modda panelde "Devam ediyor" görünsün
 DELIVERY_RETRIES = 5          # Master'a ulaşılamazsa kaç kez daha denensin (1+2+4+8+16 sn)
 DELIVERY_TIMEOUT = 30         # sn; Master sonucu kaydedip sıradaki görevleri gönderene kadar bekler
-LLM_TIMEOUT = 300             # sn; 4 GB VRAM'li makinelerde bir cevap 30-90 sn sürebilir
+LLM_TIMEOUT = 600             # sn; bir cevap yavaş makinede 30-300 sn sürebilir. Aynı Ollama'yı
+                              # paylaşan ajanlarda (tek bilgisayar, tam_deneme) istek sırada da
+                              # bekler: 300 sn'de frontend/testing boşuna zaman aşımına düşüyordu.
+                              # Görevin toplam sınırı config.TASK_TIMEOUT (15 dk) ayrıca geçerli.
 RESULT_KEYS = {"status", "files", "summary", "error", "attempts", "output"}
 
 

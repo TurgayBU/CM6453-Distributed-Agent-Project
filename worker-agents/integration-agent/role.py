@@ -75,6 +75,12 @@ SQL_START_RE = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|R
 SQL_TABLE_RE = re.compile(
     r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+[`\"\[]?(\w+)", re.IGNORECASE)
 SQL_NOT_TABLES = {"sqlite_master", "sqlite_sequence", "sqlite_schema", "select", "values", "set"}
+# Cümle değil SQL olduğunu gösteren yapı. "Update a book by ID" gibi bir endpoint açıklaması
+# UPDATE ile başlıyor diye SQL sayılıp 'a' tablo sanılıyordu (tam deneme, 27 Kasım).
+SQL_SHAPE_RE = re.compile(
+    r"^\s*(?:SELECT\b.*\bFROM\b|INSERT\s+(?:OR\s+\w+\s+)?INTO\b|UPDATE\s+[`\"\[]?\w+[`\"\]]?\s+SET\b|"
+    r"DELETE\s+FROM\b|CREATE\s+(?:TABLE|INDEX|UNIQUE|VIEW|TRIGGER)\b|DROP\s+\w+|ALTER\s+TABLE\b|"
+    r"REPLACE\s+INTO\b|WITH\b.*\bSELECT\b)", re.IGNORECASE | re.DOTALL)
 SCRIPT_RE = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 API_BASE_RE = re.compile(r"\bAPI_BASE\s*[=:]\s*([\"'`])(.*?)\1", re.DOTALL)
 PARAM_SEGMENT_RE = re.compile(r"^(<[^>]*>|\{[^}]*\}|:\w+|\*)$")
@@ -323,14 +329,25 @@ def backend_tables(app_code: str) -> list:
     except SyntaxError:
         return []
     docstrings = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    # ENDPOINTS açıklamaları gibi metin alanları SQL değildir ("Delete from the list")
+    prose_keys = {"description", "summary", "title", "message", "error", "detail", "name", "label"}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Dict):
+            for k, v in zip(n.keys, n.values):
+                if isinstance(k, ast.Constant) and str(k.value).lower() in prose_keys:
+                    docstrings.add(id(v))
+        elif isinstance(n, ast.keyword) and n.arg and n.arg.lower() in prose_keys:
+            docstrings.add(id(n.value))
     tables = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
             continue
-        if id(node) in docstrings or not SQL_START_RE.match(node.value):
+        if id(node) in docstrings or not SQL_START_RE.match(node.value) \
+                or not SQL_SHAPE_RE.match(node.value):
             continue
+        ctes = {c.lower() for c in re.findall(r"(?:\bWITH|,)\s+(\w+)\s+AS\s*\(", node.value, re.IGNORECASE)}
         for name in SQL_TABLE_RE.findall(node.value):
-            if name.lower() in SQL_NOT_TABLES or name.isdigit():
+            if name.lower() in SQL_NOT_TABLES or name.isdigit() or name.lower() in ctes:
                 continue
             if name.lower() not in (t.lower() for t in tables):
                 tables.append(name)
