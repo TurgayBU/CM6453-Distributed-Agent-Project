@@ -99,7 +99,7 @@ def main(argv=None) -> int:
     ap.add_argument("--model", action="append", help="Kullanılacak model (birden çok verilebilir)")
     ap.add_argument("--gereksinim", default=DEFAULT_REQUIREMENT)
     ap.add_argument("--port", type=int, default=8010)
-    ap.add_argument("--sure", type=int, default=45, help="En fazla kaç dakika beklensin")
+    ap.add_argument("--sure", type=int, default=75, help="En fazla kaç dakika beklensin")
     args = ap.parse_args(argv)
 
     import pool_worker

@@ -433,6 +433,8 @@ def test_ekipte_cakisma_cozumu(master):
                 seen["frontend"] += 1
                 if seen["frontend"] == 2:
                     seen["revision"] = t.get("description", "")
+                    seen["previous_agent"] = (ctx or {}).get("previous_agent")
+                    seen["revision_files"] = (ctx or {}).get("revision_files")
             return {"status": "done", "files": {f"{category}/x.txt": "ok"}}
         return SimpleNamespace(run=run)
 
@@ -457,6 +459,9 @@ def test_ekipte_cakisma_cozumu(master):
             return seen["integration"] >= 2 and set(rows.values()) == {"done"} and resolved
         assert wait_for(finished, 60), seen
         assert seen["frontend"] == 2 and "S4-07 REVISION" in seen["revision"] and problem in seen["revision"]
+        # düzeltme, ilk kodu yazan bilgisayarı ve önceki dosyayı bilir (context'te kaybolmaz)
+        assert str(seen.get("previous_agent") or "").startswith("ekip/"), seen
+        assert seen.get("revision_files") == {"frontend/x.txt": "ok"}, seen
         with sqlite3.connect(db_path) as conn:
             conflicts = conn.execute("SELECT category, status FROM conflicts WHERE requirement_id = ?",
                                      (req_id,)).fetchall()

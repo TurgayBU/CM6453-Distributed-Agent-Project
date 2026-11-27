@@ -470,7 +470,10 @@ def validate(code: str, context: Optional[dict] = None, import_timeout: float = 
             # Kod derleniyor, import ediliyor; sorun belli bir endpoint'in davranışında (404,
             # liste yerine tek kayıt, eksik alanda 500...). "Yumuşak" hata: son denemede kod
             # bilinen sorunlarıyla gönderilebilir (bkz. run).
-            hard = ("çöktü", "başlatmadan bitti", "istek kabul etmedi")  # sunucu hiç çalışmıyor
+            # Sunucu hiç çalışmıyor ya da bir istekte bağlantıyı cevapsız kapatıyor (handler'da
+            # yakalanmayan hata: istemci RemoteDisconnected alır, testler de hep bununla düşer)
+            # → "bilinen sorun" diye gönderilemez.
+            hard = ("çöktü", "başlatmadan bitti", "istek kabul etmedi", "cevap gelmedi")
             started = not any(h in error for h in hard)
             return Validation(False, error, details={**details, "soft": started})
 
