@@ -141,7 +141,8 @@ def _schema(context: dict) -> str:
     return files.get(SCHEMA_FILE) or (context or {}).get("schema") or ""
 
 
-def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None) -> str:
+def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None,
+                 previous_code: Optional[str] = None) -> str:
     """Modele gidecek talimat. Modeller İngilizce talimata daha iyi uyduğu için
     talimat İngilizce; gereksinim ve görev metni olduğu gibi eklenir."""
     context = context or {}
@@ -204,7 +205,14 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
             if isinstance(content, str):
                 parts += [str(path), content[:12000]]
         parts += ["Return the complete corrected file, not a diff."]
-    if previous_error:
+    if previous_error and previous_code:
+        # Hedefli düzeltme: model 250 satırlık dosyayı her denemede sıfırdan yazınca bir
+        # hatayı düzeltirken başka yeri bozuyordu (tam deneme: 3 denemede de farklı 404'ler)
+        parts += ["", "Your previous code:", "```python", previous_code.strip()[:16000], "```",
+                  f"It was rejected because: {previous_error}",
+                  "Fix ONLY this problem. Keep everything else in the code exactly as it is "
+                  "and send the complete corrected file."]
+    elif previous_error:
         parts += ["", f"Your previous answer was rejected because: {previous_error}",
                   "Fix this problem and send the complete file again."]
     return "\n".join(p for p in parts if p is not None)
@@ -451,16 +459,22 @@ def validate(code: str, context: Optional[dict] = None, import_timeout: float = 
     if error:
         return Validation(False, f"import edilirken hata: {error}")
 
-    if run_server:
-        error = smoke_test(code, endpoints)
-        if error:
-            return Validation(False, error)
-
-    return Validation(True, details={
+    details = {
         "endpoints": endpoints,
         "tables_used": used,
         "tables_unused": [t for t in tables if t not in used],
-    })
+    }
+    if run_server:
+        error = smoke_test(code, endpoints)
+        if error:
+            # Kod derleniyor, import ediliyor; sorun belli bir endpoint'in davranışında (404,
+            # liste yerine tek kayıt, eksik alanda 500...). "Yumuşak" hata: son denemede kod
+            # bilinen sorunlarıyla gönderilebilir (bkz. run).
+            hard = ("çöktü", "başlatmadan bitti", "istek kabul etmedi")  # sunucu hiç çalışmıyor
+            started = not any(h in error for h in hard)
+            return Validation(False, error, details={**details, "soft": started})
+
+    return Validation(True, details=details)
 
 
 def _generate(llm: Any, prompt: str) -> str:
@@ -542,9 +556,17 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
     """
     previous_error = None
     code = ""
+    previous_code = None
+    soft = None  # (kod, doğrulama, sebep): sunucu çalışıyor, sorun bir endpoint'in davranışında
+    reasons = []  # her geri çevrilen denemenin sebebi (raporda görünsün)
+
+    def rejected(attempt_no, why):
+        reasons.append(f"{attempt_no}. deneme: {why}")
+        if on_attempt:
+            on_attempt(attempt_no, why)
     for attempt in range(1, max_attempts + 1):
         try:
-            raw = _generate(llm, build_prompt(task, context, previous_error))
+            raw = _generate(llm, build_prompt(task, context, previous_error, previous_code))
         except Exception as exc:  # Ollama kapalı / zaman aşımı: tekrar denemek fayda etmez
             return {"status": "failed", "files": {}, "endpoints": [], "attempts": attempt,
                     "error": f"LLM çağrısı başarısız: {exc}", "summary": ""}
@@ -557,12 +579,12 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
             # Şemadaki her tablo için endpoint (eksik backend, integration'da frontend'i de düşürür)
             missing = coverage_issues(check.details["endpoints"], _schema(context))
             issues = missing or self_review(code)
+            previous_code = code
             if issues and attempt < max_attempts:
                 previous_error = (("; ".join(issues)) if missing else
                                   "kod incelemesinin otomatik kontrolleri ciddi sorun buldu, "
                                   "düzelt: " + "; ".join(issues))
-                if on_attempt:
-                    on_attempt(attempt, previous_error)
+                rejected(attempt, previous_error)
                 continue
             endpoints = check.details["endpoints"]
             return {
@@ -573,14 +595,36 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
                 "error": "",
                 "summary": f"{len(endpoints)} endpoint, tablolar: "
                            f"{', '.join(check.details['tables_used']) or '-'}",
+                **({"attempt_errors": reasons} if reasons else {}),
             }
         previous_error = check.reason
-        if on_attempt:
-            on_attempt(attempt, previous_error)
+        if check.details.get("soft"):
+            soft = (code, check)
+            previous_code = code      # sunucu çalışıyor: sonraki deneme bu kodu düzeltsin
+        rejected(attempt, previous_error)
+    if soft is not None:
+        # Son denemede de bir endpoint davranışı hatalı ama sunucu çalışıyor: yapımı burada
+        # düşürmek yerine kodu bilinen sorunuyla gönder. Kod incelemesi, testler ve integration
+        # aynı sorunu görür; S4-07 backend'e düzeltme şansı daha verir. (Tam denemede tek bir
+        # GET /api/members 404'ü yüzünden 4 adım birden kayboldu.)
+        soft_code, soft_check = soft
+        endpoints = soft_check.details["endpoints"]
+        return {
+            "status": "done",
+            "files": {OUTPUT_FILE: soft_code},
+            "endpoints": endpoints,
+            "attempts": max_attempts,
+            "error": "",
+            "known_issues": [soft_check.reason],
+            "attempt_errors": reasons,
+            "summary": f"{len(endpoints)} endpoint, tablolar: "
+                       f"{', '.join(soft_check.details['tables_used']) or '-'} "
+                       f"(bilinen sorun: {soft_check.reason[:120]})",
+        }
     return {"status": "failed", "files": {OUTPUT_FILE: code} if code else {}, "endpoints": [],
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli kod üretilemedi; son sebep: {previous_error}",
-            "summary": ""}
+            "attempt_errors": reasons, "summary": ""}
 
 
 def main(argv=None) -> int:

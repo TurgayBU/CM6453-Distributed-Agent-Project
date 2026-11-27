@@ -474,3 +474,26 @@ def test_kapsam_kurali_ad_bicimlerini_ve_ara_tablolari_tanir():
     eps = [{"method": "GET", "path": "/api/uyeler"}, {"method": "GET", "path": "/api/kitaplar"}]
     assert role.coverage_issues(eps, schema) == []          # Türkçe çoğul, büyük harf, ara tablo
     assert "kitap" in role.coverage_issues(eps[:1], schema)[0]
+
+
+def test_tekrar_denemede_onceki_kod_verilir_ve_hedefli_duzeltme_istenir():
+    """Tam deneme (27 Kasım): model 3 denemede de dosyayı sıfırdan yazdı, her seferinde başka
+    bir endpoint'i unuttu (GET /api/members 404). Artık önceki kodu görüp yalnızca sorunu düzeltir."""
+    llm = FakeLLM(fenced(ROUTING_BUG_APP), fenced(GOOD_APP))
+    role.run(TASK, BOOKS_CONTEXT, llm)
+    assert "Your previous code:" in llm.prompts[1] and "Fix ONLY this problem" in llm.prompts[1]
+    assert "def do_GET" in llm.prompts[1].split("Your previous code:")[1]
+    assert "Your previous code:" not in llm.prompts[0]
+
+
+def test_son_denemede_yalnizca_endpoint_davranisi_hataliysa_kod_gonderilir():
+    """Sunucu çalışıyor ama bir endpoint hatalı: yapım düşmez, kod bilinen sorunuyla gider;
+    inceleme, testler ve integration (S4-07) backend'e yeniden şans verir."""
+    result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(ROUTING_BUG_APP)), max_attempts=2)
+    assert result["status"] == "done" and result["attempts"] == 2
+    assert "tek kayıt yerine liste" in result["known_issues"][0] and "bilinen sorun" in result["summary"]
+    # sunucu hiç çalışmıyorsa (çöküyor / başlamıyor) yine başarısız
+    dead = GOOD_APP.replace('HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()', 'raise SystemExit(3)')
+    assert dead != GOOD_APP
+    result = role.run(TASK, BOOKS_CONTEXT, FakeLLM(fenced(dead)), max_attempts=2)
+    assert result["status"] == "failed"
