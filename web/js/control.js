@@ -212,6 +212,7 @@ async function runRequirement() {
         return;
     }
     const mode = document.querySelector('input[name="llm-mode"]:checked')?.value || "mock";
+    const buildMode = document.querySelector('input[name="build-mode"]:checked')?.value || "tek";
     showRunError("");
     runInProgress = true;
     setRunEnabled(false);
@@ -226,7 +227,7 @@ async function runRequirement() {
     try {
         const result = await controlFetch("/run", {
             method: "POST",
-            body: JSON.stringify({ requirement: text, llm: mode }),
+            body: JSON.stringify({ requirement: text, llm: mode, build_mode: buildMode }),
         });
         renderRunResult(result);
     } catch (e) {
@@ -302,6 +303,7 @@ function renderRunResult(result) {
                <span class="text-gray-500 text-xs ml-1">(${llmLabel}, ${(result.duration_ms / 1000).toFixed(1)} sn)</span></p>
             <p class="text-[11px] text-gray-500">C = coding · R = reasoning · X = context ağırlığı</p>
         </div>
+        ${(result.plan_parts || []).length ? `<p class="text-xs text-gray-300 mb-2"><span class="text-accent-cyan font-semibold">Parça parça yapım</span> · plan.md: ${result.plan_parts.map((p, i) => `${i + 1}. ${escapeHtml(p)}`).join(" → ")}</p>` : ""}
         <div class="overflow-x-auto"><table class="w-full text-left">
             <thead><tr class="text-[10px] uppercase tracking-wider text-gray-500 border-b border-surface-600/50">
                 <th class="py-2 pr-3 font-medium">Kategori</th><th class="py-2 pr-3 font-medium">Alt görev</th>

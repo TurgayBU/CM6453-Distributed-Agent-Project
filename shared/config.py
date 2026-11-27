@@ -45,6 +45,9 @@ REDIS_DB = 0
 # Agent settings
 HEARTBEAT_INTERVAL = 30  # seconds
 TASK_TIMEOUT = 900  # 15 minutes
+# Sprint 5: "tek" = her ajan dosyasını tek seferde yazar; "parca" = Master önce plan.md
+# hazırlar, ajanlar dosyalarını parça parça büyütür (panelde ve tam_deneme --parca ile seçilir)
+BUILD_MODE = "tek"
 
 # S4-05: geçici hatalarda (Ollama kapalı, ajan kapandı, zaman aşımı) aynı ajana yeniden deneme
 MAX_TASK_RETRIES = 3        # en fazla kaç kez

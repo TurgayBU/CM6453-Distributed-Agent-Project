@@ -658,7 +658,8 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         try:
             if path == "/api/run":
                 data = self._read_json()
-                result = self.control.run(data.get("requirement", ""), data.get("llm", "mock"))
+                result = self.control.run(data.get("requirement", ""), data.get("llm", "mock"),
+                                          data.get("build_mode") or None)
                 return self._send_json(HTTPStatus.OK, result)
             if path == "/api/reset":
                 return self._send_json(HTTPStatus.OK, self.control.reset())

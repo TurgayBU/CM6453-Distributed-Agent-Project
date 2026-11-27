@@ -33,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 sys.path.insert(0, str(HERE))
+import plan_parts  # noqa: E402
 
 from codegen import (  # noqa: E402
     compile_error, extract_code, has_main_guard, non_stdlib_imports,
@@ -75,7 +76,8 @@ def _count_test_cases(code: str) -> int:
     return count
 
 
-def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None) -> str:
+def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None,
+                 previous_code: Optional[str] = None, focus: Optional[str] = None) -> str:
     """Modele gidecek talimat. Modeller İngilizce talimata daha iyi uyduğu için
     talimat İngilizce; gereksinim ve görev metni olduğu gibi eklenir."""
     context = context or {}
@@ -120,6 +122,22 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "name does not start with test_ and that returns the created record.",
         "7. Include if __name__ == \"__main__\": unittest.main() at the end.",
         "8. Reply with exactly one ```python code block and nothing else.",
+    ]
+    if focus:
+        # Parça parça yapım: bu adımda yalnızca bir parçanın testleri eklenir
+        parts += ["", focus]
+        if previous_code:
+            label = ("Your previous test file:" if previous_error else
+                     "Current test file (the tests of the earlier features are finished):")
+            parts += ["", label, "```python", previous_code.strip()[:16000], "```"]
+            if previous_error:
+                parts += [f"It was rejected because: {previous_error}",
+                          "Fix ONLY this problem and send the complete file."]
+            else:
+                parts += ["Add new test methods ONLY for the new feature. Keep the existing "
+                          "tests, helpers and setUpClass exactly as they are; send the complete file."]
+            return "\n".join(p for p in parts if p is not None)
+    parts += [
         "",
         "Start from this skeleton (replace the example test with tests for the real endpoints "
         "in ENDPOINTS; use the real field names from the code above):",
@@ -297,6 +315,8 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
          "failing_tests": ["TestBookAPI.test_x"],
          "failure_kind": None | "backend_failure" | "test_file_broken"}
     """
+    if plan_parts.incremental(context):
+        return run_parts(task, context, llm)
     previous_error, broken = None, None
     code = ""
     for attempt in range(1, max_attempts + 1):
@@ -325,6 +345,111 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli kod üretilemedi; son sebep: {previous_error}",
             "summary": "", **({"failure_kind": broken} if broken else {})}
+
+
+def _test_names(code: str) -> set:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    return {item.name for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef)
+            for item in cls.body if isinstance(item, ast.FunctionDef) and item.name.startswith("test_")}
+
+
+def _backend_endpoint_keys(context: dict) -> list:
+    """app.py'deki ENDPOINTS (backend'de eksik kalan parçaların testi istenmez)."""
+    code = _app_code(context)
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ENDPOINTS"
+                                                for t in node.targets):
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                return []
+            return [plan_parts.endpoint_key(ep) for ep in value if isinstance(ep, dict)]
+    return []
+
+
+def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3) -> dict:
+    """Parça parça yapım (Sprint 5): her parçada o parçanın testleri test dosyasına eklenir ve
+    dosya backend'e karşı hemen çalıştırılır. Test dosyası bozulursa (import, NameError, test
+    içinden test çağrısı...) yalnızca o parçanın eklemesi düzeltilir; önceki testler korunur.
+    Backend'in geçemediği testler bulgudur (S4-03): yeniden denenmez, raporlanır."""
+    parts = plan_parts.parts(context)
+    total = len(parts)
+    backend = set(_backend_endpoint_keys(context))
+    code, details = None, {}
+    reasons, log, known = [], [], []
+    attempts = 0
+    for part in parts:
+        eps = [plan_parts.endpoint_key(ep) for ep in plan_parts.part_endpoints(part)]
+        eps = [key for key in eps if key in backend]
+        if not eps:
+            continue
+        focus = "\n".join([
+            f"The tests are written feature by feature. Now write the tests of feature "
+            f"{part.get('no')} of {total}.",
+            plan_parts.part_text(part),
+            "",
+            "Add 1 to 3 test methods that check exactly this feature (its endpoints and the "
+            "'Done when' items). Do not test later features yet.",
+        ])
+        before = _test_names(code) if code else set()
+        previous_error, attempt_code, accepted = None, None, False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            base = attempt_code if previous_error and attempt_code else code
+            try:
+                raw = _generate(llm, build_prompt(task, context, previous_error, base, focus=focus))
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                previous_error = f"LLM çağrısı başarısız: {exc}"
+                break
+            new = extract_code(raw)
+            check = validate(new, context)
+            problem = None if check.ok else check.reason
+            if problem is None:
+                names = _test_names(new)
+                if before - names:
+                    problem = ("önceki parçaların testleri silinmiş: " + ", ".join(sorted(before - names)) +
+                               ". Mevcut testleri koru, yalnızca yeni testleri ekle")
+                elif not names - before:
+                    problem = "bu parça için yeni bir test_* metodu eklenmemiş"
+            if problem is None:
+                code, details, accepted = new, check.details, True
+                log.append({"no": part.get("no"), "name": part.get("name"), "status": "tamam",
+                            "attempts": attempt, "tests": len(_test_names(new) - before)})
+                break
+            reasons.append(f"{part.get('no')}. parça ({part.get('name')}), {attempt}. deneme: {problem}")
+            previous_error = problem
+            attempt_code = new if new and new.strip() else attempt_code
+        if not accepted:
+            known.append(f"{part.get('no')}. parça ({part.get('name')}) testleri eklenemedi: {previous_error}")
+            log.append({"no": part.get("no"), "name": part.get("name"), "status": "eksik",
+                        "attempts": tries_per_part})
+    if code is None:
+        return {"status": "failed", "files": {}, "test_count": 0, "attempts": attempts,
+                "error": "parça parça yapımda hiçbir parçanın testi yazılamadı; son sebep: "
+                         + (known[-1] if known else "backend'de planın endpoint'i yok"),
+                "attempt_errors": reasons, "parts": log, "summary": ""}
+    summary = unittest_report.summary_text(details) if "tests_run" in details else \
+        f"{details.get('test_count', 0)} test metodu"
+    done = sum(1 for p in log if p["status"] == "tamam")
+    return {
+        "status": "done",
+        "files": {OUTPUT_FILE: code},
+        "attempts": attempts,
+        "error": "",
+        "parts": log,
+        "build_mode": "parca",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"{summary} · parça parça: {done}/{len(log)} parça",
+        **details,
+    }
 
 
 def main(argv=None) -> int:

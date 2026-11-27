@@ -88,9 +88,21 @@ The teammate's computer opens the connection (it polls the Master: "any work for
 - Legacy method with fixed agent addresses: `python3 join.py` (finds the agent from the Tailscale address, checks WSL/Ollama/model/dashboard and starts it; `--kisayol` puts a double-click shortcut on the desktop).
 - Setup and troubleshooting: [`docs/tailscale-setup.md`](docs/tailscale-setup.md)
 
+### Build modes: one shot or part by part (Sprint 5)
+
+Next to the LLM choice the dashboard has **Yapım: Tek seferde / Parça parça** (Build: one shot / part by part).
+
+- **Tek seferde** (default): every agent writes its whole file in one LLM answer.
+- **Parça parça**: small local models write a short, focused piece much better than a whole file, so the build grows piece by piece:
+  1. **Plan:** the Master first asks for a list of small features (e.g. "Add a note", "Delete a note", "Top bar"), then details each feature in a separate request (table fields, endpoints, screen part, "done when" checks). Every answer is checked and normalised in code, and the result is written to `plan.md`.
+  2. **Tables:** the Database Agent creates all tables of the plan once.
+  3. **Features:** the Backend, Testing and Frontend agents grow their files one feature at a time. The new code is checked immediately: it is compiled and started, every endpoint is tried and the tests are run. The earlier features must still be there. A feature that fails is fixed on its own without touching the working code; if it still fails, the last working file is kept and the feature is reported as a known issue.
+
+Fix rounds (code review, S4-07) work on the existing file in one shot. If the plan cannot be made, the build falls back to one shot. Try it from the command line with `python3 tam_deneme.py --parca`.
+
 ### Generated project and GitHub
 
-As results arrive, the generated files are written to `projects/<requirement-id>/` (ignored by git): `database/schema.sql`, `backend/app.py`, `frontend/index.html`, `testing/test_app.py`, `integration/report.md`, `review/<step>.md`, a `README.md` and a `run.py` that starts the application. In the build card:
+As results arrive, the generated files are written to `projects/<requirement-id>/` (ignored by git): `plan.md` (part-by-part builds), `database/schema.sql`, `backend/app.py`, `frontend/index.html`, `testing/test_app.py`, `integration/report.md`, `review/<step>.md`, a `README.md` and a `run.py` that starts the application. In the build card:
 
 - **Projeyi indir (.zip)** (Download project): the whole folder.
 - **GitHub ile giriş yap → GitHub'a gönder** (Sign in with GitHub → Push to GitHub): the project goes as a single commit to a **new** `cm6453-…` repository in the signed-in user's own account. Pushing the same build again adds a new commit to the same repository.

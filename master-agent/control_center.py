@@ -40,6 +40,8 @@ from distribution import distribute, dispatch_ready, handle_result as save_and_d
 from db_writer import _fail_dependents, save_details, save_task_result  # noqa: E402
 import code_review  # noqa: E402
 from task_breakdown import break_down  # noqa: E402
+from build_plan import load_plan, make_plan, save_plan  # noqa: E402
+from plan_parts import BUILD_MODES  # noqa: E402
 from agent_server import WorkerAgent, make_server  # noqa: E402
 from result_receiver import ResultError, expire_overdue, receive_result  # noqa: E402
 from task_runner import TaskRunner, load_role, ollama_llm_factory  # noqa: E402
@@ -250,6 +252,7 @@ class ControlCenter:
         self.db_path = Path(db_path)
         self.master_url = master_url
         self.task_timeout = task_timeout if task_timeout is not None else config.TASK_TIMEOUT
+        self.build_mode = getattr(config, "BUILD_MODE", "tek")  # son yapımın biçimi (Sprint 5)
         self.network_endpoints = dict(network_endpoints or {
             "local": config.AGENT_ENDPOINTS, "tailscale": config.TAILSCALE_ENDPOINTS})
         self.network_endpoints.setdefault("team", {})  # ekip modunda sabit ajan yok
@@ -1253,8 +1256,13 @@ class ControlCenter:
     def _client_for(self, requirement_id) -> "_LoggingClient":
         client = self._clients.get(requirement_id)
         if client is None:  # ör. sistem yeniden başlatıldıktan sonra gelen sonuç
+            context = {}
+            with self._connect() as conn:  # parça parça yapımın planı kaybolmasın
+                plan = load_plan(conn, requirement_id)
+            if plan:
+                context = {"build_mode": "parca", "plan": plan}
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
-                                    pool_assign=self._pool_assign)
+                                    context=context, pool_assign=self._pool_assign)
         return client
 
     def _continue_chain(self, message: dict, info: dict, fail_dependents: bool = True) -> list:
@@ -1308,7 +1316,9 @@ class ControlCenter:
         self.check_review_timeouts()  # S4-04
         with self._connect() as conn:
             # S4-04: incelemesi süren görevlerin ajanı işini bitirdi; onlar zaman aşımına düşmez
-            expired = expire_overdue(conn, self.task_timeout,
+            # parça parça yapımda bir adım birkaç kısa LLM çağrısından oluşur: süre iki katı
+            timeout = self.task_timeout * (2 if self.build_mode == "parca" else 1)
+            expired = expire_overdue(conn, timeout,
                                      skip=code_review.open_review_task_rows(conn))
             for item in expired:  # S3-07: zaman aşımına uğrayanı bekleyenler de failed olur
                 row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
@@ -1349,8 +1359,13 @@ class ControlCenter:
         return MockLLM()
 
     # ---------- görev dağıtımı ----------
-    def run(self, requirement: str, mode: str = "mock") -> dict:
-        """Gereksinimi böler, ajanlara dağıtır, sonucu döndürür."""
+    def run(self, requirement: str, mode: str = "mock", build_mode: Optional[str] = None) -> dict:
+        """Gereksinimi böler, ajanlara dağıtır, sonucu döndürür.
+        build_mode: "tek" (her ajan dosyasını tek seferde yazar) ya da "parca" (Sprint 5:
+        Master önce plan.md hazırlar, ajanlar dosyalarını parça parça büyütür)."""
+        build_mode = build_mode or getattr(config, "BUILD_MODE", "tek")
+        if build_mode not in BUILD_MODES:
+            raise ValueError(f"Bilinmeyen yapım biçimi: {build_mode} (tek / parca)")
         text = " ".join(str(requirement or "").split())
         if len(text) < getattr(config, "MIN_REQUIREMENT_LENGTH", 10):
             raise ValueError("Gereksinim en az 10 karakter olmalı.")
@@ -1364,12 +1379,23 @@ class ControlCenter:
             if team and not self.pool.has_active():
                 raise RuntimeError("Ekipte aktif bilgisayar yok. Ekip arkadaşları kendi panellerindeki "
                                    "'Ekibe katıl' kartından modellerini seçip Aktif et'e basmalı.")
-            tasks = break_down(self._make_llm(mode), text)
+            llm = self._make_llm(mode)
+            tasks = break_down(llm, text)
             self.events.add("run", f"Gereksinim {len(tasks)} alt göreve bölündü")
             # S3-05: ajan görevi çalıştırırken gereksinimi ve LLM modunu bilsin
+            shared_context = {"requirement": text, "llm": mode}
+            plan = None
+            if build_mode == "parca":
+                # Sprint 5: plan parça parça detaylandırılır; her adım mesaj akışında görünür
+                plan = make_plan(llm, text, on_step=lambda msg: self.events.add("run", msg))
+                if plan.get("fallback"):
+                    self.events.add("run", "Plan parçalara bölünemedi: bu yapım tek seferde yapılıyor")
+                    plan, build_mode = None, "tek"
+                else:
+                    shared_context.update(build_mode="parca", plan=plan)
+            self.build_mode = build_mode
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
-                                    context={"requirement": text, "llm": mode},
-                                    pool_assign=self._pool_assign)
+                                    context=shared_context, pool_assign=self._pool_assign)
             self._begin_distributing()
             try:
                 with self._connect() as conn:
@@ -1383,6 +1409,11 @@ class ControlCenter:
                         result = distribute(conn, text, tasks, send=client, endpoints=self.endpoints,
                                             config=config)
                 self._clients[result["requirement_id"]] = client
+                if plan is not None:
+                    with self._connect() as conn:
+                        save_plan(conn, result["requirement_id"], plan)
+                        conn.commit()
+                    self._write_project(result["requirement_id"])
                 self._sync_pool_routing()
             finally:
                 self._finish_distributing()
@@ -1397,6 +1428,8 @@ class ControlCenter:
             return {
                 "requirement_id": result["requirement_id"],
                 "llm": mode,
+                "build_mode": build_mode,
+                "plan_parts": [p["name"] for p in plan["parts"]] if plan else [],
                 "sent": result["sent"],
                 "waiting": result.get("waiting", 0),
                 "failed": result["failed"],

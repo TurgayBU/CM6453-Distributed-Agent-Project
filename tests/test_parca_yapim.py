@@ -1,0 +1,525 @@
+"""Sprint 5: parça parça yapım. Master gereksinimi parçalara bölüp her parçayı ayrı
+detaylandırır (plan.md); ajanlar dosyalarını parça parça büyütür. Ollama gerekmez:
+sahte modeller sırayla cevap verir, kodlar gerçekten derlenip çalıştırılır."""
+import importlib.util
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
+sys.path.insert(0, str(ROOT / "master-agent"))
+
+import build_plan  # noqa: E402
+import plan_parts  # noqa: E402
+
+
+def _load(name, folder):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "worker-agents" / folder / "role.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+backend = _load("backend_role_parca", "backend-agent")
+frontend = _load("frontend_role_parca", "frontend-agent")
+testing = _load("testing_role_parca", "testing-agent")
+database = _load("database_role_parca", "database-agent")
+
+
+class ScriptLLM:
+    """Sırayla verilen cevapları döndürür (son cevap tekrar eder); promptları saklar."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.prompts = []
+
+    def generate(self, prompt, json_mode=True):
+        self.prompts.append(prompt)
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+def fenced(code, lang="python"):
+    return f"```{lang}\n{code}\n```"
+
+
+# ---------------------------------------------------------------- plan (Master)
+PARTS = json.dumps({"parts": [{"name": "Not ekleme", "goal": "Kullanıcı not ekler"},
+                              {"name": "Not silme", "goal": "Kullanıcı not siler"},
+                              {"name": "Sayfa düzeni", "goal": "Üstte başlık çubuğu"}]})
+PART1 = json.dumps({"resource": "Notes", "fields": [{"name": "title", "type": "text"}, "content"],
+                    "endpoints": [{"method": "post", "path": "api/notes", "body": ["title", "content"]}],
+                    "ui": "Başlık ve içerik kutusu, Ekle düğmesi",
+                    "acceptance": ["POST /api/notes başlıkla 201 döner", "başlıksız 400 döner"]})
+PART2 = json.dumps({"resource": "notes", "fields": [],
+                    "endpoints": [{"method": "DELETE", "path": "/api/notes/{noteId}"},
+                                  {"method": "POST", "path": "/api/notes"}],   # tekrar: atılır
+                    "ui": "Her notun yanında Sil düğmesi"})
+PART3 = json.dumps({"resource": "", "endpoints": [], "ui": "Üstte uygulama adını gösteren bir çubuk"})
+
+
+def make_test_plan():
+    return build_plan.make_plan(ScriptLLM(PARTS, "bozuk cevap", PART1, PART2, PART3), "Basit not uygulaması")
+
+
+def test_plan_parca_parca_detaylandirilir_ve_sadelesir():
+    steps = []
+    llm = ScriptLLM(PARTS, "bozuk cevap", PART1, PART2, PART3)
+    plan = build_plan.make_plan(llm, "Basit not uygulaması", on_step=steps.append)
+    assert [p["name"] for p in plan["parts"]] == ["Not ekleme", "Not silme", "Sayfa düzeni"]
+    first, second, third = plan["parts"]
+    # liste endpoint'i ilk parçaya eklenir (eklenen kayıt görülsün, backend her parçada denensin)
+    assert [(e["method"], e["path"]) for e in first["endpoints"]] == [("GET", "/api/notes"), ("POST", "/api/notes")]
+    assert second["endpoints"] == [{"method": "DELETE", "path": "/api/notes/<id>"}]  # {noteId} → <id>, tekrar atıldı
+    assert third["endpoints"] == [] and "çubuk" in third["ui"]
+    assert plan["resources"] == {"notes": [{"name": "title", "type": "TEXT"}, {"name": "content", "type": "TEXT"}]}
+    # her parça ayrı istek; ikinci istek bozuk cevap verdi, tekrar sorundu
+    assert len(llm.prompts) == 5
+    assert "Feature 2 of 3" in llm.prompts[3] and "POST /api/notes" in llm.prompts[3]  # önceki parçalar verilir
+    assert "table notes: title TEXT, content TEXT" in llm.prompts[3]
+    assert steps[0].startswith("Plan: 3 parça") and len(steps) == 4
+    md = build_plan.plan_markdown(plan)
+    assert "### 2. Not silme" in md and "`DELETE /api/notes/<id>`" in md and "**notes**" in md
+
+
+def test_plan_cikarilamazsa_tek_parca_yedek_plan():
+    plan = build_plan.make_plan(ScriptLLM("anlamsız"), "Basit not uygulaması")
+    assert plan["fallback"] and len(plan["parts"]) == 1
+    assert not plan_parts.incremental({"build_mode": "parca", "plan": plan})  # tek seferde yapılır
+
+
+def test_plan_veritabanina_yazilir_ve_okunur(tmp_path):
+    with sqlite3.connect(tmp_path / "x.db") as conn:
+        conn.execute("CREATE TABLE requirements (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO requirements VALUES (7)")
+        plan = make_test_plan()
+        build_plan.save_plan(conn, 7, plan)
+        assert build_plan.load_plan(conn, 7) == plan
+        assert build_plan.load_plan(conn, 8) is None
+
+
+def test_yol_ve_ad_sadelestirme():
+    assert plan_parts.normalize_path("api/Notes/:id") == "/api/notes/<id>"
+    assert plan_parts.normalize_path("/api/notes/{note_id}/") == "/api/notes/<id>"
+    assert plan_parts.normalize_path("/notes") == "/api/notes"
+    assert plan_parts.ident("Üyeler Listesi") == "uyeler_listesi"
+
+
+def test_duzeltme_turlarinda_parca_parca_calisilmaz():
+    ctx = {"build_mode": "parca", "plan": make_test_plan()}
+    assert plan_parts.incremental(ctx)
+    assert not plan_parts.incremental({**ctx, "review": {"round": 2}})
+    assert not plan_parts.incremental({**ctx, "revision_files": {"backend/app.py": "x"}})
+    assert not plan_parts.incremental({**ctx, "build_mode": "tek"})
+
+
+# ---------------------------------------------------------------- uygulama parçaları
+SCHEMA = ("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+          "title TEXT NOT NULL, content TEXT);")
+
+APP_HEAD = '''import json
+import sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+DB = "app.db"
+SCHEMA = """''' + SCHEMA + '''"""
+
+ENDPOINTS = [
+    {"method": "GET", "path": "/api/notes", "description": "List notes"},
+    {"method": "POST", "path": "/api/notes", "description": "Create a note"},
+__EXTRA__]
+
+
+def db():
+    conn = sqlite3.connect(DB)
+    conn.executescript(SCHEMA)
+    return conn
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_json(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        try:
+            rows = db().execute("SELECT id, title, content FROM notes").fetchall()
+        except sqlite3.Error as exc:
+            return self.send_json(500, {"error": str(exc)})
+        self.send_json(200, [{"id": r[0], "title": r[1], "content": r[2]} for r in rows])
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+            conn = db()
+            cur = conn.execute("INSERT INTO notes (title, content) VALUES (?, ?)",
+                               (data["title"], data.get("content", "")))
+            conn.commit()
+        except (ValueError, KeyError, TypeError) as exc:
+            return self.send_json(400, {"error": str(exc)})
+        except sqlite3.Error as exc:
+            return self.send_json(500, {"error": str(exc)})
+        self.send_json(201, {"id": cur.lastrowid, "title": data["title"]})
+__METHODS__
+
+if __name__ == "__main__":
+    db()
+    HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()
+'''
+
+DELETE_METHOD = '''
+    def do_DELETE(self):
+        parts = self.path.strip("/").split("/")
+        if len(parts) != 3 or not parts[2].isdigit():
+            return self.send_json(404, {"error": "not found"})
+        try:
+            conn = db()
+            cur = conn.execute("DELETE FROM notes WHERE id = ?", (int(parts[2]),))
+            conn.commit()
+        except sqlite3.Error as exc:
+            return self.send_json(500, {"error": str(exc)})
+        if cur.rowcount == 0:
+            return self.send_json(404, {"error": "not found"})
+        self.send_json(200, {"deleted": int(parts[2])})
+'''
+
+APP_V1 = APP_HEAD.replace("__EXTRA__", "").replace("__METHODS__", "")
+APP_V2 = APP_HEAD.replace(
+    "__EXTRA__", '    {"method": "DELETE", "path": "/api/notes/<id>", "description": "Delete a note"},\n'
+).replace("__METHODS__", DELETE_METHOD)
+# 2. parçayı eklerken önceki parçayı silen cevap (model dosyayı baştan yazdı)
+APP_LOST = APP_V2.replace('    {"method": "POST", "path": "/api/notes", "description": "Create a note"},\n', "")
+
+
+def plan_context(files=None):
+    return {"requirement": "Basit not uygulaması", "build_mode": "parca", "plan": make_test_plan(),
+            "files": {"database/schema.sql": SCHEMA, **(files or {})}}
+
+
+TASK = {"title": "API", "description": "Not uygulaması için REST API"}
+
+
+def test_backend_parca_parca_buyur_ve_onceki_parcayi_korur():
+    llm = ScriptLLM(fenced(APP_V1), fenced(APP_LOST), fenced(APP_V2))
+    result = backend.run(TASK, plan_context(), llm)
+    assert result["status"] == "done", result
+    assert result["build_mode"] == "parca"
+    assert [(p["no"], p["status"], p["attempts"]) for p in result["parts"]] == [
+        (1, "tamam", 1), (2, "tamam", 2), (3, "ekran", 0)]
+    assert {(e["method"], e["path"]) for e in result["endpoints"]} == {
+        ("GET", "/api/notes"), ("POST", "/api/notes"), ("DELETE", "/api/notes/<id>")}
+    assert "parça parça: 2/2 parça" in result["summary"]
+    # 1. parça: iskeletten, yalnızca o parçanın endpoint'leri istenir
+    assert "Now build feature 1 of 3" in llm.prompts[0] and "Start from this skeleton" in llm.prompts[0]
+    assert "DELETE" not in llm.prompts[0].split("Now build feature 1")[1].split("Start from")[0]
+    # 2. parça: çalışan kod verilir, yalnızca yeni parça eklenir
+    assert "Current code" in llm.prompts[1] and 'def do_POST' in llm.prompts[1]
+    # önceki parçayı silen cevap reddedildi, sebebi söylendi
+    assert "önceki parçaların endpoint'leri silinmiş: POST /api/notes" in llm.prompts[2]
+    assert any("2. parça (Not silme), 1. deneme" in e for e in result["attempt_errors"])
+
+
+def test_backend_eklenemeyen_parca_son_calisan_kodu_bozmaz():
+    llm = ScriptLLM(fenced(APP_V1), fenced(APP_LOST))
+    result = backend.run(TASK, plan_context(), llm)
+    assert result["status"] == "done"
+    assert result["files"]["backend/app.py"].strip() == APP_V1.strip()  # çalışan 1. parça korunur
+    assert result["known_issues"] and "2. parça (Not silme) eklenemedi" in result["known_issues"][0]
+    assert "(eksik: 1)" in result["summary"]
+
+
+def test_backend_tek_seferde_modu_degismedi():
+    ctx = {**plan_context(), "build_mode": "tek"}
+    llm = ScriptLLM(fenced(APP_V2))
+    result = backend.run(TASK, ctx, llm)
+    assert result["status"] == "done" and "parts" not in result
+    assert "feature" not in llm.prompts[0].lower()
+
+
+# ---------------------------------------------------------------- frontend
+PAGE = '''<!DOCTYPE html>
+<html>
+<head><title>Notlar</title></head>
+<body>
+<h1>Notlar</h1>
+<div id="error"></div>
+<form id="add"><input id="title"><button>Ekle</button></form>
+<ul id="list"></ul>
+<script>
+const API_BASE = "http://localhost:9000";
+async function load() {
+  try {
+    const res = await fetch(API_BASE + "/api/notes");
+    const notes = await res.json();
+    const list = document.getElementById("list");
+    list.textContent = "";
+    for (const n of notes) {
+      const li = document.createElement("li");
+      li.textContent = n.title;
+      __DELETE__
+      list.appendChild(li);
+    }
+  } catch (e) { document.getElementById("error").textContent = "Hata: " + e; }
+}
+document.getElementById("add").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  await fetch(API_BASE + "/api/notes", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({title: document.getElementById("title").value})});
+  load();
+});
+load();
+</script>
+</body>
+</html>'''
+DELETE_JS = '''const b = document.createElement("button");
+      b.textContent = "Sil";
+      b.onclick = async () => { await fetch(API_BASE + "/api/notes/" + n.id, {method: "DELETE"}); load(); };
+      li.appendChild(b);'''
+PAGE_V1 = PAGE.replace("__DELETE__", "")
+PAGE_V2 = PAGE.replace("__DELETE__", DELETE_JS)
+PAGE_V3 = PAGE_V2.replace("<h1>Notlar</h1>", '<nav class="bar">Not Defteri</nav>\n<h1>Notlar</h1>')
+
+
+def test_frontend_sayfa_parca_parca_buyur():
+    ctx = plan_context({"backend/app.py": APP_V2})
+    llm = ScriptLLM(fenced(PAGE_V1, "html"), fenced(PAGE_V1, "html"), fenced(PAGE_V2, "html"),
+                    fenced(PAGE_V3, "html"))
+    result = frontend.run({"title": "Arayüz"}, ctx, llm)
+    assert result["status"] == "done", result
+    assert [(p["no"], p["status"], p["attempts"]) for p in result["parts"]] == [
+        (1, "tamam", 1), (2, "tamam", 2), (3, "tamam", 1)]
+    assert "sayfa şu endpoint'leri kullanmıyor: DELETE /api/notes/<id>" in llm.prompts[2]
+    assert "Current page" in llm.prompts[1] and "Current page" in llm.prompts[3]
+    assert "Üstte uygulama adını gösteren bir çubuk" in llm.prompts[3]   # yalnızca ekran parçası
+    assert 'class="bar"' in result["files"]["frontend/index.html"]
+
+
+def test_frontend_backendde_olmayan_parcayi_istemez():
+    ctx = plan_context({"backend/app.py": APP_V1})       # backend silme parçasını ekleyemedi
+    result = frontend.run({"title": "Arayüz"}, ctx, ScriptLLM(fenced(PAGE_V1, "html")))
+    assert result["status"] == "done" and not result.get("known_issues"), result
+
+
+# ---------------------------------------------------------------- testing
+TESTS_HEAD = '''import json
+import sqlite3
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import HTTPServer
+
+import app
+
+
+class TestNotes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            with sqlite3.connect(getattr(app, "DB", "app.db")) as conn:
+                conn.executescript(getattr(app, "SCHEMA", ""))
+        except sqlite3.Error:
+            pass
+        cls.server = HTTPServer(("127.0.0.1", 0), app.Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def request(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read() or b"null")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"null")
+
+    def create_note(self):
+        return self.request("POST", "/api/notes", {"title": "a"})[1]
+
+    def test_create_note(self):
+        status, body = self.request("POST", "/api/notes", {"title": "a"})
+        self.assertEqual(status, 201)
+        self.assertIn("id", body)
+
+    def test_create_without_title(self):
+        status, _ = self.request("POST", "/api/notes", {})
+        self.assertEqual(status, 400)
+__MORE__
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+DELETE_TEST = '''
+    def test_delete_note(self):
+        note = self.create_note()
+        status, _ = self.request("DELETE", f"/api/notes/{note['id']}")
+        self.assertEqual(status, 200)
+'''
+TESTS_V1 = TESTS_HEAD.replace("__MORE__", "")
+TESTS_V2 = TESTS_HEAD.replace("__MORE__", DELETE_TEST)
+TESTS_BROKEN = TESTS_V2.replace("note = self.create_note()", "_, note = self.test_create_note()")
+
+
+def test_testler_parca_parca_eklenir_ve_hemen_calisir():
+    ctx = plan_context({"backend/app.py": APP_V2})
+    llm = ScriptLLM(fenced(TESTS_V1), fenced(TESTS_BROKEN), fenced(TESTS_V2))
+    result = testing.run({"title": "Testler"}, ctx, llm)
+    assert result["status"] == "done", result
+    assert [(p["no"], p["status"], p["attempts"]) for p in result["parts"]] == [(1, "tamam", 1), (2, "tamam", 2)]
+    assert result["passed"] == 3 and result["failed"] == 0
+    assert "self.test_create_note()" in llm.prompts[2]           # bozuk ekleme düzeltildi
+    assert "Current test file" in llm.prompts[1] and "def test_create_note" in llm.prompts[1]
+
+
+def test_testler_onceki_parcanin_testini_silemez():
+    ctx = plan_context({"backend/app.py": APP_V2})
+    only_delete = TESTS_V2.replace("    def test_create_without_title", "    def _gone")
+    llm = ScriptLLM(fenced(TESTS_V1), fenced(only_delete), fenced(TESTS_V2))
+    result = testing.run({"title": "Testler"}, ctx, llm)
+    assert "önceki parçaların testleri silinmiş: test_create_without_title" in llm.prompts[2]
+    assert result["status"] == "done" and result["passed"] == 3
+
+
+# ---------------------------------------------------------------- database
+def test_veritabani_planin_tablolarini_kurar():
+    ctx = plan_context()
+    prompt = database.build_prompt({"title": "Şema"}, {**ctx, "files": {}})
+    assert "- notes(title TEXT, content TEXT)" in prompt
+    wrong = "CREATE TABLE IF NOT EXISTS note_items (id INTEGER PRIMARY KEY, title TEXT);"
+    check = database.validate(wrong, {**ctx, "files": {}})
+    assert not check.ok and "notes" in check.reason
+    assert database.validate(SCHEMA, {**ctx, "files": {}}).ok
+
+
+# ---------------------------------------------------------------- uçtan uca (ekip modu)
+from test_team_pool import master, wait_for, worker  # noqa: E402,F401  (pytest fixture)
+
+LLM_TASKS = json.dumps({"tasks": [
+    {"category": c, "title": c, "description": "x", "priority": i,
+     "weights": {"coding": 0.4, "reasoning": 0.4, "context": 0.2}}
+    for i, c in enumerate(("frontend", "backend", "database", "testing"), start=1)]})
+
+
+class MasterLLM:
+    """Görev bölme ve plan istekleri (Master)."""
+    def __init__(self):
+        self.prompts = []
+
+    def generate(self, prompt, json_mode=True):
+        self.prompts.append(prompt)
+        if "as a list of small features" in prompt:
+            return PARTS
+        if "Describe ONE feature" in prompt:
+            return {1: PART1, 2: PART2, 3: PART3}[int(prompt.split("Feature ")[1].split(" of")[0])]
+        return LLM_TASKS
+
+
+class TeamLLM:
+    """Ekip arkadaşının modeli: hangi ajan, hangi parça istendiyse onun cevabı."""
+    def __init__(self, seen):
+        self.seen = seen
+
+    def generate(self, prompt, json_mode=True):
+        feature = None
+        for k in (1, 2, 3):
+            if f"feature {k} of 3" in prompt:
+                feature = k
+        if "Database Agent" in prompt:
+            self.seen.append("database")
+            return fenced(SCHEMA, "sql")
+        if "backend developer agent" in prompt:
+            self.seen.append(f"backend {feature}")
+            return fenced(APP_V1 if feature == 1 else APP_V2)
+        if "frontend developer agent" in prompt:
+            self.seen.append(f"frontend {feature}")
+            return fenced({1: PAGE_V1, 2: PAGE_V2}.get(feature, PAGE_V3), "html")
+        if "testing agent" in prompt:
+            self.seen.append(f"testing {feature}")
+            return fenced(TESTS_V1 if feature == 1 else TESTS_V2)
+        raise AssertionError("beklenmeyen prompt: " + prompt[:200])
+
+
+def test_ekipte_parca_parca_yapim_bastan_sona(master):
+    from types import SimpleNamespace
+    center, url, db_path = master
+    center._llm_factory = lambda mode: MasterLLM()
+    seen = []
+    real = {"database": database, "backend": backend, "frontend": frontend, "testing": testing}
+
+    def rol(category):
+        if category in real:
+            return real[category]
+        if category == "review":
+            return SimpleNamespace(run=lambda t, c, l: {
+                "status": "done", "summary": "Onaylandı", "files": {"review/x.md": "ok"},
+                "verdict": "approved", "serious": 0})
+        return SimpleNamespace(run=lambda t, c, l: {          # integration
+            "status": "done", "files": {"integration/report.md": "# Integration\nok"},
+            "checks": [{"key": "endpoints", "status": "pass", "problems": []}]})
+
+    workers = [worker(url, "esra", "qwen2.5-coder:7b")]
+    for w in workers:
+        w.runner.role_loader = rol
+        w.runner.llm_factory = lambda model: TeamLLM(seen)
+        w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 1)
+        info = center.run("Basit not uygulaması", mode="ollama_yok", build_mode="parca")
+        assert info["build_mode"] == "parca"
+        assert info["plan_parts"] == ["Not ekleme", "Not silme", "Sayfa düzeni"]
+        req_id = info["requirement_id"]
+
+        def finished():
+            with sqlite3.connect(db_path) as conn:
+                rows = conn.execute("SELECT status FROM tasks WHERE requirement_id = ?", (req_id,)).fetchall()
+            return rows and all(s == "done" for (s,) in rows)
+        assert wait_for(finished, 90), seen
+        # her ajan dosyasını parça parça yazdı; sıra: önce tablolar, sonra parça parça kod
+        assert seen[0] == "database"
+        assert [s for s in seen if s.startswith("backend")][:2] == ["backend 1", "backend 2"]
+        assert [s for s in seen if s.startswith("frontend")] == ["frontend 1", "frontend 2", "frontend 3"]
+        assert [s for s in seen if s.startswith("testing")] == ["testing 1", "testing 2"]
+        project = center.projects_dir / str(req_id)
+        assert "### 2. Not silme" in (project / "plan.md").read_text(encoding="utf-8")
+        assert 'class="bar"' in (project / "frontend" / "index.html").read_text(encoding="utf-8")
+        assert "do_DELETE" in (project / "backend" / "app.py").read_text(encoding="utf-8")
+        with sqlite3.connect(db_path) as conn:
+            details = dict(conn.execute(
+                """SELECT t.category, r.details FROM task_results r JOIN tasks t ON t.id = r.task_id
+                   WHERE t.requirement_id = ? AND t.category = 'testing'""", (req_id,)).fetchall())
+        assert json.loads(details["testing"])["passed"] == 3
+        messages = [e["message"] for e in center.events.since(0)]
+        assert any(m.startswith("Plan: 3 parça") for m in messages)
+    finally:
+        for w in workers:
+            w.stop()
+
+
+def test_plan_cikmazsa_tek_seferde_yapilir(master):
+    center, url, db_path = master
+    center._llm_factory = lambda mode: ScriptLLM(LLM_TASKS)   # plan isteklerine de görev listesi döner
+    w = worker(url, "esra", "qwen2.5-coder:7b")
+    w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 1)
+        info = center.run("Basit not uygulaması", mode="mock", build_mode="parca")
+        assert info["build_mode"] == "tek" and info["plan_parts"] == []
+        assert any("tek seferde" in e["message"] for e in center.events.since(0))
+    finally:
+        w.stop()
+    with pytest.raises(ValueError, match="Bilinmeyen yapım biçimi"):
+        center.run("Basit not uygulaması", mode="mock", build_mode="yanlis")

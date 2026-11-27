@@ -39,6 +39,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
+import plan_parts  # noqa: E402
 from codegen import FENCE_RE, GREEDY_FENCE_RE, compile_error  # noqa: E402
 
 CATEGORY = "frontend"
@@ -192,7 +193,7 @@ def endpoint_prefix(path: str) -> str:
 
 # ---------------------------------------------------------------- prompt
 def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None,
-                 previous_code: Optional[str] = None) -> str:
+                 previous_code: Optional[str] = None, focus: Optional[str] = None) -> str:
     """Modele gidecek talimat. Modeller İngilizce talimata daha iyi uyduğu için
     talimat İngilizce; gereksinim ve görev metni olduğu gibi eklenir."""
     context = context or {}
@@ -240,6 +241,18 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "never use alert() for every result.",
         "5. Close every tag you open; the file must be valid HTML.",
         "6. Reply with exactly one ```html code block and nothing else.",
+    ]
+    if focus:
+        # Parça parça yapım: bu adımda sayfaya yalnızca bir parça eklenir
+        parts += ["", focus]
+        if previous_code and not previous_error:
+            parts += ["", "Current page (the earlier features are finished and work):",
+                      "```html", previous_code.strip()[:16000], "```",
+                      "Add ONLY the new feature to this page (a new section, form, button or "
+                      "column). Keep everything that is already there exactly as it is and send "
+                      "the complete file."]
+            return "\n".join(p for p in parts if p is not None)
+    parts += [
         "",
         "Start from this template and complete it:",
         "```html", TEMPLATE.strip().replace(DEFAULT_API_BASE, base), "```",
@@ -444,6 +457,8 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
         {"status": "done" | "failed", "files": {"frontend/index.html": "..."},
          "endpoints_used": [...], "attempts": n, "error": "...", "summary": "..."}
     """
+    if plan_parts.incremental(context):
+        return run_parts(task, context, llm)
     previous_error = None
     code = ""
     previous_code = None
@@ -472,6 +487,91 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli arayüz üretilemedi; son sebep: {previous_error}",
             "summary": ""}
+
+
+def _backend_keys(context: dict) -> set:
+    return {plan_parts.endpoint_key(ep) for ep in backend_endpoints(context)}
+
+
+def _part_wanted(context: dict, upto: int) -> list:
+    """Planın upto. parçaya kadarki endpoint'lerinden backend'de gerçekten olanlar (backend'in
+    eksik kalan parçası için frontend'den olmayan adresi çağırması istenmez)."""
+    have = _backend_keys(context)
+    found = {plan_parts.endpoint_key(ep): ep for ep in backend_endpoints(context)}
+    return [found[key] for key in plan_parts.planned_endpoints(context, upto=upto) if key in have]
+
+
+def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3) -> dict:
+    """Parça parça yapım (Sprint 5): sayfa her parçada bir bölüm büyür. Eklenen sayfa hemen
+    kontrol edilir (geçerli HTML, script, fetch) ve o ana kadarki parçaların endpoint'lerini
+    hâlâ kullanıyor mu diye bakılır. Geçmeyen parça önceki bölümleri bozmadan düzeltilir;
+    düzelmezse son çalışan sayfa korunur ve parça 'bilinen sorun' olarak raporlanır."""
+    parts = plan_parts.parts(context)
+    total = len(parts)
+    code, last_check = None, None
+    reasons, log, known = [], [], []
+    attempts = 0
+    for part in parts:
+        if not (plan_parts.part_endpoints(part) or part.get("ui")):
+            continue
+        wanted = _part_wanted(context, part.get("no"))
+        focus = "\n".join([
+            f"This page is built feature by feature. Now add feature {part.get('no')} of {total}.",
+            plan_parts.part_text(part),
+            *(["", "After this step the page must call these endpoints (earlier features + this one):",
+               *[f"- {ep['method']} {ep['path']}" for ep in wanted]] if wanted else []),
+            "Do NOT build later features yet.",
+        ])
+        previous_error, attempt_code, accepted = None, None, False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            base = attempt_code if previous_error and attempt_code else code
+            try:
+                raw = _generate(llm, build_prompt(task, context, previous_error, base, focus=focus))
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                previous_error = f"LLM çağrısı başarısız: {exc}"
+                break
+            new = extract_html(raw)
+            check = validate(new, context)
+            problem = None if check.ok else check.reason
+            if problem is None:
+                missing = [f"{ep['method']} {ep['path']}" for ep in wanted
+                           if not used_endpoints(new, [ep])]
+                if missing:
+                    problem = ("sayfa şu endpoint'leri kullanmıyor: " + ", ".join(missing) +
+                               ". Bu parçanın bölümünü ekle, önceki bölümleri koru")
+            if problem is None:
+                code, last_check, accepted = new, check, True
+                log.append({"no": part.get("no"), "name": part.get("name"), "status": "tamam",
+                            "attempts": attempt})
+                break
+            reasons.append(f"{part.get('no')}. parça ({part.get('name')}), {attempt}. deneme: {problem}")
+            previous_error = problem
+            attempt_code = new if new and new.strip() else attempt_code
+        if not accepted:
+            known.append(f"{part.get('no')}. parça ({part.get('name')}) eklenemedi: {previous_error}")
+            log.append({"no": part.get("no"), "name": part.get("name"), "status": "eksik",
+                        "attempts": tries_per_part})
+    if code is None:
+        return {"status": "failed", "files": {}, "endpoints_used": [], "attempts": attempts,
+                "error": "parça parça yapımda sayfanın hiçbir parçası çalışır hale gelmedi; son sebep: "
+                         + (known[-1] if known else "plan boş"),
+                "attempt_errors": reasons, "parts": log, "summary": ""}
+    used = last_check.details["endpoints_used"]
+    done = sum(1 for p in log if p["status"] == "tamam")
+    return {
+        "status": "done",
+        "files": {OUTPUT_FILE: code},
+        "attempts": attempts,
+        "error": "",
+        "parts": log,
+        "build_mode": "parca",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"index.html ({last_check.details['lines']} satır), kullanılan endpoint'ler: "
+                   f"{', '.join(used) or '-'} · parça parça: {done}/{len(log)} parça",
+        **last_check.details,
+    }
 
 
 def main(argv=None) -> int:
