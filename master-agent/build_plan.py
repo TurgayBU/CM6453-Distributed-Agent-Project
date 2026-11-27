@@ -259,43 +259,64 @@ MAX_FEATURES = 8
 
 
 def analysis_prompt(requirement: str) -> str:
+    # Örnek cevap bilerek yer tutuculu: somut bir örnek (notes, books) verilince modeller onu
+    # kopyaladı (ölçüm: not uygulamasına books/members, yapılacaklar listesine notes yazıldı)
     return "\n".join([
-        "You are the Master agent of a software team. Analyse the requirement below before "
+        "You are the Master agent of a software team. Analyse ONLY the requirement below before "
         "anything is built. The team builds a small web app: a JSON REST API, a SQLite database "
         "and one HTML page.",
         "",
-        f"Project requirement:\n{requirement}",
+        f"Requirement:\n<<<\n{requirement}\n>>>",
         "",
-        "1. app_name: a short English name for the app.",
-        "2. entities: the kinds of records the app stores, as plural lowercase English table "
-        "names (notes, books, members) with singular (note, book, member) and fields (without id "
-        f"and created_at). type is one of {', '.join(FIELD_TYPES)}. required: true if a record "
-        "makes no sense without it. max_length for TEXT fields (e.g. 200 for a title, 2000 for a "
-        "long text). A link to another table is a field named <singular>_id (e.g. book_id).",
-        "3. operations: what the users must be able to do, each written as ONE action on an "
-        f"entity: {', '.join(ACTIONS)}. Express domain actions this way: borrowing a book = create "
-        "on loans, returning it = update on loans, searching books = list on books. title: a short "
-        "English name. ui: one short sentence about this part of the page.",
-        "4. rules: business rules the requirement states or clearly implies, beyond simple field "
-        "checks (e.g. a book that is on loan cannot be borrowed again). Usually an empty list. "
-        "error: the English error message shown to the user.",
-        "5. Only what the requirement asks for. Always include list for every entity. Do NOT add "
-        "users, login, permissions, pagination, search or anything else that is not asked for.",
-        "Reply with JSON only:",
-        '{"app_name": "Notes", "entities": [{"name": "notes", "singular": "note", "fields": ['
-        '{"name": "title", "type": "TEXT", "required": true, "max_length": 200}, '
-        '{"name": "content", "type": "TEXT", "required": false, "max_length": 2000}]}], '
-        '"operations": [{"entity": "notes", "action": "list", "title": "List notes", '
-        '"ui": "The notes, newest first"}, {"entity": "notes", "action": "create", "title": '
-        '"Add a note", "ui": "A form with title and content"}], "rules": []}',
+        "Write:",
+        "1. app_name: a short English name for this app.",
+        "2. entities: the kinds of records THIS requirement talks about, nothing else. name: plural "
+        "lowercase English table name; singular: its singular; source: the word of the "
+        "requirement it comes from, copied exactly as written there. fields: the columns "
+        f"(without id and created_at); type is one of {', '.join(FIELD_TYPES)}; required: true if "
+        "a record makes no sense without it; max_length for TEXT. A link to another table is a "
+        "field named <singular>_id with type INTEGER.",
+        "3. operations: what the users of THIS requirement must be able to do, each written as "
+        f"ONE action on an entity: {', '.join(ACTIONS)}. A domain action becomes one of these "
+        "(borrowing = create on the loans table, returning = update on it, cancelling an "
+        "appointment = delete, searching = list, marking as done = update). title: short English "
+        "name; ui: one short sentence about this part of the page.",
+        "4. rules: every restriction the requirement states (look for words like no, not, only, "
+        "never, same, twice, at most, cannot, olmasın, verilmesin, sadece, en fazla, aynı). rule: "
+        "the restriction in English; source: the words of the requirement, copied exactly; "
+        "error: the English message shown when it is broken. Empty list if there is none.",
+        "5. Do NOT add tables, operations or rules that the requirement does not mention. No "
+        "users, login, permissions, pagination or search unless the requirement asks for them.",
+        "",
+        "Reply with JSON only, in this shape (replace every <...>):",
+        '{"app_name": "<name>", "entities": [{"name": "<plural table>", "singular": "<singular>", '
+        '"source": "<word from the requirement>", "fields": [{"name": "<column>", "type": "TEXT", '
+        '"required": true, "max_length": 200}]}], "operations": [{"entity": "<plural table>", '
+        '"action": "<list|create|view|update|delete>", "title": "<short name>", "ui": "<sentence>"}], '
+        '"rules": [{"entity": "<plural table>", "action": "<create|update|delete>", "rule": "<restriction>", '
+        '"source": "<words from the requirement>", "error": "<message>"}]}',
     ])
+
+
+def from_requirement(source, requirement: str) -> Optional[bool]:
+    """Modelin 'gereksinimdeki şu sözcükten' dediği gerçekten gereksinimde geçiyor mu?
+    None: kaynak yazılmamış (karar verilemez). Ek almış Türkçe sözcükler için ilk 4 harf yeter."""
+    text = str(source or "").strip().lower()
+    if not text or "<" in text:
+        return None
+    req = str(requirement or "").lower()
+    words = re.findall(r"[a-zçğıöşü0-9]+", text)
+    req_words = re.findall(r"[a-zçğıöşü0-9]+", req)
+    return bool(words) and all(any(r.startswith(w[:4]) or w.startswith(r[:4]) for r in req_words if len(r) >= 3)
+                               for w in words if len(w) >= 3)
 
 
 # Gereksinimde geçmesi gereken sözcükler: model istenmeyen işlemleri de ekliyor (tam deneme:
 # 'not ekle, listele, sil' için ayrıntı ve güncelleme de eklendi, backend 16 dk sürdü)
 ACTION_WORDS = {
     "create": ("add", "create", "new", "register", "write", "post", "ekle", "oluştur", "olustur",
-               "kaydet", "yaz", "yeni", "ödünç", "odunc", "borrow", "kayıt", "kayit"),
+               "kaydet", "yaz", "yeni", "ödünç", "odunc", "borrow", "kayıt", "kayit", "alabil",
+               "alsın", "alsin", "rezerv", "reserv", "booking", "sipariş", "siparis", "order"),
     "view": ("view", "detail", "open", "show", "see", "read", "ayrıntı", "ayrinti", "detay",
              "görüntüle", "goruntule", "gör", "gor", "aç", "oku", "incele"),
     "update": ("update", "edit", "change", "modify", "return", "complete", "mark", "güncelle",
@@ -343,6 +364,8 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
                 except (TypeError, ValueError):
                     pass
                 fields.append(field)
+        if requirement and from_requirement(ent.get("source"), requirement) is False:
+            continue  # gereksinimde olmayan tablo (model örnek ya da başka uygulama uydurdu)
         entities[name] = fields
         sing = ident(ent.get("singular"))
         if sing and sing != name:
@@ -381,6 +404,8 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
             continue
         entity, action = ident(r.get("entity")), str(r.get("action") or "").lower().strip()
         text = " ".join(str(r.get("rule") or "").split())[:200]
+        if requirement and from_requirement(r.get("source"), requirement) is False:
+            continue
         if (entity, action) in have and action != "list" and text:
             rules.append({"entity": entity, "action": action, "rule": text,
                           "error": " ".join(str(r.get("error") or "Not allowed").split())[:120]})

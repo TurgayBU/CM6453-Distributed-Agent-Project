@@ -10,8 +10,8 @@ yazılmış doğru cevaplarla karşılaştırır. Frontend/backend çalışmaz: 
 Puan (her gereksinim için, 0-100):
     tablolar   beklenen tabloların bulunanı (eş anlamlı adlar kabul)
     işlemler   beklenen işlemlerin bulunanı (tablo + işlem)
-    fazlalık   gereksinimde olmayan işlem başına -10 (sistem bunları zaten eler; modelin
-               ne kadar uydurduğunu gösterir)
+    fazlalık   sistemin ayıklamasından sonra kalan, gereksinimde olmayan işlem başına -10
+               ('Fazla işlem' sütunu modelin ham cevabındaki uydurmayı gösterir)
     kural      gereksinimde bir iş kuralı varsa modelin onu yazması
     geçerli    cevap okunabilir JSON mu (değilse 0 puan)
 Sonuç model_eval/results/master_plan_<zaman>.md dosyasına da yazılır.
@@ -54,7 +54,9 @@ CASES = [
 ]
 
 
-def score(case: dict, analysis) -> dict:
+def score(case: dict, analysis, raw=None) -> dict:
+    """analysis: sistemin kullandığı (ayıklanmış) analiz; raw: modelin ham cevabı (fazlalık
+    sayısı ondan: modelin ne kadar uydurduğunu gösterir, sistem bunları zaten eler)."""
     if not analysis:
         return {"valid": False, "tables": 0, "ops": 0, "extra": 0, "rule": 0, "total": 0, "found": "-"}
     alias = {}
@@ -65,9 +67,16 @@ def score(case: dict, analysis) -> dict:
     t_score = len(tables & set(case["entities"])) / len(case["entities"])
     ops = {(alias.get(o["entity"], o["entity"]), o["action"]) for o in analysis["operations"]}
     o_score = len(ops & case["ops"]) / len(case["ops"])
-    extra = len(ops - case["ops"] - {(t, "list") for t in tables})
+    if raw:
+        raw_tables = {alias.get(e, e) for e in raw["entities"]}
+        raw_ops = {(alias.get(o["entity"], o["entity"]), o["action"]) for o in raw["operations"]}
+        extra = len(raw_ops - case["ops"] - {(t, "list") for t in raw_tables})
+    else:
+        extra = len(ops - case["ops"] - {(t, "list") for t in tables})
+    # puan: sistemin kullandığı analiz; uydurma ayrıca 'fazla işlem' sütununda görünür
+    kept_extra = len(ops - case["ops"] - {(t, "list") for t in tables})
     rule = 1.0 if not case["rule"] else (1.0 if analysis.get("rules") else 0.0)
-    total = max(0.0, 100 * (0.35 * t_score + 0.45 * o_score + 0.2 * rule) - 10 * extra)
+    total = max(0.0, 100 * (0.35 * t_score + 0.45 * o_score + 0.2 * rule) - 10 * kept_extra)
     found = "; ".join(f"{e}: {', '.join(sorted(o['action'] for o in analysis['operations'] if o['entity'] == e))}"
                       for e in analysis["entities"])
     if analysis.get("rules"):
@@ -84,12 +93,13 @@ def run_model(model: str, think, url: str, cases=CASES, client=None) -> list:
         started = time.time()
         try:
             raw = llm.generate(build_plan.analysis_prompt(case["requirement"]), json_mode=True)
-            # sistemle aynı: istenmeyen işlemler ayıklanmadan önceki ham cevap da puanlanır
-            raw_analysis = build_plan.parse_analysis(raw)
+            raw_analysis = build_plan.parse_analysis(raw)                          # modelin dediği
+            analysis = build_plan.parse_analysis(raw, case["requirement"])         # sistemin kullandığı
         except Exception as exc:  # noqa: BLE001
-            raw_analysis, raw = None, f"hata: {exc}"
+            raw_analysis = analysis = None
         seconds = time.time() - started
-        row = {"model": model, "case": case["name"], "seconds": round(seconds, 1), **score(case, raw_analysis)}
+        row = {"model": model, "case": case["name"], "seconds": round(seconds, 1),
+               **score(case, analysis, raw_analysis)}
         rows.append(row)
         print(f"  {case['name']:<13} {row['total']:>3} puan  {seconds:5.1f} sn  {row['found'][:110]}", flush=True)
     return rows
@@ -104,7 +114,7 @@ def report(rows: list) -> str:
         lines.append(f"| {m} | {sum(r['total'] for r in mine) / len(mine):.0f} | "
                      f"{sum(r['seconds'] for r in mine) / len(mine):.0f} sn | "
                      f"{sum(r['valid'] for r in mine)}/{len(mine)} |")
-    lines += ["", "| Model | Gereksinim | Puan | Tablolar | İşlemler | Fazla işlem | Kural | Süre | Bulduğu |",
+    lines += ["", "| Model | Gereksinim | Puan | Tablolar | İşlemler | Fazla işlem (ham) | Kural | Süre | Sistemin kullandığı |",
               "|---|---|---|---|---|---|---|---|---|"]
     lines += [f"| {r['model']} | {r['case']} | {r['total']} | {r['tables']} | {r['ops']} | {r['extra']} | "
               f"{r['rule']} | {r['seconds']} sn | {r['found'].replace('|', '/')} |" for r in rows]

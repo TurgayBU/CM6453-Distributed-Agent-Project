@@ -9,8 +9,11 @@ ev = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ev)
 
 GOOD = {
-    "not": {"entities": [{"name": "notes", "fields": [{"name": "title", "type": "TEXT"}]}],
-            "operations": [{"entity": "notes", "action": a} for a in ("list", "create", "delete")]},
+    "not": {"entities": [{"name": "notes", "source": "not", "fields": [{"name": "title", "type": "TEXT"}]},
+                         # gereksinimde olmayan tablo (ölçümde qwen3.5 kopyaladı): sistem atar
+                         {"name": "books", "source": "kitap", "fields": [{"name": "title", "type": "TEXT"}]}],
+            "operations": [{"entity": "notes", "action": a} for a in ("list", "create", "delete")]
+            + [{"entity": "books", "action": "create"}]},
     "randevu": {"entities": [{"name": "appointments", "fields": [{"name": "time", "type": "DATETIME"}]}],
                 "operations": [{"entity": "appointments", "action": a} for a in ("list", "create", "delete")],
                 "rules": [{"entity": "appointments", "action": "create", "rule": "No two at the same time",
@@ -29,6 +32,7 @@ class Fake:
 def test_dogru_cevap_tam_puan_eksik_ve_uydurma_dusurur():
     rows = {r["case"]: r for r in ev.run_model("sahte", None, "", client=Fake())}
     assert rows["not"]["total"] == 100 and rows["randevu"]["total"] == 100
+    assert rows["not"]["extra"] == 1 and "books" not in rows["not"]["found"]   # ham cevapta var, sistemde yok
     assert rows["kütüphane"]["valid"] is False and rows["kütüphane"]["total"] == 0
     # randevu kuralı yazılmazsa ve fazladan güncelleme uydurulursa puan düşer
     worse = dict(GOOD["randevu"], rules=[],
