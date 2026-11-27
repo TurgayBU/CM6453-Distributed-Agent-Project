@@ -100,6 +100,10 @@ def part_text(part: dict) -> str:
     if eps:
         lines.append("Endpoints of this feature:")
         lines += [f"- {endpoint_line(ep)}" for ep in eps]
+    rules = [str(r) for r in part.get("rules") or []] + [str(e) for e in part.get("errors") or []]
+    if rules:
+        lines.append("Rules and error cases:")
+        lines += [f"- {r}" for r in rules]
     if part.get("ui"):
         lines.append(f"Screen part: {part['ui']}")
     acceptance = [str(a) for a in part.get("acceptance") or []]

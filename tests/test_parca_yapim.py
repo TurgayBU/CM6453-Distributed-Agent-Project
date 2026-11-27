@@ -58,16 +58,18 @@ PART2 = json.dumps({"resource": "notes", "fields": [],
                     "endpoints": [{"method": "DELETE", "path": "/api/notes/{noteId}"},
                                   {"method": "POST", "path": "/api/notes"}],   # tekrar: atılır
                     "ui": "Her notun yanında Sil düğmesi"})
+# katmanlı plan analizi çıkmazsa (iki deneme) parça listesi yoluna geçilir
+NO_ANALYSIS = "{}"
 PART3 = json.dumps({"resource": "", "endpoints": [], "ui": "Üstte uygulama adını gösteren bir çubuk"})
 
 
 def make_test_plan():
-    return build_plan.make_plan(ScriptLLM(PARTS, "bozuk cevap", PART1, PART2, PART3), "Basit not uygulaması")
+    return build_plan.make_plan(ScriptLLM(NO_ANALYSIS, NO_ANALYSIS, PARTS, "bozuk cevap", PART1, PART2, PART3), "Basit not uygulaması")
 
 
 def test_plan_parca_parca_detaylandirilir_ve_sadelesir():
     steps = []
-    llm = ScriptLLM(PARTS, "bozuk cevap", PART1, PART2, PART3)
+    llm = ScriptLLM(NO_ANALYSIS, NO_ANALYSIS, PARTS, "bozuk cevap", PART1, PART2, PART3)
     plan = build_plan.make_plan(llm, "Basit not uygulaması", on_step=steps.append)
     assert [p["name"] for p in plan["parts"]] == ["Not ekleme", "Not silme", "Sayfa düzeni"]
     first, second, third = plan["parts"]
@@ -77,9 +79,9 @@ def test_plan_parca_parca_detaylandirilir_ve_sadelesir():
     assert third["endpoints"] == [] and "çubuk" in third["ui"]
     assert plan["resources"] == {"notes": [{"name": "title", "type": "TEXT"}, {"name": "content", "type": "TEXT"}]}
     # her parça ayrı istek; ikinci istek bozuk cevap verdi, tekrar sorundu
-    assert len(llm.prompts) == 5
-    assert "Feature 2 of 3" in llm.prompts[3] and "POST /api/notes" in llm.prompts[3]  # önceki parçalar verilir
-    assert "table notes: title TEXT, content TEXT" in llm.prompts[3]
+    assert len(llm.prompts) == 7
+    assert "Feature 2 of 3" in llm.prompts[5] and "POST /api/notes" in llm.prompts[5]  # önceki parçalar verilir
+    assert "table notes: title TEXT, content TEXT" in llm.prompts[5]
     assert steps[0].startswith("Plan: 3 parça") and len(steps) == 4
     md = build_plan.plan_markdown(plan)
     assert "### 2. Not silme" in md and "`DELETE /api/notes/<id>`" in md and "**notes**" in md
@@ -539,7 +541,7 @@ def test_butun_endpointleri_ilk_parcaya_yazan_plan_dagitilir():
                              "ui": "editor"})
     ui = json.dumps({"resource": "notes", "endpoints": [], "ui": "bir ekran"})
     steps = []
-    plan = build_plan.make_plan(ScriptLLM(parts, everything, ui), "Not uygulaması", on_step=steps.append)
+    plan = build_plan.make_plan(ScriptLLM(NO_ANALYSIS, NO_ANALYSIS, parts, everything, ui), "Not uygulaması", on_step=steps.append)
     got = [[f"{e['method']} {e['path']}" for e in p["endpoints"]] for p in plan["parts"]]
     assert got == [["GET /api/notes", "GET /api/notes/<id>", "PUT /api/notes/<id>"],  # liste ilk parçada kalır
                    [], ["POST /api/notes"], ["DELETE /api/notes/<id>"]]
@@ -554,3 +556,66 @@ def test_butun_endpointleri_ilk_parcaya_yazan_plan_dagitilir():
     assert [[e["method"] for e in p["endpoints"]] for p in tr["parts"]] == [["GET", "POST"], ["DELETE"]]
     plan = make_test_plan()
     assert [len(p["endpoints"]) for p in plan["parts"]] == [2, 1, 0]
+
+
+# ---------------------------------------------------------------- katmanlı plan
+ANALYSIS = json.dumps({
+    "entities": [{"name": "Notes", "fields": [{"name": "title", "type": "TEXT"}, {"name": "content"}]}],
+    "operations": [{"entity": "notes", "action": "delete", "title": "Not sil"},
+                   {"entity": "notes", "action": "create", "title": "Not ekle"},
+                   {"entity": "users", "action": "create", "title": "bilinmeyen tablo: atılır"},
+                   {"entity": "notes", "action": "fly", "title": "bilinmeyen işlem: atılır"}]})
+REVIEW = json.dumps({"missing": [{"entity": "notes", "action": "view", "title": "Not ayrıntısı"},
+                                 {"entity": "notes", "action": "create", "title": "tekrar: atılır"}]})
+
+
+class LayeredLLM:
+    def __init__(self):
+        self.prompts = []
+
+    def generate(self, prompt, json_mode=True):
+        self.prompts.append(prompt)
+        if "Analyse the requirement" in prompt:
+            return ANALYSIS
+        if "Review the build plan" in prompt:
+            return REVIEW
+        name = prompt.split("Feature ")[1].split("\n")[0]
+        return json.dumps({"goal": f"amaç: {name}", "rules": ["title zorunlu"],
+                           "errors": ["olmayan id 404"], "ui": f"ekran: {name}",
+                           "acceptance": ["201 döner"]})
+
+
+def test_katmanli_plan_analiz_parcalar_gozden_gecirme_detay():
+    steps, llm = [], LayeredLLM()
+    plan = build_plan.make_plan(llm, "Basit not uygulaması: not ekle, sil", on_step=steps.append)
+    assert plan["layered"]
+    got = [(p["name"], [f"{e['method']} {e['path']}" for e in p["endpoints"]]) for p in plan["parts"]]
+    # liste her zaman eklenir ve önce gelir; endpoint'ler kodla belirlenir; gözden geçirme ayrıntıyı ekledi
+    assert got == [("notes listeleme", ["GET /api/notes"]), ("Not ekle", ["POST /api/notes"]),
+                   ("Not ayrıntısı", ["GET /api/notes/<id>"]), ("Not sil", ["DELETE /api/notes/<id>"])]
+    assert plan["parts"][1]["endpoints"][0]["body"] == ["title", "content"]
+    assert plan["resources"] == {"notes": [{"name": "title", "type": "TEXT"}, {"name": "content", "type": "TEXT"}]}
+    assert plan["parts"][3]["goal"] == "amaç: 4 of 4: Not sil" and plan["parts"][3]["rules"] == ["title zorunlu"]
+    assert [s.split(":")[0] for s in steps] == ["Plan 1/4 analiz", "Plan 2/4 parçalar", "Plan 3/4 gözden geçirme",
+                                                 *["Plan 4/4 detay"] * 4]
+    assert "eklendi: Not ayrıntısı" in steps[2]
+    # detay isteği önceki parçaları ve sabit endpoint'leri görür
+    last = llm.prompts[-1]
+    assert "Endpoints of this feature (fixed" in last and "- DELETE /api/notes/<id>" in last
+    assert "- Not ekle: POST /api/notes" in last
+    # ajanlara giden parça metni kuralları ve hata durumlarını içerir
+    text = plan_parts.part_text(plan["parts"][1])
+    assert "Rules and error cases:" in text and "olmayan id 404" in text
+    assert "Hata durumları:" in build_plan.plan_markdown(plan)
+    assert plan_parts.incremental({"build_mode": "parca", "plan": plan})
+
+
+def test_cok_parca_ayni_tablonun_parcalari_birlesir():
+    analysis = {"entities": {e: [{"name": "name", "type": "TEXT"}] for e in ("books", "members")},
+                "operations": [{"entity": e, "action": a, "title": f"{e} {a}"}
+                               for e in ("books", "members") for a in build_plan.ACTIONS]}
+    feats = build_plan.features_from(analysis, max_features=8)
+    assert len(feats) == 8
+    # önce ayrıntı, aynı tablonun liste parçasına katılır (ikisi aynı ekranda)
+    assert [f["actions"] for f in feats] == [["list", "view"], ["create"], ["update"], ["delete"]] * 2
+    assert sum(len(f["endpoints"]) for f in feats) == 10         # hiçbir endpoint kaybolmaz
