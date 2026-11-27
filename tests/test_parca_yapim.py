@@ -193,6 +193,7 @@ DELETE_METHOD = '''
         self.send_json(200, {"deleted": int(parts[2])})
 '''
 
+APP_HEAD = backend.ensure_cors(APP_HEAD)  # do_OPTIONS (tarayıcının CORS ön kontrolü)
 APP_V1 = APP_HEAD.replace("__EXTRA__", "").replace("__METHODS__", "")
 APP_V2 = APP_HEAD.replace(
     "__EXTRA__", '    {"method": "DELETE", "path": "/api/notes/<id>", "description": "Delete a note"},\n'
@@ -566,7 +567,10 @@ ANALYSIS = json.dumps({
                    {"entity": "users", "action": "create", "title": "bilinmeyen tablo: atılır"},
                    {"entity": "notes", "action": "fly", "title": "bilinmeyen işlem: atılır"}]})
 REVIEW = json.dumps({"missing": [{"entity": "notes", "action": "view", "title": "Not ayrıntısı"},
-                                 {"entity": "notes", "action": "create", "title": "tekrar: atılır"}]})
+                                 {"entity": "notes", "action": "create", "title": "tekrar: atılır"},
+                                 # gereksinim güncelleme istemiyor: atılır (tam deneme: model istenmeyen
+                                 # ayrıntı + güncelleme ekledi, backend 16 dk sürdü)
+                                 {"entity": "notes", "action": "update", "title": "Not düzenle"}]})
 
 
 class LayeredLLM:
@@ -587,7 +591,8 @@ class LayeredLLM:
 
 def test_katmanli_plan_analiz_parcalar_gozden_gecirme_detay():
     steps, llm = [], LayeredLLM()
-    plan = build_plan.make_plan(llm, "Basit not uygulaması: not ekle, sil", on_step=steps.append)
+    plan = build_plan.make_plan(llm, "Basit not uygulaması: not ekle, sil, ayrıntısını gör",
+                                on_step=steps.append)
     assert plan["layered"]
     got = [(p["name"], [f"{e['method']} {e['path']}" for e in p["endpoints"]]) for p in plan["parts"]]
     # liste her zaman eklenir ve önce gelir; endpoint'ler kodla belirlenir; gözden geçirme ayrıntıyı ekledi
@@ -619,3 +624,19 @@ def test_cok_parca_ayni_tablonun_parcalari_birlesir():
     # önce ayrıntı, aynı tablonun liste parçasına katılır (ikisi aynı ekranda)
     assert [f["actions"] for f in feats] == [["list", "view"], ["create"], ["update"], ["delete"]] * 2
     assert sum(len(f["endpoints"]) for f in feats) == 10         # hiçbir endpoint kaybolmaz
+
+
+def test_istenmeyen_islem_plana_girmez_ve_detay_sozlukleri_metne_cevrilir():
+    assert build_plan.requested("Basit bir not uygulaması: not ekle, listele, sil", "delete")
+    assert not build_plan.requested("Basit bir not uygulaması: not ekle, listele, sil", "update")
+    assert not build_plan.requested("Basit bir not uygulaması: not ekle, listele, sil", "view")
+    assert build_plan.requested("kütüphaneci iadeleri takip etsin", "update")
+    assert build_plan._texts([{"endpoint": "GET /api/notes", "status": 500}]) == ["GET /api/notes 500"]
+
+
+def test_parca_modunda_iskelet_planin_endpointlerini_gosterir():
+    ctx = plan_context()
+    prompt = backend.build_prompt(TASK, ctx, focus=backend.part_focus(ctx, ctx["plan"]["parts"][0], 3))
+    skeleton = prompt.split("Start from this skeleton")[1]
+    assert '"path": "/api/notes"' in skeleton and "books" not in skeleton
+    assert "/api/books" in backend.build_prompt(TASK, ctx)       # tek seferde örnek aynı kaldı

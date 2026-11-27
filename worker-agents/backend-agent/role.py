@@ -84,6 +84,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_OPTIONS(self):  # browser CORS preflight before POST/PUT/DELETE with JSON
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
     def read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
         try:
@@ -208,7 +215,18 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
                       "ENDPOINTS entry and function exactly as it is; add the new endpoints to "
                       "ENDPOINTS and route them in the do_* methods. Send the complete file."]
             return "\n".join(p for p in parts if p is not None)
-    parts += ["", "Start from this skeleton and complete it:", "```python", SKELETON.strip(), "```"]
+    skeleton = SKELETON.strip()
+    if focus:
+        # Parça modunda iskeletteki örnek (books) yerine bu adımın endpoint'leri: model örneği
+        # kopyalayıp 3 denemede de GET /api/books yazdı (tam deneme, katmanlı plan 1. tur)
+        wanted = plan_parts.planned_endpoints(context, upto=_focus_no(focus))
+        if wanted:
+            lines = ",\n".join(f'    {{"method": "{m}", "path": "{p}", "description": "..."}}' for m, p in wanted)
+            skeleton = re.sub(r"ENDPOINTS = \[.*?\n\]", "ENDPOINTS = [\n" + lines + ",\n]", skeleton,
+                              count=1, flags=re.S)
+            res = wanted[0][1].split("/")[2]
+            skeleton = skeleton.replace("books", res)
+    parts += ["", "Start from this skeleton and complete it:", "```python", skeleton, "```"]
     revision_files = context.get("revision_files") or {}
     if isinstance(revision_files, dict) and revision_files:
         parts += ["", "Previous files to revise (preserve valid behavior):"]
@@ -227,6 +245,34 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         parts += ["", f"Your previous answer was rejected because: {previous_error}",
                   "Fix this problem and send the complete file again."]
     return "\n".join(p for p in parts if p is not None)
+
+
+OPTIONS_METHOD = '''def do_OPTIONS(self):  # tarayıcının CORS ön kontrolü (POST/PUT/DELETE + JSON)
+    self.send_response(204)
+    self.send_header("Access-Control-Allow-Origin", "*")
+    self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+    self.send_header("Access-Control-Allow-Headers", "Content-Type")
+    self.end_headers()
+'''
+HANDLER_CLASS = re.compile(r"^class\s+\w+\s*\([^)]*BaseHTTPRequestHandler[^)]*\)\s*:\s*$", re.M)
+
+
+def ensure_cors(code: str) -> str:
+    """Tarayıcı JSON gönderen POST/PUT/DELETE'ten önce OPTIONS (CORS ön kontrolü) yollar;
+    handler'da do_OPTIONS yoksa sunucu 501 döner, tarayıcı isteği hiç göndermez ve sayfa
+    'Not eklenirken hata oluştu' der (Turgay'ın açtığı not uygulaması). Python testleri ön
+    kontrol yapmadığı için bu hiç yakalanmıyordu. Model unutursa kod buraya kendisi ekler."""
+    if not code or "do_OPTIONS" in code:
+        return code
+    m = HANDLER_CLASS.search(code)
+    if not m:
+        return code
+    rest = code[m.end():].lstrip("\n")
+    indent = re.match(r"[ \t]*", rest).group(0) or "    "
+    method = "".join(indent + line if line.strip() else line
+                     for line in OPTIONS_METHOD.splitlines(keepends=True))
+    patched = code[:m.end()] + "\n" + method + "\n" + rest
+    return patched if compile_error(patched) is None else code
 
 
 def parse_endpoints(code: str) -> Optional[list]:
@@ -360,6 +406,29 @@ def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
     return None
 
 
+def _check_cors(port: int, path: str) -> Optional[str]:
+    """Tarayıcı gibi CORS ön kontrolü (OPTIONS) yapar; sayfa ancak buna 2xx ve
+    Access-Control-Allow-Origin dönen backend'e JSON gönderebilir."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("OPTIONS", path, headers={"Origin": "null", "Access-Control-Request-Method": "POST",
+                                               "Access-Control-Request-Headers": "content-type"})
+        resp = conn.getresponse()
+        resp.read()
+        status, origin = resp.status, resp.getheader("Access-Control-Allow-Origin")
+    except (OSError, http.client.HTTPException):
+        return None  # cevap gelmeyen istekler zaten ayrıca yakalanır
+    finally:
+        conn.close()
+    if status >= 300 or not origin:
+        return (f"OPTIONS {path} (tarayıcının CORS ön kontrolü) {status} döndü"
+                + ("" if origin else ", Access-Control-Allow-Origin yok")
+                + ": tarayıcı POST/PUT/DELETE isteklerini göndermez. do_OPTIONS ekle: 204, "
+                  "Access-Control-Allow-Origin: *, Access-Control-Allow-Methods ve "
+                  "Access-Control-Allow-Headers: Content-Type")
+    return None
+
+
 def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optional[str]:
     """Sunucuyu boş bir klasörde gerçekten başlatır ve parametresiz GET
     endpoint'lerine istek atar. Sorun yoksa None, varsa modele söylenecek sebep."""
@@ -421,7 +490,7 @@ def smoke_test(code: str, endpoints: list, startup_timeout: float = 10) -> Optio
                 except ValueError:
                     return (f"GET {path} JSON döndürmedi (gelen: {body[:60]!r}); "
                             "cevabı json.dumps ile yaz")
-            error = _check_routes(port, endpoints, proc)
+            error = _check_routes(port, endpoints, proc) or _check_cors(port, list_paths[0])
             if error:
                 return error
         finally:
@@ -586,7 +655,7 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
         except Exception as exc:  # Ollama kapalı / zaman aşımı: tekrar denemek fayda etmez
             return {"status": "failed", "files": {}, "endpoints": [], "attempts": attempt,
                     "error": f"LLM çağrısı başarısız: {exc}", "summary": ""}
-        code = extract_code(raw)
+        code = ensure_cors(extract_code(raw))
         check = validate(code, context)
         if check.ok:
             # S4-04 ile uyum: kod incelemesinin otomatik kurallarını burada da çalıştır. Ciddi
@@ -643,6 +712,11 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
             "attempt_errors": reasons, "summary": ""}
 
 
+def _focus_no(focus: str) -> Optional[int]:
+    m = re.search(r"Now build feature (\d+) of", focus or "")
+    return int(m.group(1)) if m else None
+
+
 def part_focus(context: dict, part: dict, total: int) -> str:
     wanted = plan_parts.planned_endpoints(context, upto=part.get("no"))
     return "\n".join([
@@ -685,7 +759,7 @@ def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3,
             except Exception as exc:  # Ollama kapalı / zaman aşımı
                 previous_error = f"LLM çağrısı başarısız: {exc}"
                 break
-            new = extract_code(raw)
+            new = ensure_cors(extract_code(raw))
             check = validate(new, context)
             problem = None if check.ok else check.reason
             if problem is None:
@@ -723,7 +797,7 @@ def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3,
         attempts += 1
         error = "kod incelemesinin otomatik kontrolleri ciddi sorun buldu, düzelt: " + "; ".join(issues)
         try:
-            fixed = extract_code(_generate(llm, build_prompt(task, context, error, code)))
+            fixed = ensure_cors(extract_code(_generate(llm, build_prompt(task, context, error, code))))
             check = validate(fixed, context)
             keys = {plan_parts.endpoint_key(e) for e in endpoints}
             if check.ok and keys <= {plan_parts.endpoint_key(e) for e in check.details["endpoints"]}:
