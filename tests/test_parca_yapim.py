@@ -1155,3 +1155,21 @@ def test_sabit_id_ve_yanlis_varsayim_geri_cevrilir():
     result = testing.run({"title": "Tests"}, ctx, llm)
     assert result["failed"] == 0, result
     assert any("backend'e karşı geçmedi" in p and "test_E2_creates" in p for p in llm.prompts)
+
+
+def test_duzeltmede_yalniz_gecmeyen_test_istenir():
+    plan, ctx = notes_app_and_plan()
+    bad = NOTE_TESTS["test_E2_creates"].replace('self.assertIn("created_at", note)',
+                                                 'self.assertEqual(note["status"], 201)')
+
+    class OnlyFailing(MethodLLM):
+        def generate(self, prompt, json_mode=True):
+            if "Yalnızca şu metotları yeniden yaz" in prompt:   # model yalnızca geçmeyeni yazar
+                self.prompts.append(prompt)
+                return "```python\n" + NOTE_TESTS["test_E2_creates"] + "\n```"
+            return super().generate(prompt, json_mode)
+    llm = OnlyFailing(bad={"test_E2_creates": bad})
+    result = testing.run({"title": "Tests"}, ctx, llm)
+    assert result["failed"] == 0, result
+    part2 = [p for p in result["parts"] if p["no"] == 2][0]
+    assert part2["attempts"] == 2

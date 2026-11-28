@@ -221,7 +221,8 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
     part = next((p for p in contract["parts"] if p["id"] == part_id), {"name": part_id})
     eps = [e for e in contract["endpoints"] if e["part"] == part_id]
     helpers = [f"- self.create_{e['singular']}(**fields) -> dict: creates a valid {e['singular']} "
-               f"(POST /api/{e['name']}, asserts 201) and returns it; pass fields to override values"
+               f"(POST /api/{e['name']}, already asserts 201) and returns the created object itself (it has no "
+               f"`status` key; use self.request(\"POST\", ...) when you need the status); pass fields to override values"
                for e in creatable(contract)]
     lines = [
         "You write the test methods of ONE part of a Python unittest file. The test class, the server "
