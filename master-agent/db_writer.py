@@ -169,6 +169,10 @@ def _save_result(conn, task_uuid, agent_name, model_name, status, output=None,
     Döndürür: {"result_id", "requirement_id", "blocked": [başarısız sayılan task_id'ler]}"""
     if status not in ("done", "failed"):
         raise DBWriteError(f"Geçersiz sonuç durumu: {status!r}")
+    # Tablo attempts >= 1 ister. Model hiç çağrılmadan biten iş (testleri kodla yazan testing)
+    # 0 gönderdi; kayıt reddedildi, Master sonucu alamadı ve tam deneme 180804 17 dk bekledi.
+    if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts < 1:
+        attempts = 1
     try:
         row = conn.execute(
             "SELECT id, category, requirement_id FROM tasks WHERE task_id = ?",

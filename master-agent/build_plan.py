@@ -331,13 +331,46 @@ def _has_action(text: str, action: str) -> bool:
     return any(w.startswith(k) for w in words for k in ACTION_WORDS.get(action, ()))
 
 
+def _words(text: str) -> list:
+    return [w for w in re.findall(r"[a-zçğıöşü0-9]+", str(text or "").lower()) if len(w) >= 3]
+
+
+def _same(a: str, b: str) -> bool:
+    return a.startswith(b[:4]) or b.startswith(a[:4])
+
+
+def _noun_in_requirement(source, requirement: str) -> bool:
+    """Kaynağın asıl ismi (işlem sözcüğü olmayan ilk kelime) gereksinimde geçiyor mu? Model kaynağı
+    "kitap kaydı" yazınca bütün kelimeler aranırsa tablo düşüyordu."""
+    verbs = [k for ks in ACTION_WORDS.values() for k in ks if k not in NOUN_ACTIONS]
+    nouns = [w for w in _words(source) if not any(w.startswith(v) for v in verbs)]
+    req = _words(requirement)
+    return bool(nouns) and any(_same(nouns[0], r) for r in req)
+
+
+def _key_words(source: str, others: list) -> list:
+    """Varlığı tanıtan kelimeler: işlem kelimesi olmayan ve başka varlığın kaynağında geçmeyen.
+    Model kaynağı "kitap ekle" ya da "kitap ödünç ver" gibi birkaç kelimeyle verebiliyor."""
+    verbs = [k for ks in ACTION_WORDS.values() for k in ks if k not in NOUN_ACTIONS]
+    nouns = [w for w in _words(source) if not any(w.startswith(v) for v in verbs)]
+    other = [w for o in others for w in _words(o)]
+    own = [w for w in nouns if not any(_same(w, x) for x in other)]
+    return own or nouns or _words(source)
+
+
+# Hem varlık adı hem işlem sözcüğü olabilenler ("ödünç" = ödünç kaydı ve ödünç verme)
+NOUN_ACTIONS = ("ödünç", "odunc", "kayıt", "kayit", "sipariş", "siparis", "order", "booking", "rezerv",
+                "reserv")
+
+
 def _owner_tokens(clause: str, source: str, sources: list) -> str:
-    """Cümle parçasında, en yakın önceki varlık sözcüğü source olan sözcükler. "kitap ödünç ver,
+    """Cümle parçasında, en yakın önceki varlık kelimesi source olan kelimeler. "kitap ödünç ver,
     iade al" → kitap: "kitap"; ödünç: "ödünç ver iade al" (tam deneme 171039: "iade" kitaba da
     yazıldı ve plana istenmemiş "Kitap bilgi güncelle" girdi)."""
+    keys = {s: _key_words(s, [o for o in sources if o != s]) for s in sources if s}
     owner, mine = None, []
     for word in re.findall(r"[a-zçğıöşü]+", clause.lower()):
-        hit = [s for s in sources if s and from_requirement(s, word)]
+        hit = [s for s, ks in keys.items() if any(_same(word, k) for k in ks)]
         if hit:
             owner = source if source in hit else hit[0]
         if owner == source:
@@ -354,7 +387,8 @@ def requested(requirement: str, action: str, source: str = "", sources: Optional
         return True
     if source and "<" not in str(source):
         clauses = [c for c in re.split(r"[;.\n]+", str(requirement or "")) if c.strip()]
-        mine = [c for c in clauses if from_requirement(source, c)]
+        keys = _key_words(source, [x for x in (sources or []) if x and x != source])
+        mine = [c for c in clauses if any(_same(w, k) for w in _words(c) for k in keys)]
         if mine and len(mine) < len(clauses):
             others = [x for x in (sources or []) if x and x != source]
             if others:
@@ -392,7 +426,8 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
                 except (TypeError, ValueError):
                     pass
                 fields.append(field)
-        if requirement and from_requirement(ent.get("source"), requirement) is False:
+        if requirement and from_requirement(ent.get("source"), requirement) is False and \
+                not _noun_in_requirement(ent.get("source"), requirement):
             continue  # gereksinimde olmayan tablo (model örnek ya da başka uygulama uydurdu)
         entities[name] = fields
         sources[name] = str(ent.get("source") or "")
@@ -400,11 +435,20 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         if sing and sing != name:
             singulars[name] = sing
     ops = []
-    for op in data.get("operations") or []:
-        if not isinstance(op, dict):
-            continue
+    raw_ops = [op for op in data.get("operations") or [] if isinstance(op, dict)]
+    # Güvenlik ağı: gereksinimde adı geçen bir varlığın ekleme/güncelleme/silme işlemlerinin
+    # hepsi varlığa göre okuma yüzünden düşerse o varlık için genel okumaya dönülür (tam deneme
+    # 180804: kaynak "kitap ekle" gibi yazıldı, kitap ve üye tabloları plandan tamamen düştü).
+    strict = {e for e in entities if any(
+        requested(requirement, str(op.get("action") or "").lower().strip(), sources.get(e, ""), list(sources.values()))
+        for op in raw_ops if ident(op.get("entity")) == e and str(op.get("action") or "").lower().strip() != "list")} \
+        if requirement else set(entities)
+    for op in raw_ops:
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
-        if requirement and not requested(requirement, action, sources.get(entity, ""), list(sources.values())):
+        if requirement and entity in strict and \
+                not requested(requirement, action, sources.get(entity, ""), list(sources.values())):
+            continue
+        if requirement and entity not in strict and not requested(requirement, action):
             continue
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
