@@ -543,11 +543,17 @@ def render_testing(c: dict) -> str:
             e = _err(c, hid)
             if e["status"] == 500:
                 continue
+            how = ""
+            if hid == c.get("json_error"):
+                how = " — send the raw bytes `b\"not json\"` (an empty body is invalid JSON too)"
             rows.append((f"test_{hid}_{ep['method'].lower()}_{ep['entity']}", ep["part"], hid,
-                         f"{e['status']}, `error == \"{e['message']}\"` ({e['when']})"))
+                         f"{e['status']}, `error == \"{e['message']}\"` ({e['when']}){how}"))
     rows.append((f"test_{c['unknown_error']}_unknown_address", "all", c["unknown_error"],
                  "`GET /` → 404, the server keeps running"))
-    rows.append(("test_OPTIONS_preflight", "all", "§3", "`OPTIONS` → 204 with `Access-Control-Allow-Origin: *`"))
+    rows.append(("test_OPTIONS_preflight", "all", "§3",
+                 "`OPTIONS` → 204 with header `Access-Control-Allow-Origin: *`. Use `http.client.HTTPConnection` "
+                 "(`conn.request(\"OPTIONS\", path)`, `resp.status`, `resp.getheader(...)`); the body is empty, "
+                 "do not parse it as JSON"))
     seen, unique = set(), []
     for r in rows:
         if r[0] not in seen:

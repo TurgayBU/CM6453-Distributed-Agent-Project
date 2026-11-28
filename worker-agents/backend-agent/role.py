@@ -458,7 +458,17 @@ def _sample_body(code: str, table: str) -> Optional[dict]:
             continue
         if name.lower().endswith("_id"):
             return None
-        body[name] = SAMPLE.get(kind, "deneme")
+        low = name.lower()
+        if kind in SAMPLE:
+            body[name] = SAMPLE[kind]
+        elif "time" in low or low.endswith("_at"):
+            body[name] = "2026-01-31 10:00:00"
+        elif "date" in low or "day" in low:
+            body[name] = "2026-01-31"
+        elif "mail" in low:
+            body[name] = "deneme@example.com"
+        else:
+            body[name] = "Deneme çğış"  # Türkçe harf: isascii() gibi uydurma kontroller yakalansın
     return body or None
 
 
@@ -476,6 +486,13 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
         before = _request(port, "GET", path)
         got = _request(port, "POST", path, json.dumps(body).encode())
         after = _request(port, "GET", path)
+        if got and got[0] >= 500:
+            return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) {got[0]} döndü: "
+                    "kod büyük ihtimalle tabloda olmayan bir sütunu kullanıyor ya da çöküyor. Yalnızca "
+                    "şemadaki sütunları kullan")
+        if got and got[0] == 400 and any(isinstance(v, str) for v in body.values()):
+            return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) 400 döndü: "
+                    "geçerli veriyi reddediyor (ör. Türkçe harfli metni reddetme, gerekmeyen alan isteme)")
         if not (before and got and after) or not (200 <= got[0] < 300):
             continue  # geçerli gövde kurulamadı (ör. ek kural): bu kontrol karar vermez
         try:
@@ -755,9 +772,20 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
         {"status": "done" | "failed", "files": {"backend/app.py": "..."},
          "endpoints": [...], "attempts": n, "error": "...", "summary": "..."}
     """
+    contract = ((context or {}).get("plan") or {}).get("contract")
+    function_style = (bool(contract) and (context or {}).get("build_mode") == "parca"
+                      and context.get("backend_style", "fonksiyon") == "fonksiyon")
+    if function_style and not plan_parts.incremental(context):
+        # Düzeltme turu (kod incelemesi ya da S4-07): bütün dosyayı yeniden yazdırmak yerine
+        # fonksiyonlar bulunan sorunlar söylenerek yeniden yazılır; iskelet korunur.
+        # (Tam deneme: düzeltme eski yoldan yapıldı, iskelet kayboldu, 26 sn'lik iş 249 sn sürdü.)
+        feedback = ((context.get("review") or {}).get("feedback") or
+                    str(task.get("description") or "").partition("S4-07 REVISION:")[2]).strip()
+        previous = ((context.get("revision_files") or {}).get(OUTPUT_FILE) or "")
+        return run_functions(task, context, llm, contract, on_attempt=on_attempt,
+                             feedback=feedback, previous_app=previous)
     if plan_parts.incremental(context):
-        contract = ((context or {}).get("plan") or {}).get("contract")
-        if contract and context.get("backend_style", "fonksiyon") == "fonksiyon":
+        if function_style:
             return run_functions(task, context, llm, contract, on_attempt=on_attempt)
         return run_parts(task, context, llm, on_attempt=on_attempt)
     previous_error = None
@@ -850,8 +878,22 @@ def part_focus(context: dict, part: dict, total: int) -> str:
     ])
 
 
+def _previous_functions(app: str, names: list) -> str:
+    """Önceki app.py'nin FEATURES bölümünden istenen fonksiyonların kodu (yoksa boş)."""
+    if "# ==== FEATURES" not in (app or ""):
+        return ""
+    section = app.split("# ==== FEATURES", 1)[1].split("# ==== END FEATURES", 1)[0]
+    try:
+        tree = ast.parse(section.split("\n", 1)[1] if "\n" in section else section)
+    except SyntaxError:
+        return ""
+    lines = (section.split("\n", 1)[1] if "\n" in section else section).splitlines()
+    return "\n\n".join("\n".join(lines[n.lineno - 1:n.end_lineno]) for n in tree.body
+                       if isinstance(n, ast.FunctionDef) and n.name in names)
+
+
 def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per_part: int = 3,
-                  on_attempt: Optional[Any] = None) -> dict:
+                  on_attempt: Optional[Any] = None, feedback: str = "", previous_app: str = "") -> dict:
     """Fonksiyon fonksiyon yazım (Sprint 5): iskeleti (sunucu, yönlendirme, JSON, CORS, 404,
     commit) sözleşmeden kod yazar; model her parçada yalnızca o parçanın fonksiyonlarını
     yazar, önceki fonksiyonlar ona yalnızca imza olarak gider. Fonksiyonlar cevaptan kodla
@@ -868,6 +910,12 @@ def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per
         if not names:
             continue
         base_prompt = scaffold.prompt_part(contract, part["id"], done_names)
+        if feedback:
+            earlier = _previous_functions(previous_app, names)
+            base_prompt += ("\n\nThe review of the earlier version found these problems; make sure your "
+                            "functions do not have them:\n" + feedback[:2000])
+            if earlier:
+                base_prompt += "\n\nEarlier version of these functions:\n```python\n" + earlier[:4000] + "\n```"
         previous, error, accepted = None, None, False
         for attempt in range(1, tries_per_part + 1):
             attempts += 1

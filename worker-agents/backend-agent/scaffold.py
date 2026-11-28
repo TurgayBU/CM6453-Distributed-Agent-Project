@@ -104,6 +104,8 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
     mine = [s for s in specs if s["part"] == part_id]
     before = [s for s in specs if s["name"] in done]
     tables = []
+    first_field = next((f["name"] for e in contract["entities"] if e["name"] == (mine[0]["entity"] if mine else "")
+                        for f in e["fields"]), "id")
     for ent in contract["entities"]:
         cols = ", ".join(f"{f['name']} {f['type']}" for f in ent["fields"])
         tables.append(f"- {ent['name']}(id INTEGER, {cols}, created_at TEXT)")
@@ -121,8 +123,10 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         lines += ['    """', ""]
     lines += [
         "Available inside the functions:",
-        "- conn: an open sqlite3 connection; rows are sqlite3.Row (row['title']). Use ONLY conn, never "
-        "open another connection and never call conn.commit() (the framework commits when status < 400).",
+        f"- conn: an open sqlite3 connection; rows are sqlite3.Row (row['{first_field}']). Use ONLY conn, "
+        "never open another connection and never call conn.commit() (the framework commits when status < 400).",
+        "- Use ONLY the columns listed under Tables; do not invent columns or fields.",
+        "- Text can contain any language (e.g. Turkish letters); do not reject non-ASCII text.",
         "- row_to_dict(row) -> dict or None",
         "- fail(status, message) -> (status, {\"error\": message})",
         "- Every function returns a tuple (status, body).",
@@ -265,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
     def read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
         try:
-            data = json.loads(self.rfile.read(length) or b"{{}}")
+            data = json.loads(self.rfile.read(length))  # empty body is not a JSON object either
         except ValueError:
             return None
         return data if isinstance(data, dict) else None
