@@ -69,6 +69,12 @@ def wait_for_port(port, timeout=15.0):
 def main():
     if not BACKEND.exists():
         sys.exit("backend/app.py yok: bu yapımda backend üretilmemiş.")
+    try:  # port doluysa (ör. önceki bir run.py hâlâ açık) yeni backend başlayamaz; sayfa eskisine bağlanır
+        with socket.create_connection(("127.0.0.1", PORT), timeout=0.5):
+            sys.exit(f"{PORT} portu zaten kullanımda: büyük ihtimalle önceki bir run.py hâlâ açık. "
+                     "O pencerede Ctrl+C ile kapatıp yeniden deneyin.")
+    except OSError:
+        pass
     server = subprocess.Popen([sys.executable, BACKEND.name], cwd=BACKEND.parent)
     try:
         if not wait_for_port(PORT):

@@ -294,6 +294,7 @@ def validate(code: str, context: Optional[dict] = None,
                               details={"failure_kind": unittest_report.TEST_FILE_BROKEN})
         # S4-03: testler çalıştı; backend'in geçemediği testler bulgu olarak raporlanır
         details.update({k: report[k] for k in REPORT_KEYS})
+        details["failure_lines"] = report.get("failure_lines") or {}
 
     return Validation(True, details=details)
 
@@ -388,6 +389,22 @@ def _backend_endpoint_keys(context: dict) -> list:
     return []
 
 
+def _backend_checked(context: dict) -> bool:
+    """Backend dosyası canlı kontrollerden geçiyor mu (backend rolünün smoke_test'i)."""
+    app_code = _app_code(context or {})
+    if not app_code:
+        return False
+    try:
+        import importlib.util as ilu
+        path = ROOT / "worker-agents" / "backend-agent" / "role.py"
+        spec = ilu.spec_from_file_location("backend_role_for_tests", path)
+        mod = ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.smoke_test(app_code, mod.parse_endpoints(app_code) or []) is None
+    except Exception:
+        return False
+
+
 def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per_part: int = 3,
                        feedback: str = "") -> dict:
     """Metot metot yazım (Sprint 5): test dosyasının çerçevesini (sunucu, tablolar, istek
@@ -396,6 +413,7 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
     Dosyayı bozan metot (yükleme hatası, test içinden test çağrısı ...) yalnızca kendisi
     düzeltilir; backend'in geçemediği testler bulgudur (S4-03), yeniden denenmez."""
     backend = set(_backend_endpoint_keys(context))
+    backend_checked = _backend_checked(context)
     by_part = test_scaffold.tests_by_part(contract)
     methods, done = [], []
     code, details = None, {}
@@ -412,6 +430,7 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
             prompt += ("\n\nThe review of the earlier version found these problems; make sure your tests "
                        "do not have them:\n" + feedback[:2000])
         error, previous, accepted = None, None, False
+        fallback = None   # dosyayı bozmayan ama backend'e karşı bazı yeni testleri geçmeyen en iyi cevap
         for attempt in range(1, tries_per_part + 1):
             attempts += 1
             text = prompt
@@ -426,9 +445,28 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
             new, problem = test_scaffold.extract_methods(
                 raw, names, {f"create_{e['singular']}" for e in test_scaffold.creatable(contract)})
             if problem is None:
-                candidate = test_scaffold.assemble(contract, methods + new)
+                candidate = test_scaffold.assemble(contract, methods + new, backend)
                 check = validate(candidate, context)
                 problem = None if check.ok else check.reason
+            if problem is None and backend_checked:
+                # Backend canlı kontrollerden (liste, 404, 400, CORS, ekle-listede-sil) geçti; bu
+                # parçanın yeni testi geçmiyorsa büyük ihtimalle testin varsayımı yanlış (tam deneme
+                # 111130: "id == 1"). Hata satırıyla modele geri gönderilir; düzelmezse son denemede
+                # bulgu olarak kabul edilir (gerçek backend hatası gizlenmez).
+                lines = check.details.get("failure_lines") or {}
+                own = {n: lines.get(n) or lines.get(f"TestAPI.{n}", "") for n in names
+                       if any(f.split(".")[-1] == n for f in check.details.get("failing_tests") or [])}
+                if own:
+                    failing = len(own)
+                    if fallback is None or failing < fallback[0]:
+                        fallback = (failing, new, candidate, check)
+                    if attempt < tries_per_part:
+                        problem = ("bu testler backend'e karşı geçmedi: " +
+                                   "; ".join(f"{n}: {why or 'başarısız'}" for n, why in own.items()) +
+                                   ". Backend kendi canlı kontrollerinden geçti; testin sözleşmede yazmayan "
+                                   "bir şeyi varsaymadığından emin ol (sabit id, başlık, alan, sayı)")
+                    else:
+                        _f, new, candidate, check = fallback
             if problem is None:
                 methods += new
                 done += names
@@ -438,6 +476,13 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                 break
             reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
             error, previous = problem, "\n\n".join(new) if new else extract_code(raw)
+        if not accepted and fallback is not None:   # LLM hatasıyla erken çıkıldıysa en iyi cevap
+            _f, new, candidate, check = fallback
+            methods += new
+            done += names
+            code, details, accepted = candidate, check.details, True
+            log.append({"no": part["no"], "name": part["name"], "status": "tamam", "attempts": tries_per_part,
+                        "tests": len(names), "lines": sum(len(m.splitlines()) for m in new)})
         if not accepted:
             known.append(f"{part['no']}. parça ({part['name']}) testleri eklenemedi: {error}")
             log.append({"no": part["no"], "name": part["name"], "status": "eksik", "attempts": tries_per_part})
