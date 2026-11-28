@@ -78,10 +78,11 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
 
     errors, error_ids = [], {}
 
-    def error(key, status, when, message):
+    def error(key, status, when, message, **meta):
+        """meta: field/check (required, max, type, ref) — sözleşme testleri bundan kodla yazılır."""
         if key not in error_ids:
             error_ids[key] = f"H{len(errors) + 1}"
-            errors.append({"id": error_ids[key], "status": status, "when": when, "message": message})
+            errors.append({"id": error_ids[key], "status": status, "when": when, "message": message, **meta})
         return error_ids[key]
 
     error("json", 400, "The request body is not a valid JSON object", "Invalid JSON")
@@ -96,23 +97,26 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
                 if f["required"]:
                     ids.append(error(f"{ent['name']}.{f['name']}.required", 400,
                                      f"`{f['name']}` is missing, not text, or empty after trimming spaces",
-                                     f"{lbl} is required"))
+                                     f"{lbl} is required", field=f["name"], check="required"))
                 ids.append(error(f"{ent['name']}.{f['name']}.max", 400,
                                  f"`{f['name']}` is longer than {f['max_length']} characters",
-                                 f"{lbl} must be at most {f['max_length']} characters"))
+                                 f"{lbl} must be at most {f['max_length']} characters", field=f["name"],
+                                 check="max", limit=f["max_length"]))
             else:
                 ids.append(error(f"{ent['name']}.{f['name']}.type", 400,
                                  f"`{f['name']}` is " + ("missing or " if f["required"] else "")
                                  + f"not {TYPE_CHECK.get(f['type'], 'valid')}",
-                                 f"{lbl} must be {TYPE_CHECK.get(f['type'], 'valid')}"))
+                                 f"{lbl} must be {TYPE_CHECK.get(f['type'], 'valid')}", field=f["name"],
+                                 check="type", type=f["type"]))
             if f.get("references"):
                 ids.append(error(f"{ent['name']}.{f['name']}.ref", 400,
                                  f"no {singular(f['references'])} has this `{f['name']}`",
-                                 f"{label(singular(f['references']))} does not exist"))
+                                 f"{label(singular(f['references']))} does not exist", field=f["name"],
+                                 check="ref"))
         validation[ent["name"]] = ids
     not_found = {e["name"]: error(f"{e['name']}.404", 404,
                                   f"the id is not an integer or no {e['singular']} has this id",
-                                  f"{label(e['singular'])} not found")
+                                  f"{label(e['singular'])} not found", check="not_found")
                  for e in entities if any((e["name"], a) in actions for a in ("view", "update", "delete"))}
     rules = []
     for i, r in enumerate(analysis.get("rules") or [], 1):

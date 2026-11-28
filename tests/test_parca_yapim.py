@@ -1014,7 +1014,7 @@ class MethodLLM:
 def notes_app_and_plan():
     plan = notes_plan()
     app = backend.scaffold.assemble(plan["contract"], None, "\n\n\n".join(NOTE_FUNCS.values()))
-    return plan, {"requirement": "x", "build_mode": "parca", "plan": plan,
+    return plan, {"requirement": "x", "build_mode": "parca", "plan": plan, "testing_generated": False,
                   "files": {"database/schema.sql": plan["contract"]["schema_sql"], "backend/app.py": app}}
 
 
@@ -1295,3 +1295,134 @@ def test_islem_en_yakin_varliga_yazilir():
     assert build_plan.requested(r, "update", "ödünç", s)
     assert build_plan.requested(r, "create", "ödünç", s)
     assert build_plan.requested(r, "delete", "kitap", s)
+
+
+LIB_FUNCS = r'''
+def _text(data, name, label, limit):
+    v = data.get(name)
+    if not isinstance(v, str) or not v.strip():
+        return None, fail(400, f"{label} is required")
+    if len(v.strip()) > limit:
+        return None, fail(400, f"{label} must be at most {limit} characters")
+    return v.strip(), None
+
+
+def list_books(conn, query):
+    q = (query.get("q") or [""])[0] if isinstance(query.get("q"), list) else (query.get("q") or "")
+    if q:
+        rows = conn.execute("SELECT * FROM books WHERE lower(title) LIKE ? OR lower(author) LIKE ? ORDER BY id DESC",
+                            (f"%{q.lower()}%", f"%{q.lower()}%")).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM books ORDER BY id DESC").fetchall()
+    return 200, [row_to_dict(r) for r in rows]
+
+
+def create_book(conn, data):
+    title, err = _text(data, "title", "Title", 200)
+    if err:
+        return err
+    author, err = _text(data, "author", "Author", 200)
+    if err:
+        return err
+    cur = conn.execute("INSERT INTO books (title, author) VALUES (?, ?)", (title, author))
+    return 201, row_to_dict(conn.execute("SELECT * FROM books WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def list_members(conn, query):
+    return 200, [row_to_dict(r) for r in conn.execute("SELECT * FROM members ORDER BY id DESC").fetchall()]
+
+
+def create_member(conn, data):
+    name, err = _text(data, "name", "Name", 200)
+    if err:
+        return err
+    cur = conn.execute("INSERT INTO members (name) VALUES (?)", (name,))
+    return 201, row_to_dict(conn.execute("SELECT * FROM members WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def list_loans(conn, query):
+    return 200, [row_to_dict(r) for r in conn.execute("SELECT * FROM loans ORDER BY id DESC").fetchall()]
+
+
+def _loan_body(conn, data):
+    for f, label, table, what in (("book_id", "Book id", "books", "Book"), ("member_id", "Member id", "members", "Member")):
+        v = data.get(f)
+        if not isinstance(v, int) or isinstance(v, bool):
+            return fail(400, f"{label} must be an integer")
+        if not conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (v,)).fetchone():
+            return fail(400, f"{what} does not exist")
+    if "returned" in data and not isinstance(data["returned"], bool):
+        return fail(400, "Returned must be true or false")
+    return None
+
+
+def create_loan(conn, data):
+    err = _loan_body(conn, data)
+    if err:
+        return err
+    if conn.execute("SELECT 1 FROM loans WHERE book_id = ? AND returned = 0", (data["book_id"],)).fetchone():
+        return fail(409, "Book is already on loan")
+    cur = conn.execute("INSERT INTO loans (book_id, member_id, returned) VALUES (?, ?, ?)",
+                       (data["book_id"], data["member_id"], int(bool(data.get("returned")))))
+    return 201, row_to_dict(conn.execute("SELECT * FROM loans WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def update_loan(conn, id, data):
+    if not conn.execute("SELECT 1 FROM loans WHERE id = ?", (id,)).fetchone():
+        return fail(404, "Loan not found")
+    err = _loan_body(conn, data)
+    if err:
+        return err
+    conn.execute("UPDATE loans SET book_id = ?, member_id = ?, returned = ? WHERE id = ?",
+                 (data["book_id"], data["member_id"], int(bool(data.get("returned", True))), id))
+    return 200, row_to_dict(conn.execute("SELECT * FROM loans WHERE id = ?", (id,)).fetchone())
+'''
+
+
+def test_sozlesme_testlerini_kod_yazar_model_yalniz_kural_testini():
+    plan = library_plan()
+    c = plan["contract"]
+    app = backend.scaffold.assemble(c, None, LIB_FUNCS)
+    assert backend.smoke_test(app, backend.parse_endpoints(app)) is None
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": c["schema_sql"], "backend/app.py": app}}
+
+    class RuleOnly:
+        def __init__(self):
+            self.prompts = []
+
+        def generate(self, prompt, json_mode=True, max_tokens=None):
+            self.prompts.append(prompt)
+            return '''```python
+def test_H14_post_loans(self):
+    loan = self.create_loan()
+    body = self.valid_loan(book_id=loan["book_id"])
+    status, data = self.request("POST", "/api/loans", body)
+    self.assertEqual(status, 409)
+    self.assertEqual(data["error"], "Book is already on loan")
+```'''
+    llm = RuleOnly()
+    result = testing.run({"title": "Tests"}, ctx, llm)
+    assert result["status"] == "done", result
+    assert result["failed"] == 0 and result["passed"] == len(c["tests"]), result
+    assert len(llm.prompts) == 1 and "test_H14_post_loans" in llm.prompts[0]   # yalnızca kural testi
+    assert result["generated_tests"] == len(c["tests"]) - 1
+    # backend bir kuralı yanlış uygularsa kodla yazılan test yakalar (bulgu olarak kalır)
+    wrong = LIB_FUNCS.replace('return fail(400, "Book does not exist")', 'return fail(404, "Book does not exist")') \
+        if 'return fail(400, "Book does not exist")' in LIB_FUNCS else LIB_FUNCS.replace(
+            'return fail(400, f"{what} does not exist")', 'return fail(404, f"{what} does not exist")')
+    ctx["files"]["backend/app.py"] = backend.scaffold.assemble(c, None, wrong)
+    bad = testing.run({"title": "Tests"}, ctx, RuleOnly())
+    assert bad["failed"] >= 4, bad
+
+
+def test_not_uygulamasinda_testing_modeli_hic_cagirmaz():
+    plan, ctx = notes_app_and_plan()
+    ctx.pop("testing_generated")
+
+    class Never:
+        def generate(self, *a, **k):
+            raise AssertionError("model çağrılmamalı")
+    result = testing.run({"title": "Tests"}, ctx, Never())
+    assert result["status"] == "done" and result["failed"] == 0, result
+    assert result["passed"] == len(plan["contract"]["tests"])

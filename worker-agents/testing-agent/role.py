@@ -429,12 +429,20 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
         # çerçeve testi yazılmaz (tam deneme 123805: entegrasyon "olmayan adres" diye başarısız saydı)
         contract = {**contract, "endpoints": [e for e in contract["endpoints"]
                                               if plan_parts.endpoint_key(e) in backend]}
+    if (context or {}).get("testing_generated") is False:   # karşılaştırma: sözleşme testlerini de model yazar
+        contract = {**contract, "generate_tests": False}
     skipped = test_scaffold.unwritable_tests(contract)
     by_part = test_scaffold.tests_by_part(contract)
     methods, done = [], []
     code, details = None, {}
     reasons, log, known = [], [], []
     attempts = 0
+    generated = len(test_scaffold.fixed_methods(contract, backend))
+    if generated:   # sözleşme testleri (kodla): model hiç çağrılmasa da dosya hazır
+        base = test_scaffold.assemble(contract, [], backend)
+        base_check = validate(base, context)
+        if base_check.ok:
+            code, details = base, base_check.details
     for part in contract["parts"]:
         tests = by_part.get(part["id"], [])
         part_eps = {(e["method"], e["path"]) for e in planned["endpoints"] if e["part"] == part["id"]}
@@ -461,7 +469,8 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                 break
             wanted = [n for n in names if n not in keep]
             got, problem = test_scaffold.extract_methods(
-                raw, wanted, {f"create_{e['singular']}" for e in test_scaffold.creatable(contract)})
+                raw, wanted, {f"{k}_{e['singular']}" for e in test_scaffold.creatable(contract)
+                              for k in ("create", "valid")})
             new = []
             if problem is None:
                 written = dict(zip(wanted, got))
@@ -533,8 +542,10 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
         "parts": log, "build_mode": "parca", "testing_style": "fonksiyon",
         **({"known_issues": known} if known else {}),
         **({"attempt_errors": reasons} if reasons else {}),
-        "summary": f"{summary} · metot metot: {done_parts}/{len(log)} parça, modelin yazdığı "
-                   f"{sum(p.get('lines', 0) for p in log)} satır",
+        "generated_tests": generated,
+        "summary": f"{summary} · sözleşme testleri kodla: {generated}, kural testleri modelle: "
+                   f"{sum(p.get('tests', 0) for p in log)} ({done_parts}/{len(log)} parça, "
+                   f"{sum(p.get('lines', 0) for p in log)} satır)",
         **details,
     }
 
