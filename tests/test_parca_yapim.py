@@ -953,3 +953,98 @@ def test_eklenemeyen_parca_sonrakileri_bozmaz_ve_hata_ayrintisi_modele_gider():
         "def list_notes(conn, query):\n    return 500, fail(500, 'x')", ["list_notes"],
         backend.scaffold.function_specs(plan["contract"]))[1]
     assert "iç içe" in nested
+
+
+# ---------------------------------------------------------------- testler: metot metot
+NOTE_TESTS = {
+    "test_E1_returns_array": '''def test_E1_returns_array(self):
+    status, body = self.request("GET", "/api/notes")
+    self.assertEqual(status, 200)
+    self.assertIsInstance(body, list)''',
+    "test_E1_newest_first": '''def test_E1_newest_first(self):
+    a = self.create_note()
+    b = self.create_note()
+    ids = [n["id"] for n in self.request("GET", "/api/notes")[1]]
+    self.assertLess(ids.index(b["id"]), ids.index(a["id"]))''',
+    "test_H5_unknown_address": '''def test_H5_unknown_address(self):
+    self.assertEqual(self.request("GET", "/")[0], 404)''',
+    "test_OPTIONS_preflight": '''def test_OPTIONS_preflight(self):
+    status, headers = self.options("/api/notes")
+    self.assertEqual(status, 204)
+    self.assertEqual(headers.get("Access-Control-Allow-Origin"), "*")''',
+    "test_E2_creates": '''def test_E2_creates(self):
+    note = self.create_note(content="süt al")
+    self.assertEqual(note["content"], "süt al")
+    self.assertIn("created_at", note)''',
+    "test_H1_post_notes": '''def test_H1_post_notes(self):
+    status, body = self.request_raw("POST", "/api/notes", b"not json")
+    self.assertEqual((status, body), (400, {"error": "Invalid JSON"}))''',
+    "test_H2_post_notes": '''def test_H2_post_notes(self):
+    status, body = self.request("POST", "/api/notes", {"content": "  "})
+    self.assertEqual((status, body["error"]), (400, "Content is required"))''',
+    "test_H3_post_notes": '''def test_H3_post_notes(self):
+    status, body = self.request("POST", "/api/notes", {"content": "x" * 1001})
+    self.assertEqual((status, body["error"]), (400, "Content must be at most 1000 characters"))''',
+    "test_E3_deletes": '''def test_E3_deletes(self):
+    note = self.create_note()
+    self.assertEqual(self.request("DELETE", f"/api/notes/{note['id']}"), (200, {"deleted": note["id"]}))
+    ids = [n["id"] for n in self.request("GET", "/api/notes")[1]]
+    self.assertNotIn(note["id"], ids)''',
+    "test_H4_delete_notes": '''def test_H4_delete_notes(self):
+    status, body = self.request("DELETE", "/api/notes/999999")
+    self.assertEqual((status, body), (404, {"error": "Note not found"}))''',
+}
+
+
+class MethodLLM:
+    """İstenen test metotlarını yazar; bazen bir sınıfın içinde (modeller böyle yazar)."""
+    def __init__(self, bad=None):
+        self.prompts, self.bad = [], dict(bad or {})
+
+    def generate(self, prompt, json_mode=True):
+        self.prompts.append(prompt)
+        wanted = prompt.split("Tests that already exist")[0].split("Helpers you can use")[0]
+        names = [n for n in NOTE_TESTS if f"- {n}  (" in wanted]
+        out = [self.bad.pop(n) if n in self.bad else NOTE_TESTS[n] for n in names]
+        import textwrap
+        body = textwrap.indent("\n\n".join(out), "    ")
+        return "```python\nclass TestAPI(unittest.TestCase):\n    def setUp(self):\n        pass\n\n" + body + "\n```"
+
+
+def notes_app_and_plan():
+    plan = notes_plan()
+    app = backend.scaffold.assemble(plan["contract"], None, "\n\n\n".join(NOTE_FUNCS.values()))
+    return plan, {"requirement": "x", "build_mode": "parca", "plan": plan,
+                  "files": {"database/schema.sql": plan["contract"]["schema_sql"], "backend/app.py": app}}
+
+
+def test_testler_metot_metot_yazilir():
+    plan, ctx = notes_app_and_plan()
+    llm = MethodLLM()
+    result = testing.run({"title": "Tests"}, ctx, llm)
+    assert result["status"] == "done", result
+    assert result["testing_style"] == "fonksiyon"
+    assert [(p["no"], p["status"], p["attempts"]) for p in result["parts"]] == [(1, "tamam", 1), (2, "tamam", 1),
+                                                                                 (3, "tamam", 1)]
+    assert result["passed"] == 10 and result["failed"] == 0, result
+    code = result["files"]["testing/test_app.py"]
+    assert "def setUp(self)" not in code and code.count("def create_note(") == 1   # çerçeve kodun
+    assert max(len(p) for p in llm.prompts) < 3500
+    assert "self.options(path)" in llm.prompts[0] and "self.create_note(**fields)" in llm.prompts[0]
+    assert "test_E1_returns_array" in llm.prompts[1].split("already exist")[1]
+
+
+def test_bozuk_test_metodu_yalniz_kendisi_duzeltilir():
+    plan, ctx = notes_app_and_plan()
+    bad = NOTE_TESTS["test_E3_deletes"].replace("note = self.create_note()", "note = self.test_E2_creates()")
+    llm = MethodLLM(bad={"test_E3_deletes": bad})
+    result = testing.run({"title": "Tests"}, ctx, llm)
+    assert result["parts"][2]["attempts"] == 2 and result["passed"] == 10
+    assert "başka bir testi çağırıyor" in llm.prompts[3]
+    # backend'in geçemediği test bulgudur: yeniden denenmez
+    plan, ctx = notes_app_and_plan()
+    wrong_backend = ctx["files"]["backend/app.py"].replace('return fail(404, "Note not found")',
+                                                            'return fail(404, "Bulunamadı")')
+    ctx["files"]["backend/app.py"] = wrong_backend
+    result = testing.run({"title": "Tests"}, ctx, MethodLLM())
+    assert result["status"] == "done" and result["failed"] == 1 and result["parts"][2]["attempts"] == 1

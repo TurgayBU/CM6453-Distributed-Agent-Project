@@ -39,6 +39,11 @@ from codegen import (  # noqa: E402
     compile_error, extract_code, has_main_guard, non_stdlib_imports,
 )
 import unittest_report  # noqa: E402  (S4-03: unittest çıktısı -> sayılar + başarısızlık türü)
+import importlib.util as _ilu  # noqa: E402
+
+_ts_spec = _ilu.spec_from_file_location("testing_scaffold", HERE / "testing_scaffold.py")
+test_scaffold = _ilu.module_from_spec(_ts_spec)
+_ts_spec.loader.exec_module(test_scaffold)
 
 CATEGORY = "testing"
 OUTPUT_FILE = "testing/test_app.py"
@@ -316,6 +321,14 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
          "failing_tests": ["TestBookAPI.test_x"],
          "failure_kind": None | "backend_failure" | "test_file_broken"}
     """
+    contract = ((context or {}).get("plan") or {}).get("contract")
+    function_style = (bool(contract) and contract.get("tests") and (context or {}).get("build_mode") == "parca"
+                      and context.get("testing_style", "fonksiyon") == "fonksiyon")
+    if function_style:
+        # metot metot yazım; düzeltme turlarında (inceleme, S4-07) bulunan sorun söylenir
+        feedback = ((context.get("review") or {}).get("feedback") or
+                    str(task.get("description") or "").partition("S4-07 REVISION:")[2]).strip()
+        return run_test_functions(task, context, llm, contract, feedback=feedback)
     if plan_parts.incremental(context):
         return run_parts(task, context, llm)
     previous_error, broken = None, None
@@ -373,6 +386,77 @@ def _backend_endpoint_keys(context: dict) -> list:
                 return []
             return [plan_parts.endpoint_key(ep) for ep in value if isinstance(ep, dict)]
     return []
+
+
+def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per_part: int = 3,
+                       feedback: str = "") -> dict:
+    """Metot metot yazım (Sprint 5): test dosyasının çerçevesini (sunucu, tablolar, istek
+    yardımcıları, her tablo için create_<tekil>()) sözleşmeden kod yazar; model her parçada
+    yalnızca o parçanın test metotlarını yazar. Dosya her parçada backend'e karşı çalıştırılır.
+    Dosyayı bozan metot (yükleme hatası, test içinden test çağrısı ...) yalnızca kendisi
+    düzeltilir; backend'in geçemediği testler bulgudur (S4-03), yeniden denenmez."""
+    backend = set(_backend_endpoint_keys(context))
+    by_part = test_scaffold.tests_by_part(contract)
+    methods, done = [], []
+    code, details = None, {}
+    reasons, log, known = [], [], []
+    attempts = 0
+    for part in contract["parts"]:
+        tests = by_part.get(part["id"], [])
+        part_eps = {(e["method"], e["path"]) for e in contract["endpoints"] if e["part"] == part["id"]}
+        if not tests or (part_eps and not part_eps & backend):
+            continue  # backend bu parçayı ekleyemediyse testleri yazılmaz
+        names = [t["name"] for t in tests]
+        prompt = test_scaffold.prompt_part(contract, part["id"], done)
+        if feedback:
+            prompt += ("\n\nThe review of the earlier version found these problems; make sure your tests "
+                       "do not have them:\n" + feedback[:2000])
+        error, previous, accepted = None, None, False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            text = prompt
+            if error:
+                text += ("\n\nYour previous answer:\n```python\n" + (previous or "")[:5000] +
+                         f"\n```\nIt was rejected because: {error}\nFix ONLY this problem.")
+            try:
+                raw = _generate(llm, text)
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                error = f"LLM çağrısı başarısız: {exc}"
+                break
+            new, problem = test_scaffold.extract_methods(raw, names)
+            if problem is None:
+                candidate = test_scaffold.assemble(contract, methods + new)
+                check = validate(candidate, context)
+                problem = None if check.ok else check.reason
+            if problem is None:
+                methods += new
+                done += names
+                code, details, accepted = candidate, check.details, True
+                log.append({"no": part["no"], "name": part["name"], "status": "tamam", "attempts": attempt,
+                            "tests": len(names), "lines": sum(len(m.splitlines()) for m in new)})
+                break
+            reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
+            error, previous = problem, "\n\n".join(new) if new else extract_code(raw)
+        if not accepted:
+            known.append(f"{part['no']}. parça ({part['name']}) testleri eklenemedi: {error}")
+            log.append({"no": part["no"], "name": part["name"], "status": "eksik", "attempts": tries_per_part})
+    if code is None:
+        return {"status": "failed", "files": {}, "test_count": 0, "attempts": attempts,
+                "error": "metot metot yazımda hiçbir parçanın testi yazılamadı; son sebep: "
+                         + (known[-1] if known else "backend'de planın endpoint'i yok"),
+                "attempt_errors": reasons, "parts": log, "summary": ""}
+    summary = unittest_report.summary_text(details) if "tests_run" in details else \
+        f"{details.get('test_count', 0)} test metodu"
+    done_parts = sum(1 for p in log if p["status"] == "tamam")
+    return {
+        "status": "done", "files": {OUTPUT_FILE: code}, "attempts": attempts, "error": "",
+        "parts": log, "build_mode": "parca", "testing_style": "fonksiyon",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"{summary} · metot metot: {done_parts}/{len(log)} parça, modelin yazdığı "
+                   f"{sum(p.get('lines', 0) for p in log)} satır",
+        **details,
+    }
 
 
 def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3) -> dict:

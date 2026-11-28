@@ -1,0 +1,229 @@
+"""
+Testlerin fonksiyon fonksiyon (metot metot) yazımı (Sprint 5).
+
+Test dosyasının her projede aynı olan kısmını (sunucuyu boş bir portta başlatma, tabloları
+kurma, kapatma, istek yardımcıları ve her tablo için geçerli kayıt oluşturan yardımcı)
+sözleşmeden KOD yazar. Model her parçada yalnızca o parçanın test metotlarını yazar; önceki
+testler ona yalnızca adlarıyla gider. Tam denemelerde testler en uzun adımdı (6 dk) ve test
+dosyasının kendisi sık bozuluyordu (OPTIONS cevabını JSON diye okuma, gövdesiz istekle
+'geçersiz JSON' testi, test içinden test çağırma, tabloları kurmama).
+
+    prompt_part(contract, part_id, done)      # modele gidecek parça açıklaması
+    code, problem = extract_methods(raw, names)
+    test_file = assemble(contract, methods)   # iskelet + metotlar = testing/test_app.py
+"""
+import ast
+import re
+import textwrap
+from typing import Optional
+
+SAMPLE = {"INTEGER": "1", "REAL": "1.5", "BOOLEAN": "False", "DATE": '"2026-01-31"',
+          "DATETIME": '"2026-01-31 10:00:00"'}
+
+
+def _singular(contract: dict, table: str) -> str:
+    return next((e["singular"] for e in contract["entities"] if e["name"] == table), table.rstrip("s"))
+
+
+def creatable(contract: dict) -> list:
+    """create endpoint'i olan tablolar (bunlar için create_<tekil>() yardımcısı yazılır)."""
+    tables = {ep["entity"] for ep in contract["endpoints"] if ep["action"] == "create"}
+    return [e for e in contract["entities"] if e["name"] in tables]
+
+
+def tests_by_part(contract: dict) -> dict:
+    """{P1: [{name, cid, expected}], ...}; 'all' testleri (bilinmeyen adres, OPTIONS) ilk parçaya."""
+    first = contract["parts"][0]["id"] if contract["parts"] else "P1"
+    out = {}
+    for name, part, cid, expected in contract.get("tests") or []:
+        out.setdefault(first if part == "all" else part, []).append(
+            {"name": name, "cid": cid, "expected": expected})
+    return out
+
+
+def helper_lines(contract: dict) -> list:
+    """Her tablo için create_<tekil>(**alanlar): geçerli bir kayıt oluşturur ve döndürür.
+    Bağlantı alanları (book_id) önce bağlı kaydı oluşturur."""
+    lines = []
+    for ent in creatable(contract):
+        sing = ent["singular"]
+        lines += [f"    def create_{sing}(self, **fields):",
+                  f'        """POST /api/{ent["name"]} with a valid {sing}; returns the created object."""',
+                  "        TestAPI.counter += 1",
+                  "        n = TestAPI.counter",
+                  "        body = {"]
+        for f in ent["fields"]:
+            if f.get("references"):
+                ref = _singular(contract, f["references"])
+                has = any(e["name"] == f["references"] for e in creatable(contract))
+                value = f"self.create_{ref}()['id'] if '{f['name']}' not in fields else None" if has else "1"
+            elif f["type"] == "TEXT":
+                limit = int(f.get("max_length") or 200)
+                value = f'f"Test {f["name"].replace("_", " ")} {{n}} çğ"[:{limit}]'
+            else:
+                value = SAMPLE.get(f["type"], '"x"')
+            lines.append(f'            "{f["name"]}": {value},')
+        lines += ["        }",
+                  "        body.update(fields)",
+                  f'        status, created = self.request("POST", "/api/{ent["name"]}", body)',
+                  f'        self.assertEqual(status, 201, f"create_{sing} failed: {{created}}")',
+                  "        return created", ""]
+    return lines
+
+
+def assemble(contract: dict, methods: list) -> str:
+    body = "\n\n".join(textwrap.indent(textwrap.dedent(m).strip(), "    ") for m in methods if m.strip())
+    helpers = "\n".join(helper_lines(contract))
+    return f'''"""Tests of the {contract.get("app_name", "App")} API. The class frame and the helpers are generated
+from the contract; the test methods are written by the testing agent."""
+import http.client
+import json
+import sqlite3
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import HTTPServer
+
+import app
+
+
+class TestAPI(unittest.TestCase):
+    counter = 0
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            with sqlite3.connect(getattr(app, "DB", "app.db")) as conn:
+                conn.executescript(getattr(app, "SCHEMA", ""))
+        except sqlite3.Error:
+            pass  # the tables already exist
+        cls.server = HTTPServer(("127.0.0.1", 0), app.Handler)
+        cls.port = cls.server.server_address[1]
+        cls.base = f"http://127.0.0.1:{{cls.port}}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def request_raw(self, method, path, data=None):
+        """(status, parsed JSON or None); data is sent as it is (bytes)."""
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={{"Content-Type": "application/json"}})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                raw = resp.read()
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            raw, status = exc.read(), exc.code
+        try:
+            return status, json.loads(raw) if raw else None
+        except ValueError:
+            return status, None
+
+    def request(self, method, path, body=None):
+        """(status, parsed JSON or None); body is a dict sent as JSON."""
+        return self.request_raw(method, path, json.dumps(body).encode() if body is not None else None)
+
+    def options(self, path):
+        """(status, headers dict) of an OPTIONS request (the browser's preflight)."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("OPTIONS", path)
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status, dict(resp.getheaders())
+        finally:
+            conn.close()
+
+{helpers}
+    # ==== TESTS (written by the testing agent) ====
+
+{body}
+
+    # ==== END TESTS ====
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
+def prompt_part(contract: dict, part_id: str, done: list) -> str:
+    tests = tests_by_part(contract).get(part_id, [])
+    part = next((p for p in contract["parts"] if p["id"] == part_id), {"name": part_id})
+    eps = [e for e in contract["endpoints"] if e["part"] == part_id]
+    helpers = [f"- self.create_{e['singular']}(**fields) -> dict: creates a valid {e['singular']} "
+               f"(POST /api/{e['name']}, asserts 201) and returns it; pass fields to override values"
+               for e in creatable(contract)]
+    lines = [
+        "You write the test methods of ONE part of a Python unittest file. The test class, the server "
+        "start/stop, the table setup and the helpers below are ALREADY written; do not write them.",
+        "",
+        f"Part {part_id}: {part['name']}",
+        *[f"- {e['method']} {e['path']} -> {e['ok'].replace('**', '')}" for e in eps],
+        "",
+        "Write exactly these methods (each `def <name>(self):`, using self.assert...):",
+        *[f"- {t['name']}  ({t['cid']}): {t['expected']}" for t in tests],
+        "",
+        "Helpers you can use inside the methods:",
+        "- self.request(method, path, body=None) -> (status, parsed JSON or None); body is a dict",
+        "- self.request_raw(method, path, data) -> (status, parsed JSON or None); data is raw bytes, "
+        "e.g. b\"not json\"",
+        "- self.options(path) -> (status, headers dict); use it for the OPTIONS test",
+        *helpers,
+        "",
+        "Rules: every test creates the records it needs with the helpers and checks its own ids, never "
+        "counts; a test never calls another test_ method; compare error answers with the exact `error` "
+        "text.",
+    ]
+    if done:
+        lines += ["", "Tests that already exist (do not write them again): " + ", ".join(done)]
+    lines += ["", "Reply with exactly one ```python code block that contains only these methods."]
+    return "\n".join(lines)
+
+
+FENCE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S)
+
+
+def extract_methods(raw: str, names: list) -> tuple:
+    """Cevaptan istenen test metotlarını alır (sınıf içinde ya da üst düzeyde yazılmış olabilir).
+    Döner: (metot kaynakları listesi, sorun)."""
+    text = str(raw or "")
+    blocks = FENCE.findall(text)
+    source = max(blocks, key=len) if blocks else text
+    source = textwrap.dedent(source)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        # metotlar girintili yazılmış olabilir: sınıfın içine koyup dene
+        try:
+            source = "class _T:\n" + textwrap.indent(source, "    ")
+            tree = ast.parse(source)
+        except SyntaxError as exc:
+            return [], f"kod derlenmiyor (satır {exc.lineno}: {exc.msg})"
+    lines = source.splitlines()
+    found = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in names and node.name not in found:
+            found[node.name] = node
+    missing = [n for n in names if n not in found]
+    if missing:
+        return [], ("istenen test metodu yok: " + ", ".join(missing)
+                    + ". Bu adlarla, her biri def <ad>(self): olarak yaz")
+    out = []
+    for name in names:
+        node = found[name]
+        if [a.arg for a in node.args.args] != ["self"]:
+            return [], f"{name} yalnızca self almalı: def {name}(self):"
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and \
+                    isinstance(sub.func.value, ast.Name) and sub.func.value.id == "self" and \
+                    sub.func.attr.startswith("test_"):
+                return [], (f"{name} başka bir testi çağırıyor (self.{sub.func.attr}()); kayıt için "
+                            "create_ yardımcılarını kullan")
+        start = node.lineno - 1 - len(node.decorator_list)
+        out.append(textwrap.dedent("\n".join(lines[start:node.end_lineno])))
+    return out, None
