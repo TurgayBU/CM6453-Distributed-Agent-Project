@@ -462,7 +462,7 @@ def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
 SAMPLE = {"INTEGER": 1, "INT": 1, "REAL": 1.5, "NUMERIC": 1, "BOOLEAN": True}
 
 
-def _sample_body(code: str, table: str) -> Optional[dict]:
+def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional[dict]:
     """Koddaki SCHEMA'dan tablonun sütunları için geçerli görünen bir gövde (id, created_at ve
     başka tabloya bağlanan *_id sütunları olan tablolar için None: geçerli kayıt kurulamaz)."""
     m = re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?" + re.escape(table) +
@@ -486,6 +486,9 @@ def _sample_body(code: str, table: str) -> Optional[dict]:
         if name.lower() in ("id", "created_at", "updated_at") or "PRIMARY" in line.upper():
             continue
         if name.lower().endswith("_id"):
+            if refs and refs.get(name) is not None:
+                body[name] = refs[name]
+                continue
             return None
         low = name.lower()
         if kind in SAMPLE:
@@ -501,6 +504,26 @@ def _sample_body(code: str, table: str) -> Optional[dict]:
     return body or None
 
 
+def _ref_ids(port: int, code: str, table: str, posts: set) -> dict:
+    """Tablonun *_id sütunları için bağlandığı tabloda birer kayıt oluşturur: {book_id: 3}.
+    Ödünç gibi başka tablolara bağlı tablolar da canlı denensin (tam deneme 162326: ödünç
+    ve iade hiç denenmedi, iade sayıya .strip() uyguladığı için her çağrıda 500 verecekti)."""
+    m = re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?" + re.escape(table) +
+                  r"[\"`\]]?\s*\((.*?)\)\s*;", code, flags=re.I | re.S)
+    refs = {}
+    for name in re.findall(r"(\w+_id)\b", m.group(1) if m else ""):
+        stem = name[:-3]
+        target = next((p for p in sorted(posts) if p.rstrip("/").split("/")[-1] in (stem + "s", stem + "es", stem)),
+                      None)
+        body = _sample_body(code, target.rstrip("/").split("/")[-1]) if target else None
+        got = _request(port, "POST", target, json.dumps(body).encode()) if body else None
+        try:
+            refs[name] = json.loads(got[1] or b"{}").get("id") if got and got[0] < 300 else None
+        except (ValueError, AttributeError):
+            refs[name] = None
+    return refs
+
+
 def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
     """Eklenen kayıt listede görünüyor mu? Tam denemede (belge setiyle ilk tur) POST 201 döndü
     ama liste boş kaldı: kayıt bir bağlantıyla eklenip commit başka bir bağlantıda yapılmıştı
@@ -509,7 +532,10 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
              and not re.search(r"[<{:]", str(ep.get("path", "")))}
     lists = {ep["path"] for ep in endpoints if str(ep.get("method", "")).upper() == "GET"}
     for path in sorted(posts & lists):
-        body = _sample_body(code, path.rstrip("/").split("/")[-1])
+        table = path.rstrip("/").split("/")[-1]
+        body = _sample_body(code, table)
+        if body is None and re.search(r"\w+_id\b", code):
+            body = _sample_body(code, table, _ref_ids(port, code, table, posts))
         if body is None:
             continue
         before = _request(port, "GET", path)
@@ -524,6 +550,17 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
         if not (before and got and after) or not (200 <= got[0] < 300):
             continue  # geçerli gövde kurulamadı (ör. ek kural): bu kontrol karar vermez
         try:
+            created = json.loads(got[1] or b"null")
+        except ValueError:
+            created = None
+        if not (isinstance(created, dict) and created.get("id") is not None):
+            # tam deneme 162326: INSERT'ten sonra cur.fetchone() → None; 201 ama gövde boş,
+            # testlerin create_ yardımcısı ve sayfa kaydın id'sini alamıyordu
+            return (f"POST {path} {got[0]} döndü ama oluşturulan kaydı döndürmüyor (gövde: "
+                    f"{json.dumps(created, ensure_ascii=False)[:80]}). INSERT satır döndürmez: "
+                    "cur = conn.execute(INSERT ...); sonra conn.execute(\"SELECT ... WHERE id = ?\", "
+                    "(cur.lastrowid,)).fetchone() ile kaydı al ve row_to_dict ile döndür")
+        try:
             n_before, n_after = len(json.loads(before[1] or b"[]")), len(json.loads(after[1] or b"[]"))
         except (ValueError, TypeError):
             continue
@@ -531,6 +568,14 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
             return (f"POST {path} {got[0]} döndü ama kayıt GET {path} listesinde yok: INSERT ile commit "
                     "aynı bağlantıda yapılmalı (conn = db(); cur = conn.execute(...); conn.commit()). "
                     "db().execute(...) ve db().commit() iki ayrı bağlantıdır, kayıt kaybolur")
+        # güncelleme: aynı geçerli gövdeyle PUT çökmemeli (tam deneme 162326: iade sayıya .strip())
+        puts = [ep["path"] for ep in endpoints if str(ep.get("method", "")).upper() in ("PUT", "PATCH")
+                and ID_PATH.match(str(ep.get("path", ""))) and ID_PATH.match(ep["path"]).group(1) == path]
+        if puts and isinstance(created.get("id"), int):
+            upd = _request(port, "PUT", f"{path}/{created['id']}", json.dumps(body).encode())
+            if upd and upd[0] >= 500:
+                return (f"PUT {path}/<id> geçerli bir gövdeyle ({json.dumps(body, ensure_ascii=False)}) "
+                        f"{upd[0]} döndü{_detail(upd)}: {_advice(_detail(upd))}")
         # silme: aynı hata DELETE'te de (tam deneme: 200 döndü, not listede kaldı)
         deletes = [ep["path"] for ep in endpoints if str(ep.get("method", "")).upper() == "DELETE"
                    and ID_PATH.match(str(ep.get("path", ""))) and ID_PATH.match(ep["path"]).group(1) == path]
@@ -723,15 +768,25 @@ def validate(code: str, context: Optional[dict] = None, import_timeout: float = 
     return Validation(True, details=details)
 
 
-def _generate(llm: Any, prompt: str) -> str:
-    """Kod üretirken JSON zorlaması kapalı olmalı; istemci destekliyorsa kapatılır."""
+# Bir parçanın fonksiyonları/testleri bu kadar token'ı geçmez; geçerse model döngüdedir.
+PART_MAX_TOKENS = 1200
+TRUNCATED_NOTE = (" (cevap uzunluk sınırında kesildi: açıklama ve tekrar yazma, yalnızca istenen "
+                  "kodu kısa yaz)")
+
+
+def _generate(llm: Any, prompt: str, max_tokens: Optional[int] = None) -> str:
+    """Kod üretirken JSON zorlaması kapalı olmalı; istemci destekliyorsa kapatılır. max_tokens:
+    çıktı sınırı (istemci destekliyorsa; döngüye giren model zaman aşımına kadar yazmasın)."""
     try:
         params = inspect.signature(llm.generate).parameters
     except (TypeError, ValueError):
         params = {}
+    kwargs = {}
     if "json_mode" in params:
-        return llm.generate(prompt, json_mode=False)
-    return llm.generate(prompt)
+        kwargs["json_mode"] = False
+    if max_tokens and "max_tokens" in params:
+        kwargs["max_tokens"] = max_tokens
+    return llm.generate(prompt, **kwargs)
 
 
 _REVIEW = None
@@ -953,7 +1008,7 @@ def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per
                            f"\n```\nIt was rejected because: {error}\nFix ONLY this problem and send the "
                            "functions again.")
             try:
-                raw = _generate(llm, prompt)
+                raw = _generate(llm, prompt, max_tokens=PART_MAX_TOKENS)
             except Exception as exc:  # Ollama kapalı / zaman aşımı
                 error = f"LLM çağrısı başarısız: {exc}"
                 break
@@ -975,6 +1030,8 @@ def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per
                 log.append({"no": part["no"], "name": part["name"], "status": "tamam", "attempts": attempt,
                             "lines": len(funcs.splitlines())})
                 break
+            if problem and getattr(llm, "last_truncated", False) is True:
+                problem += TRUNCATED_NOTE
             reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
             if on_attempt:
                 on_attempt(attempts, problem)

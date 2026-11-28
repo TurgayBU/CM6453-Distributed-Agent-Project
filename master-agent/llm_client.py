@@ -25,6 +25,7 @@ class OllamaClient:
         self.base_url = base_url
         self.timeout = timeout
         self.calls = []  # her çağrının Ollama'nın bildirdiği token sayıları ve süreleri
+        self.last_truncated = False  # son cevap çıktı sınırında mı kesildi (done_reason == "length")
 
     def _record(self, data: dict) -> None:
         """Ollama cevabındaki ölçümler (süreler nanosaniye): prompt okuma ve cevap yazma
@@ -59,13 +60,28 @@ class OllamaClient:
         except requests.RequestException:
             return False
 
-    def generate(self, prompt, json_mode=True):
+    def generate(self, prompt, json_mode=True, max_tokens=None):
         """json_mode=True: Ollama'dan JSON cevap istenir (görev bölme için).
         Kod üretirken False verilmeli; JSON zorlaması kodu bir JSON alanına
         sarıp bozar (Sprint 2 model testlerinde görüldü)."""
         payload = {"model": self.model, "prompt": prompt, "stream": False}
+        options = {}
         if self.num_ctx:
-            payload["options"] = {"num_ctx": int(self.num_ctx)}
+            options["num_ctx"] = int(self.num_ctx)
+        # Çıktı sınırı: küçük modeller bazen kendini tekrar eden bir döngüye girer ve zaman aşımına
+        # kadar yazar (tam deneme 162326: testing tek çağrıda 14 dk). max_tokens verilmezse
+        # config.OLLAMA_NUM_PREDICT (tek seferde bütün dosya yazılırken de yetecek kadar).
+        limit = max_tokens
+        if limit is None:
+            try:
+                from shared import config
+                limit = getattr(config, "OLLAMA_NUM_PREDICT", None)
+            except ImportError:
+                limit = None
+        if limit:
+            options["num_predict"] = int(limit)
+        if options:
+            payload["options"] = options
         if json_mode:
             payload["format"] = "json"
         if self.think is not None:
@@ -87,6 +103,7 @@ class OllamaClient:
             r.raise_for_status()
             data = r.json()
             self._record(data)
+            self.last_truncated = data.get("done_reason") == "length"
             return data["response"]
         except requests.ConnectionError:
             raise LLMError("Ollama'ya bağlanılamadı. Ollama açık mı?")

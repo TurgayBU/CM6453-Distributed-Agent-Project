@@ -1240,3 +1240,49 @@ def test_sql_sema_uyumu_ve_500_onerisi():
     assert "updated_at" in sc.sql_problems(bad, c["schema_sql"])[0]
     assert "cur = conn.execute" in backend._advice(" (hata: AttributeError(\"'sqlite3.Connection' object has no attribute 'fetchone'\"))")
     assert "import" in backend._advice(" (hata: NameError(\"name 'datetime' is not defined\"))")
+
+
+def test_cikti_siniri_ollamaya_gider_ve_kesilme_soylenir(monkeypatch):
+    import llm_client
+
+    sent = {}
+
+    class Resp:
+        status_code = 200
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"response": "x", "done_reason": "length", "eval_count": 1200}
+
+    def post(url, json=None, timeout=None):
+        sent.update(json)
+        return Resp()
+    monkeypatch.setattr(llm_client.requests, "post", post)
+    c = llm_client.OllamaClient("m", num_ctx=1000)
+    c.generate("p", json_mode=False, max_tokens=900)
+    assert sent["options"] == {"num_ctx": 1000, "num_predict": 900} and c.last_truncated is True
+    c.generate("p", json_mode=False)
+    assert sent["options"]["num_predict"] > 3000        # tek seferde dosya yazımına yetecek kadar
+
+    class Looping(MethodLLM):
+        def generate(self, prompt, json_mode=True, max_tokens=None):
+            self.prompts.append(prompt)
+            self.limits = getattr(self, "limits", []) + [max_tokens]
+            self.last_truncated = True
+            return "```python\ndef test_E1_returns_array(self):\n    self.assertTrue(" + "1 and " * 50
+    plan, ctx = notes_app_and_plan()
+    llm = Looping()
+    testing.run({"title": "Tests"}, ctx, llm)
+    assert set(llm.limits) == {testing.PART_MAX_TOKENS}
+    assert any("uzunluk sınırında kesildi" in p for p in llm.prompts)
+
+
+def test_canli_deneme_bos_201_govdesini_yakalar():
+    c = notes_plan()["contract"]
+    empty = NOTE_FUNCS["create_note"].replace('row = conn.execute("SELECT id, content, created_at FROM notes WHERE id = ?", (cur.lastrowid,)).fetchone()',
+                                              "row = cur.fetchone()")
+    assert empty != NOTE_FUNCS["create_note"]
+    funcs = {**NOTE_FUNCS, "create_note": empty}
+    code = backend.scaffold.assemble(c, None, "\n\n\n".join(funcs.values()))
+    problem = backend.smoke_test(code, backend.parse_endpoints(code))
+    assert problem and "oluşturulan kaydı döndürmüyor" in problem and "lastrowid" in problem
