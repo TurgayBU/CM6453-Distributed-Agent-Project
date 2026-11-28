@@ -414,6 +414,11 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
     düzeltilir; backend'in geçemediği testler bulgudur (S4-03), yeniden denenmez."""
     backend = set(_backend_endpoint_keys(context))
     backend_checked = _backend_checked(context)
+    planned = contract
+    if backend:   # backend'in ekleyemediği tablolar için yardımcı (create_loan → POST /api/loans) ve
+        # çerçeve testi yazılmaz (tam deneme 123805: entegrasyon "olmayan adres" diye başarısız saydı)
+        contract = {**contract, "endpoints": [e for e in contract["endpoints"]
+                                              if plan_parts.endpoint_key(e) in backend]}
     by_part = test_scaffold.tests_by_part(contract)
     methods, done = [], []
     code, details = None, {}
@@ -421,7 +426,7 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
     attempts = 0
     for part in contract["parts"]:
         tests = by_part.get(part["id"], [])
-        part_eps = {(e["method"], e["path"]) for e in contract["endpoints"] if e["part"] == part["id"]}
+        part_eps = {(e["method"], e["path"]) for e in planned["endpoints"] if e["part"] == part["id"]}
         if not tests or (part_eps and not part_eps & backend):
             continue  # backend bu parçayı ekleyemediyse testleri yazılmaz
         names = [t["name"] for t in tests]

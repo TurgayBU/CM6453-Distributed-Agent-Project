@@ -512,9 +512,17 @@ def run_page_functions(task: dict, context: dict, llm: Any, contract: dict, trie
     gösterme, formu okuma, ayrıntı görünümü) yazar. Fonksiyon gerektirmeyen parça (ör. silme:
     düğmesi ve isteği iskelette) model çağrısı yapmaz. Fonksiyonlar ayrı bir <script>'te
     durduğu için bir hata sayfayı düşürmez; iskelet varsayılan görünümle çalışmaya devam eder."""
+    reasons, log, known = [], [], []
+    have = _backend_keys(context)
+    if have:   # backend'in ekleyemediği parçanın ekranı kurulmaz (tam deneme 123805: sayfa olmayan
+        # /api/loans adreslerini çağırdı, entegrasyon başarısız oldu)
+        missing = [e for e in contract["endpoints"] if plan_parts.endpoint_key(e) not in have]
+        if missing:
+            known.append("backend'de olmadığı için ekranda yok: " +
+                         ", ".join(f"{e['method']} {e['path']}" for e in missing))
+            contract = {**contract, "endpoints": [e for e in contract["endpoints"] if e not in missing]}
     specs = frontend_scaffold.function_specs(contract)
     done_code, done_names = [], []
-    reasons, log, known = [], [], []
     attempts = 0
     for part in contract["parts"]:
         names = [sp["name"] for sp in specs if sp["part"] == part["id"]]
