@@ -188,7 +188,16 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
 FENCE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S)
 
 
-def extract_methods(raw: str, names: list) -> tuple:
+FRAME_ATTRS = {"request", "request_raw", "options", "base", "port", "server", "counter", "maxDiff",
+               "fail", "skipTest", "subTest", "id", "shortDescription", "addCleanup"}
+
+
+def _known(attr: str, helpers) -> bool:
+    return attr in FRAME_ATTRS or attr.startswith("assert") or attr in (helpers or ()) or \
+        (helpers is None and attr.startswith("create_"))
+
+
+def extract_methods(raw: str, names: list, helpers=None) -> tuple:
     """Cevaptan istenen test metotlarını alır (sınıf içinde ya da üst düzeyde yazılmış olabilir).
     Döner: (metot kaynakları listesi, sorun)."""
     text = str(raw or "")
@@ -224,6 +233,16 @@ def extract_methods(raw: str, names: list) -> tuple:
                     sub.func.attr.startswith("test_"):
                 return [], (f"{name} başka bir testi çağırıyor (self.{sub.func.attr}()); kayıt için "
                             "create_ yardımcılarını kullan")
+        # Testler arasında bilgi taşımak (self.last_created_id gibi) çalışmaz: unittest her test
+        # için yeni bir nesne kurar ve sıra garanti değil (tam deneme: 5 test AttributeError ile düştü)
+        assigned = {t.attr for sub in ast.walk(node) if isinstance(sub, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+                    for t in (sub.targets if isinstance(sub, ast.Assign) else [sub.target])
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self"}
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == "self" \
+                    and isinstance(sub.ctx, ast.Load) and sub.attr not in assigned and not _known(sub.attr, helpers):
+                return [], (f"{name} self.{sub.attr} kullanıyor ama bu yok; testler arasında bilgi taşınamaz. "
+                            "Gereken kaydı bu testin içinde create_ yardımcısıyla oluştur")
         start = node.lineno - 1 - len(node.decorator_list)
         out.append(textwrap.dedent("\n".join(lines[start:node.end_lineno])))
     return out, None
