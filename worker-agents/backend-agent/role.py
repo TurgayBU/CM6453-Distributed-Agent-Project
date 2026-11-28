@@ -375,6 +375,17 @@ def _request(port: int, method: str, path: str, body: Optional[bytes] = None):
         return None
 
 
+def _detail(got) -> str:
+    """500 cevabındaki 'detail' (iskelet yakalanan hatayı yazar: hangi fonksiyon, hangi hata).
+    Modele 'çöküyor' yerine gerçek sebebi söyleyebilmek için."""
+    try:
+        data = json.loads(got[1] or b"{}") or {}
+        detail = data.get("detail") or (data.get("error") if data.get("error") not in (None, "Server error") else None)
+    except (ValueError, TypeError, AttributeError, IndexError):
+        return ""
+    return f" (hata: {str(detail)[:200]})" if detail else ""
+
+
 def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
     """Modellerin sık yaptığı iki hatayı gerçek isteklerle yakalar:
     - GET /api/books/<id> önce /api/books'a eşleşip tek kayıt yerine liste döndürüyor
@@ -425,7 +436,7 @@ def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
             return (f"ENDPOINTS'te {method} {path} var ama do_{method} yazılmamış (501 Not "
                     f"Implemented): ya do_{method} ekle ya da ENDPOINTS'ten çıkar")
         if got[0] >= 500:
-            return (f"{method} {path} eksik alanlı istekte ({{}}) {got[0]} döndü; zorunlu alan "
+            return (f"{method} {path} eksik alanlı istekte ({{}}) {got[0]} döndü{_detail(got)}; zorunlu alan "
                     "eksikse 400 ve JSON hata dönmeli")
     return None
 
@@ -487,9 +498,9 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
         got = _request(port, "POST", path, json.dumps(body).encode())
         after = _request(port, "GET", path)
         if got and got[0] >= 500:
-            return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) {got[0]} döndü: "
-                    "kod büyük ihtimalle tabloda olmayan bir sütunu kullanıyor ya da çöküyor. Yalnızca "
-                    "şemadaki sütunları kullan")
+            return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) {got[0]} "
+                    f"döndü{_detail(got)}: kod büyük ihtimalle tabloda olmayan bir sütunu kullanıyor ya da "
+                    "çöküyor. Yalnızca şemadaki sütunları kullan")
         if got and got[0] == 400 and any(isinstance(v, str) for v in body.values()):
             return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) 400 döndü: "
                     "geçerli veriyi reddediyor (ör. Türkçe harfli metni reddetme, gerekmeyen alan isteme)")

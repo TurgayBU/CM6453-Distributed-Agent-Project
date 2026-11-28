@@ -175,6 +175,10 @@ def extract_functions(raw: str, names: list, specs: Optional[list] = None) -> tu
         if spec and args != spec["args"]:
             return "", f"{name}() imzası yanlış: ({', '.join(args)}) yazılmış, {signature(spec)} olmalı"
         for sub in ast.walk(node):
+            if isinstance(sub, ast.Return) and isinstance(sub.value, ast.Tuple) and len(sub.value.elts) == 2 \
+                    and isinstance(sub.value.elts[1], ast.Call) and getattr(sub.value.elts[1].func, "id", "") == "fail":
+                return "", (f"{name}() satır {sub.lineno}: 'return 500, fail(...)' iç içe; hata için yalnızca "
+                            "'return fail(status, mesaj)' yaz")
             if isinstance(sub, ast.Return) and not (
                     isinstance(sub.value, ast.Tuple) and len(sub.value.elts) == 2
                     or isinstance(sub.value, ast.Call) and getattr(sub.value.func, "id", "") == "fail"):
@@ -192,7 +196,11 @@ def assemble(contract: dict, upto: Optional[str], functions: str) -> str:
     order = [p["id"] for p in contract["parts"]]
     limit = order.index(upto) + 1 if upto in order else len(order)
     allowed = set(order[:limit])
-    specs = [s for s in function_specs(contract) if s["part"] in allowed]
+    # Yalnızca kodu yazılmış fonksiyonlar yönlendirilir: bir parça eklenemediyse onun yolları
+    # ENDPOINTS'e girmez (yoksa sonraki parçalar olmayan fonksiyon yüzünden 500 alıyordu)
+    written = {n.name for n in ast.walk(ast.parse(functions or "")) if isinstance(n, ast.FunctionDef)} \
+        if functions and functions.strip() else set()
+    specs = [s for s in function_specs(contract) if s["part"] in allowed and s["name"] in written]
     eps = [s["endpoint"] for s in specs]
     endpoints = ",\n".join(f'    {{"method": "{e["method"]}", "path": "{e["path"]}", '
                            f'"description": "{e["action"]} {e["entity"]} ({e["id"]})"}}' for e in eps)
@@ -305,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001  the server must always answer
                 conn.rollback()
                 print(f"{{name}} failed: {{exc!r}}", file=sys.stderr)
-                status, body = 500, {{"error": MESSAGES["server"]}}
+                status, body = 500, {{"error": MESSAGES["server"], "detail": f"{{name}}: {{exc!r}}"}}
             finally:
                 conn.close()
             return self.send_json(200 if status == 204 else status, body)
