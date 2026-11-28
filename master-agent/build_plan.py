@@ -280,7 +280,9 @@ def analysis_prompt(requirement: str) -> str:
         f"ONE action on an entity: {', '.join(ACTIONS)}. A domain action becomes one of these "
         "(borrowing = create on the loans table, returning = update on it, cancelling an "
         "appointment = delete, searching = list, marking as done = update). title: short English "
-        "name; ui: one short sentence about this part of the page.",
+        "name; ui: one short sentence about this part of the page; source: the words of the "
+        "requirement that ask for THIS action on THIS table, copied exactly (not the words about "
+        "another table). An action no words ask for is not written.",
         "4. rules: every restriction the requirement states (look for words like no, not, only, "
         "never, same, twice, at most, cannot, olmasın, verilmesin, sadece, en fazla, aynı). rule: "
         "the restriction in English; source: the words of the requirement, copied exactly; "
@@ -292,7 +294,8 @@ def analysis_prompt(requirement: str) -> str:
         '{"app_name": "<name>", "entities": [{"name": "<plural table>", "singular": "<singular>", '
         '"source": "<word from the requirement>", "fields": [{"name": "<column>", "type": "TEXT", '
         '"required": true, "max_length": 200}]}], "operations": [{"entity": "<plural table>", '
-        '"action": "<list|create|view|update|delete>", "title": "<short name>", "ui": "<sentence>"}], '
+        '"action": "<list|create|view|update|delete>", "title": "<short name>", "ui": "<sentence>", '
+        '"source": "<words from the requirement>"}], '
         '"rules": [{"entity": "<plural table>", "action": "<create|update|delete>", "rule": "<restriction>", '
         '"source": "<words from the requirement>", "error": "<message>"}]}',
     ])
@@ -339,6 +342,11 @@ def _same(a: str, b: str) -> bool:
     return a.startswith(b[:4]) or b.startswith(a[:4])
 
 
+# Hem varlık adı hem işlem sözcüğü olabilenler ("ödünç" = ödünç kaydı ve ödünç verme)
+NOUN_ACTIONS = ("ödünç", "odunc", "kayıt", "kayit", "sipariş", "siparis", "order", "booking", "rezerv",
+                "reserv")
+
+
 def _noun_in_requirement(source, requirement: str) -> bool:
     """Kaynağın asıl ismi (işlem sözcüğü olmayan ilk kelime) gereksinimde geçiyor mu? Model kaynağı
     "kitap kaydı" yazınca bütün kelimeler aranırsa tablo düşüyordu."""
@@ -348,52 +356,28 @@ def _noun_in_requirement(source, requirement: str) -> bool:
     return bool(nouns) and any(_same(nouns[0], r) for r in req)
 
 
-def _key_words(source: str, others: list) -> list:
-    """Varlığı tanıtan kelimeler: işlem kelimesi olmayan ve başka varlığın kaynağında geçmeyen.
-    Model kaynağı "kitap ekle" ya da "kitap ödünç ver" gibi birkaç kelimeyle verebiliyor."""
-    verbs = [k for ks in ACTION_WORDS.values() for k in ks if k not in NOUN_ACTIONS]
-    nouns = [w for w in _words(source) if not any(w.startswith(v) for v in verbs)]
-    other = [w for o in others for w in _words(o)]
-    own = [w for w in nouns if not any(_same(w, x) for x in other)]
-    return own or nouns or _words(source)
+def quoted(quote, requirement: str) -> bool:
+    """Alıntı gereksinimde art arda geçiyor mu (Türkçe ekler için kelime başı 4 harf yeter)?
+    "üye sil" alıntısı, "üye" ve "sil" ayrı yerlerde geçse de kabul edilmez."""
+    q = re.findall(r"[a-zçğıöşü0-9]+", str(quote or "").lower())
+    r = re.findall(r"[a-zçğıöşü0-9]+", str(requirement or "").lower())
+    if not q or "<" in str(quote):
+        return False
+    return any(all(_same(q[j], r[i + j]) if len(q[j]) >= 3 and len(r[i + j]) >= 3 else q[j] == r[i + j]
+                   for j in range(len(q))) for i in range(len(r) - len(q) + 1))
 
 
-# Hem varlık adı hem işlem sözcüğü olabilenler ("ödünç" = ödünç kaydı ve ödünç verme)
-NOUN_ACTIONS = ("ödünç", "odunc", "kayıt", "kayit", "sipariş", "siparis", "order", "booking", "rezerv",
-                "reserv")
-
-
-def _owner_tokens(clause: str, source: str, sources: list) -> str:
-    """Cümle parçasında, en yakın önceki varlık kelimesi source olan kelimeler. "kitap ödünç ver,
-    iade al" → kitap: "kitap"; ödünç: "ödünç ver iade al" (tam deneme 171039: "iade" kitaba da
-    yazıldı ve plana istenmemiş "Kitap bilgi güncelle" girdi)."""
-    keys = {s: _key_words(s, [o for o in sources if o != s]) for s in sources if s}
-    owner, mine = None, []
-    for word in re.findall(r"[a-zçğıöşü]+", clause.lower()):
-        hit = [s for s, ks in keys.items() if any(_same(word, k) for k in ks)]
-        if hit:
-            owner = source if source in hit else hit[0]
-        if owner == source:
-            mine.append(word)
-    return " ".join(mine)
-
-
-def requested(requirement: str, action: str, source: str = "", sources: Optional[list] = None) -> bool:
-    """İşlem gereksinimde isteniyor mu? Liste her zaman (kayıtlar görülsün). source (varlığın
-    gereksinimdeki sözcüğü) verilirse önce o varlığın geçtiği cümle parçalarına bakılır: tam
-    deneme 123805'te "kitap ekle, listele, sil; üye ekle, listele" için "sil" kitaba ait olduğu
-    halde "üye sil" de plana girdi. Varlık hiçbir parçada geçmiyorsa bütün metne bakılır."""
+def requested(requirement: str, action: str, quote: str = "") -> bool:
+    """İşlem gereksinimde isteniyor mu? Liste her zaman (kayıtlar görülsün).
+    Kararı model verir: her işlem için gereksinimden kanıtını alıntılar ("iade al"). Kod yalnızca
+    alıntının gereksinimde gerçekten yazdığını ve bu türden bir işlem sözcüğü içerdiğini denetler.
+    (Önceki kelime kuralları, "bu işlem hangi tabloya ait" sorusunu kodla çözmeye çalışıyordu;
+    tam deneme 171039'da iade kitaba yazıldı, 180804'te kitap ve üye tabloları düştü.)
+    Model alıntı yazmadıysa yalnızca işlem sözcüğünün gereksinimde geçmesine bakılır."""
     if action == "list":
         return True
-    if source and "<" not in str(source):
-        clauses = [c for c in re.split(r"[;.\n]+", str(requirement or "")) if c.strip()]
-        keys = _key_words(source, [x for x in (sources or []) if x and x != source])
-        mine = [c for c in clauses if any(_same(w, k) for w in _words(c) for k in keys)]
-        if mine and len(mine) < len(clauses):
-            others = [x for x in (sources or []) if x and x != source]
-            if others:
-                return any(_has_action(_owner_tokens(c, source, [source] + others), action) for c in mine)
-            return any(_has_action(c, action) for c in mine)
+    if quote and "<" not in str(quote):
+        return quoted(quote, requirement) and _has_action(quote, action)
     return _has_action(requirement, action)
 
 
@@ -435,20 +419,11 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         if sing and sing != name:
             singulars[name] = sing
     ops = []
-    raw_ops = [op for op in data.get("operations") or [] if isinstance(op, dict)]
-    # Güvenlik ağı: gereksinimde adı geçen bir varlığın ekleme/güncelleme/silme işlemlerinin
-    # hepsi varlığa göre okuma yüzünden düşerse o varlık için genel okumaya dönülür (tam deneme
-    # 180804: kaynak "kitap ekle" gibi yazıldı, kitap ve üye tabloları plandan tamamen düştü).
-    strict = {e for e in entities if any(
-        requested(requirement, str(op.get("action") or "").lower().strip(), sources.get(e, ""), list(sources.values()))
-        for op in raw_ops if ident(op.get("entity")) == e and str(op.get("action") or "").lower().strip() != "list")} \
-        if requirement else set(entities)
-    for op in raw_ops:
-        entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
-        if requirement and entity in strict and \
-                not requested(requirement, action, sources.get(entity, ""), list(sources.values())):
+    for op in data.get("operations") or []:
+        if not isinstance(op, dict):
             continue
-        if requirement and entity not in strict and not requested(requirement, action):
+        entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
+        if requirement and not requested(requirement, action, str(op.get("source") or "")):
             continue
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
@@ -559,7 +534,9 @@ def review_prompt(requirement: str, plan: dict) -> str:
         "Is any operation the requirement asks for missing from the plan? Write each missing one "
         f"as an action ({', '.join(ACTIONS)}) on an existing table "
         f"({', '.join(plan['resources'])}). Do not repeat planned ones; an empty list is fine.",
-        'Reply with JSON only: {"missing": [{"entity": "notes", "action": "update", "title": "Not düzenle"}]}',
+        "source: the words of the requirement that ask for it, copied exactly.",
+        'Reply with JSON only: {"missing": [{"entity": "<table>", "action": "<action>", "title": "<short name>", '
+        '"source": "<words from the requirement>"}]}',
     ])
 
 
@@ -622,8 +599,7 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
         if entity in analysis["entities"] and action in ACTIONS and (entity, action) not in have \
-                and requested(requirement, action, (analysis.get("sources") or {}).get(entity, ""),
-                              list((analysis.get("sources") or {}).values())):
+                and requested(requirement, action, str(op.get("source") or "")):
             have.add((entity, action))
             title = " ".join(str(op.get("title") or "").split())[:80] or f"{entity} {ACTION_LABEL[action]}"
             analysis["operations"].append({"entity": entity, "action": action, "title": title})
