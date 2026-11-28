@@ -1173,3 +1173,43 @@ def test_duzeltmede_yalniz_gecmeyen_test_istenir():
     assert result["failed"] == 0, result
     part2 = [p for p in result["parts"] if p["no"] == 2][0]
     assert part2["attempts"] == 2
+
+
+def test_model_importlari_fonksiyonun_icinde_kalir():
+    ex = backend.scaffold.extract_functions
+    a, _ = ex("```python\nimport datetime\ndef list_notes(conn, query):\n    datetime.datetime.now()\n"
+              "    return 200, []\n```", ["list_notes"])
+    b, _ = ex("```python\nfrom datetime import datetime\ndef delete_note(conn, id):\n    datetime.now()\n"
+              "    return 200, {'deleted': id}\n```", ["delete_note"])
+    ns = {}
+    exec(a + "\n\n" + b, ns)          # sonraki import öncekinin adını ezmez
+    assert ns["list_notes"](None, {}) == (200, [])
+    assert ns["delete_note"](None, 3) == (200, {"deleted": 3})
+
+
+def _without_delete():
+    plan = notes_plan()
+    funcs = {k: v for k, v in NOTE_FUNCS.items() if k != "delete_note"}
+    app = backend.scaffold.assemble(plan["contract"], None, "\n\n\n".join(funcs.values()))
+    return plan, {"requirement": "x", "build_mode": "parca", "plan": plan,
+                  "files": {"database/schema.sql": plan["contract"]["schema_sql"], "backend/app.py": app}}
+
+
+def test_backendde_olmayan_parca_frontend_ve_testte_yok():
+    plan, ctx = _without_delete()
+    page = frontend.run({"title": "UI"}, ctx, JsLLM())
+    assert page["status"] == "done", page
+    assert "DELETE" not in page["files"]["frontend/index.html"]
+    assert any("backend'de olmadığı" in k for k in page.get("known_issues", []))
+    tests = testing.run({"title": "Tests"}, ctx, MethodLLM())
+    code = tests["files"]["testing/test_app.py"]
+    assert "DELETE" not in code and tests["failed"] == 0, tests
+
+
+def test_islem_kendi_varliginin_cumlesinden_okunur():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    assert build_plan.requested(r, "delete", "kitap")
+    assert not build_plan.requested(r, "delete", "üye")      # "sil" kitaba ait
+    assert build_plan.requested(r, "create", "üye")
+    assert build_plan.requested(r, "update", "ödünç")
+    assert build_plan.requested("Basit bir not uygulaması: not ekle, listele, sil", "delete", "not")

@@ -137,11 +137,29 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         lines += ["Functions that already exist (do not write them again):",
                   *[header(s) for s in before], ""]
     lines += ["Reply with exactly one ```python code block that contains only these functions "
-              "(and imports from the standard library if you need them)."]
+              "(standard library imports are allowed; put them inside the function that uses them)."]
     return "\n".join(lines)
 
 
 FENCE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S)
+
+
+def _with_local_imports(lines: list, node: ast.FunctionDef, imports: list) -> str:
+    """Fonksiyonun kaynağı; modelin üst düzeyde yazdığı import'lar fonksiyonun içine taşınır.
+    Tam deneme 123805: 2. parça "import datetime" + datetime.datetime.now() yazdı, 7. parça
+    "from datetime import datetime" yazınca dosyanın üstündeki ortak ad değişti ve çalışan
+    create_book çöktü; 7. ve 8. parça bu yüzden hiç eklenemedi. İçeride her fonksiyon kendi
+    adını görür."""
+    start = node.lineno - 1 - len(node.decorator_list)
+    if not imports:
+        return "\n".join(lines[start:node.end_lineno])
+    first = node.body[0].lineno - 1
+    indent = re.match(r"\s*", lines[first]).group(0) or "    "
+    head = lines[start:first]
+    if first == node.lineno - 1:   # "def f(): return ..." tek satırda: değiştirme
+        return "\n".join(lines[start:node.end_lineno])
+    local = [indent + ln for imp in imports for ln in imp.splitlines()]
+    return "\n".join(head + local + lines[first:node.end_lineno])
 
 
 def extract_functions(raw: str, names: list, specs: Optional[list] = None) -> tuple:
@@ -155,15 +173,14 @@ def extract_functions(raw: str, names: list, specs: Optional[list] = None) -> tu
     except SyntaxError as exc:
         return "", f"kod derlenmiyor (satır {exc.lineno}: {exc.msg})"
     lines = source.splitlines()
+    imports = [ast.get_source_segment(source, n) for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
     keep, found = [], {}
     for node in tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            keep.append("\n".join(lines[node.lineno - 1:node.end_lineno]))
-        elif isinstance(node, ast.FunctionDef):
+        if isinstance(node, ast.FunctionDef):
             if node.name in FRAMEWORK:
                 continue  # iskeletin parçasını yeniden yazmış: atılır
             found[node.name] = node
-            keep.append("\n".join(lines[node.lineno - 1:node.end_lineno]))
+            keep.append(_with_local_imports(lines, node, imports))
     missing = [n for n in names if n not in found]
     if missing:
         return "", ("istenen fonksiyon yok: " + ", ".join(f"{n}()" for n in missing)

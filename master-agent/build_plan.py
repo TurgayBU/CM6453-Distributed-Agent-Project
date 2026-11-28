@@ -326,20 +326,31 @@ ACTION_WORDS = {
 }
 
 
-def requested(requirement: str, action: str) -> bool:
-    """İşlem gereksinimde isteniyor mu? Liste her zaman (kayıtlar görülsün)."""
+def _has_action(text: str, action: str) -> bool:
+    words = re.findall(r"[a-zçğıöşü]+", str(text or "").lower())
+    return any(w.startswith(k) for w in words for k in ACTION_WORDS.get(action, ()))
+
+
+def requested(requirement: str, action: str, source: str = "") -> bool:
+    """İşlem gereksinimde isteniyor mu? Liste her zaman (kayıtlar görülsün). source (varlığın
+    gereksinimdeki sözcüğü) verilirse önce o varlığın geçtiği cümle parçalarına bakılır: tam
+    deneme 123805'te "kitap ekle, listele, sil; üye ekle, listele" için "sil" kitaba ait olduğu
+    halde "üye sil" de plana girdi. Varlık hiçbir parçada geçmiyorsa bütün metne bakılır."""
     if action == "list":
         return True
-    text = str(requirement or "").lower()
-    words = re.findall(r"[a-zçğıöşü]+", text)
-    return any(w.startswith(k) for w in words for k in ACTION_WORDS.get(action, ()))
+    if source and "<" not in str(source):
+        clauses = [c for c in re.split(r"[;.\n]+", str(requirement or "")) if c.strip()]
+        mine = [c for c in clauses if from_requirement(source, c)]
+        if mine and len(mine) < len(clauses):
+            return any(_has_action(c, action) for c in mine)
+    return _has_action(requirement, action)
 
 
 def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
     data = _json(raw)
     if not data:
         return None
-    entities, singulars = {}, {}
+    entities, singulars, sources = {}, {}, {}
     for ent in data.get("entities") or []:
         if not isinstance(ent, dict):
             continue
@@ -367,6 +378,7 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         if requirement and from_requirement(ent.get("source"), requirement) is False:
             continue  # gereksinimde olmayan tablo (model örnek ya da başka uygulama uydurdu)
         entities[name] = fields
+        sources[name] = str(ent.get("source") or "")
         sing = ident(ent.get("singular"))
         if sing and sing != name:
             singulars[name] = sing
@@ -375,7 +387,7 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         if not isinstance(op, dict):
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
-        if requirement and not requested(requirement, action):
+        if requirement and not requested(requirement, action, sources.get(entity, "")):
             continue
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
@@ -411,7 +423,7 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
                           "error": " ".join(str(r.get("error") or "Not allowed").split())[:120]})
     app = " ".join(str(data.get("app_name") or "").split())[:40]
     return {"entities": entities, "operations": ops, "rules": rules[:5], "app_name": app,
-            "singulars": singulars}
+            "singulars": singulars, "sources": {e: sources.get(e, "") for e in entities}}
 
 
 def features_from(analysis: dict, max_features: int = MAX_FEATURES) -> list:
@@ -549,7 +561,7 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
         if entity in analysis["entities"] and action in ACTIONS and (entity, action) not in have \
-                and requested(requirement, action):
+                and requested(requirement, action, (analysis.get("sources") or {}).get(entity, "")):
             have.add((entity, action))
             title = " ".join(str(op.get("title") or "").split())[:80] or f"{entity} {ACTION_LABEL[action]}"
             analysis["operations"].append({"entity": entity, "action": action, "title": title})
