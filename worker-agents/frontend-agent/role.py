@@ -40,6 +40,11 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
 import plan_parts  # noqa: E402
+import importlib.util as _ilu  # noqa: E402
+
+_fs_spec = _ilu.spec_from_file_location("frontend_scaffold", Path(__file__).resolve().parent / "frontend_scaffold.py")
+frontend_scaffold = _ilu.module_from_spec(_fs_spec)
+_fs_spec.loader.exec_module(frontend_scaffold)
 from codegen import FENCE_RE, GREEDY_FENCE_RE, compile_error  # noqa: E402
 
 CATEGORY = "frontend"
@@ -462,6 +467,12 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
         {"status": "done" | "failed", "files": {"frontend/index.html": "..."},
          "endpoints_used": [...], "attempts": n, "error": "...", "summary": "..."}
     """
+    contract = ((context or {}).get("plan") or {}).get("contract")
+    if contract and (context or {}).get("build_mode") == "parca" and \
+            context.get("frontend_style", "fonksiyon") == "fonksiyon":
+        feedback = ((context.get("review") or {}).get("feedback") or
+                    str(task.get("description") or "").partition("S4-07 REVISION:")[2]).strip()
+        return run_page_functions(task, context, llm, contract, feedback=feedback)
     if plan_parts.incremental(context):
         return run_parts(task, context, llm)
     previous_error = None
@@ -492,6 +503,73 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli arayüz üretilemedi; son sebep: {previous_error}",
             "summary": ""}
+
+
+def run_page_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per_part: int = 3,
+                       feedback: str = "") -> dict:
+    """İskelet + fonksiyon yazımı (Sprint 5): sayfayı, tasarımı ve bütün istekleri sözleşmeden
+    kod yazar; model her parçada yalnızca o parçanın küçük fonksiyonlarını (bir kaydı kartta
+    gösterme, formu okuma, ayrıntı görünümü) yazar. Fonksiyon gerektirmeyen parça (ör. silme:
+    düğmesi ve isteği iskelette) model çağrısı yapmaz. Fonksiyonlar ayrı bir <script>'te
+    durduğu için bir hata sayfayı düşürmez; iskelet varsayılan görünümle çalışmaya devam eder."""
+    specs = frontend_scaffold.function_specs(contract)
+    done_code, done_names = [], []
+    reasons, log, known = [], [], []
+    attempts = 0
+    for part in contract["parts"]:
+        names = [sp["name"] for sp in specs if sp["part"] == part["id"]]
+        if not names:
+            log.append({"no": part["no"], "name": part["name"], "status": "iskelet", "attempts": 0})
+            continue
+        prompt = frontend_scaffold.prompt_part(contract, part["id"], done_names)
+        if feedback:
+            prompt += ("\n\nThe review of the earlier version found these problems; make sure your "
+                       "functions do not have them:\n" + feedback[:2000])
+        error, previous, accepted = None, None, False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            text = prompt
+            if error:
+                text += ("\n\nYour previous answer:\n```javascript\n" + (previous or "")[:4000] +
+                         f"\n```\nIt was rejected because: {error}\nFix ONLY this problem.")
+            try:
+                raw = _generate(llm, text)
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                error = f"LLM çağrısı başarısız: {exc}"
+                break
+            funcs, problem = frontend_scaffold.extract_functions(raw, names)
+            if problem is None:
+                check = validate(frontend_scaffold.assemble(contract, "\n\n".join(done_code + [funcs])), context)
+                problem = None if check.ok else check.reason
+            if problem is None:
+                done_code.append(funcs)
+                done_names += names
+                accepted = True
+                log.append({"no": part["no"], "name": part["name"], "status": "tamam", "attempts": attempt,
+                            "lines": len(funcs.splitlines())})
+                break
+            reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
+            error, previous = problem, funcs or raw
+        if not accepted:
+            known.append(f"{part['no']}. parça ({part['name']}) varsayılan görünümle kaldı: {error}")
+            log.append({"no": part["no"], "name": part["name"], "status": "varsayılan", "attempts": tries_per_part})
+    page = frontend_scaffold.assemble(contract, "\n\n".join(done_code))
+    check = validate(page, context)
+    if not check.ok:  # iskeletin kendisi geçmiyorsa bu bir sistem hatasıdır, gizlenmesin
+        return {"status": "failed", "files": {OUTPUT_FILE: page}, "attempts": attempts, "parts": log,
+                "error": f"sayfa iskeleti kontrolden geçmedi: {check.reason}", "summary": "",
+                **({"attempt_errors": reasons} if reasons else {})}
+    written = sum(p.get("lines", 0) for p in log)
+    return {
+        "status": "done", "files": {OUTPUT_FILE: page}, "attempts": attempts, "error": "",
+        "parts": log, "build_mode": "parca", "frontend_style": "fonksiyon",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"index.html ({check.details['lines']} satır), kullanılan endpoint'ler: "
+                   f"{', '.join(check.details['endpoints_used']) or '-'} · iskelet + fonksiyon: modelin yazdığı "
+                   f"{written} satır",
+        **check.details,
+    }
 
 
 def _backend_keys(context: dict) -> set:

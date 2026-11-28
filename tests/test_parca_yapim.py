@@ -1064,3 +1064,62 @@ def test_testler_arasi_bilgi_tasima_reddedilir():
         "def test_x(self):\n    self.note = self.create_note()\n    self.assertTrue(self.note)", ["test_x"],
         {"create_note"})
     assert problem is None   # kendi içinde atanan özellik serbest
+
+
+# ---------------------------------------------------------------- frontend: iskelet + fonksiyon
+NOTE_JS = {
+    "renderNote": '''function renderNote(note) {
+  return el("div", {}, el("p", {text: note.content}), el("span", {class: "meta", text: formatDate(note.created_at)}));
+}''',
+    "readNoteForm": '''function readNoteForm() {
+  const content = document.getElementById("note-content").value.trim();
+  if (!content) throw new Error("Content is required");
+  return {content};
+}'''}
+
+
+class JsLLM:
+    def __init__(self, bad=None):
+        self.prompts, self.bad = [], dict(bad or {})
+
+    def generate(self, prompt, json_mode=True):
+        self.prompts.append(prompt)
+        wanted = prompt.split("already exist")[0]
+        names = [n for n in NOTE_JS if f"function {n}(" in wanted or f"{n}(" in wanted]
+        out = [self.bad.pop(n) if n in self.bad else NOTE_JS[n] for n in names]
+        return "```javascript\n" + "\n\n".join(out) + "\n```"
+
+
+def test_frontend_iskelet_ve_fonksiyon():
+    plan, ctx = notes_app_and_plan()
+    llm = JsLLM()
+    result = frontend.run({"title": "UI"}, ctx, llm)
+    assert result["status"] == "done", result
+    assert result["frontend_style"] == "fonksiyon"
+    page = result["files"]["frontend/index.html"]
+    assert "function renderNote(" in page and "function readNoteForm(" in page
+    assert sum(p.get("lines", 0) for p in result["parts"]) < 15 < len(page.splitlines())
+    assert "iskelet" in [p["status"] for p in result["parts"]]     # silme parçası model çağırmaz
+    assert len(llm.prompts) == len([p for p in result["parts"] if p["status"] != "iskelet"])
+
+
+def test_frontend_yasak_kod_geri_cevrilir_ve_duzeltilir():
+    plan, ctx = notes_app_and_plan()
+    bad = NOTE_JS["renderNote"].replace('return el(', 'const d = el("div"); d.innerHTML = note.content; return el(')
+    llm = JsLLM(bad={"renderNote": bad})
+    result = frontend.run({"title": "UI"}, ctx, llm)
+    assert result["status"] == "done", result
+    assert "innerHTML" not in result["files"]["frontend/index.html"].split("// ==== FEATURES")[1]
+    assert any("innerHTML" in e for e in result["attempt_errors"])
+
+
+def test_frontend_model_hep_bozuksa_varsayilan_gorunum_kalir():
+    plan, ctx = notes_app_and_plan()
+
+    class Broken:
+        def generate(self, prompt, json_mode=True):
+            return "sorry"
+    result = frontend.run({"title": "UI"}, ctx, Broken())
+    assert result["status"] == "done", result
+    assert result.get("known_issues")
+    assert "notes-list" in result["files"]["frontend/index.html"]
