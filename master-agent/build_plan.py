@@ -564,6 +564,7 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
     contract = spec_docs.build_contract(analysis, feats, requirement)
     docs = spec_docs.render_docs(contract)
     plan["spec"] = docs
+    plan["contract"] = contract   # backend iskeleti (fonksiyon fonksiyon yazım) bundan üretilir
     plan["app_name"] = contract["app_name"]
     errors = {e["id"]: e for e in contract["errors"]}
     for part, row in zip(plan["parts"], contract["parts"]):

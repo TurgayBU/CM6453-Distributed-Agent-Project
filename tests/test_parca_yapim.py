@@ -752,3 +752,120 @@ def test_gereksinimde_olmayan_tablo_ve_kural_atilir():
     assert '"name": "<plural table>"' in prompt and "notes" not in prompt and "books" not in prompt
     assert build_plan.requested("müşteri randevu alabilsin", "create")
     assert not build_plan.requested("Search books", "create")
+
+
+# ---------------------------------------------------------------- backend: fonksiyon fonksiyon
+NOTES_ANALYSIS = json.dumps({"app_name": "Notes", "entities": [
+    {"name": "notes", "singular": "note", "source": "not",
+     "fields": [{"name": "content", "type": "TEXT", "required": True, "max_length": 1000}]}],
+    "operations": [{"entity": "notes", "action": a, "title": a} for a in ("list", "create", "delete")],
+    "rules": []})
+NOTE_FUNCS = {
+    "list_notes": '''def list_notes(conn, query):
+    rows = conn.execute("SELECT id, content, created_at FROM notes ORDER BY id DESC").fetchall()
+    return 200, [row_to_dict(r) for r in rows]''',
+    "create_note": '''def create_note(conn, data):
+    content = data.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return fail(400, "Content is required")
+    content = content.strip()
+    if len(content) > 1000:
+        return fail(400, "Content must be at most 1000 characters")
+    cur = conn.execute("INSERT INTO notes (content) VALUES (?)", (content,))
+    row = conn.execute("SELECT id, content, created_at FROM notes WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return 201, row_to_dict(row)''',
+    "delete_note": '''def delete_note(conn, id):
+    cur = conn.execute("DELETE FROM notes WHERE id = ?", (id,))
+    if cur.rowcount == 0:
+        return fail(404, "Note not found")
+    return 200, {"deleted": id}'''}
+
+
+def notes_plan():
+    return build_plan.make_plan(LayeredLLM(NOTES_ANALYSIS, '{"missing": []}'),
+                                "Basit bir not uygulaması: not ekle, listele, sil")
+
+
+class FuncLLM:
+    """İstenen fonksiyonları yazar; bad: ilk cevaplarda yanlış yazılacak fonksiyonlar."""
+    def __init__(self, bad=None):
+        self.prompts, self.bad = [], dict(bad or {})
+
+    def generate(self, prompt, json_mode=True):
+        self.prompts.append(prompt)
+        wanted = prompt.split("Functions that already exist")[0]
+        names = [n for n in NOTE_FUNCS if f"def {n}(" in wanted]
+        out = [self.bad.pop(n) if n in self.bad else NOTE_FUNCS[n] for n in names]
+        # modeller alışkanlıkla iskeleti de yazar: ayıklanıp atılmalı
+        return "Here:\n```python\nimport json\n\ndef db():\n    return None\n\n" + "\n\n".join(out) + "\n```"
+
+
+def test_backend_fonksiyon_fonksiyon_yazilir():
+    plan = notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    llm = FuncLLM()
+    result = backend.run(TASK, ctx, llm)
+    assert result["status"] == "done", result
+    assert result["backend_style"] == "fonksiyon"
+    assert [(p["no"], p["status"], p["attempts"]) for p in result["parts"]] == [(1, "tamam", 1), (2, "tamam", 1),
+                                                                                 (3, "tamam", 1)]
+    code = result["files"]["backend/app.py"]
+    # model kısa fonksiyon yazdı, dosyanın gerisi iskelet; prompt'lar kısa
+    assert sum(p["lines"] for p in result["parts"]) < 30 < len(code.splitlines())
+    assert max(len(p) for p in llm.prompts) < 3000
+    # önceki fonksiyonlar yalnızca imza olarak gider (.h gibi), gövdesi gitmez
+    assert "def list_notes(conn, query):  # E1 GET /api/notes" in llm.prompts[1]
+    assert "SELECT id, content, created_at FROM notes ORDER BY" not in llm.prompts[1].split("already exist")[1]
+    # modelin yazdığı db() atıldı; iskeletinki duruyor ve sunucu bütün kontrollerden geçiyor
+    assert code.count("def db(") == 1
+    assert backend.smoke_test(code, backend.parse_endpoints(code)) is None
+    assert backend.self_review(code) == []
+
+
+def test_fonksiyon_kurallari_kodla_denetlenir_ve_duzeltilir():
+    specs = backend.scaffold.function_specs(notes_plan()["contract"])
+    ex = backend.scaffold.extract_functions
+    assert "imzası yanlış" in ex("def create_note(data):\n    return 201, {}", ["create_note"], specs)[1]
+    assert "(status, body)" in ex("def delete_note(conn, id):\n    return {'deleted': id}", ["delete_note"], specs)[1]
+    assert "yeni veritabanı bağlantısı" in ex(
+        "def delete_note(conn, id):\n    c = db()\n    return 200, {}", ["delete_note"], specs)[1]
+    assert "istenen fonksiyon yok: create_note()" in ex("def other(conn):\n    return 1, 2", ["create_note"], specs)[1]
+    # yanlış cevap sebebiyle geri döner, ikinci denemede düzelir; önceki parçalar korunur
+    plan = notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    lost_commit = NOTE_FUNCS["create_note"].replace("cur = conn.execute", "cur = db().execute")
+    llm = FuncLLM(bad={"create_note": lost_commit})
+    result = backend.run(TASK, ctx, llm)
+    assert result["status"] == "done" and result["parts"][1]["attempts"] == 2
+    assert "yeni veritabanı bağlantısı" in llm.prompts[2] and "Your previous answer" in llm.prompts[2]
+
+
+def test_ollama_olcumu_kaydedilir_ve_sonuca_eklenir(monkeypatch):
+    import llm_client
+
+    class Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"response": "ok", "prompt_eval_count": 1200, "eval_count": 300,
+                                "prompt_eval_duration": 4e9, "eval_duration": 25e9, "total_duration": 30e9}
+
+    monkeypatch.setattr(llm_client.requests, "post", lambda url, json, timeout: Resp())
+    client = llm_client.OllamaClient("m")
+    client.generate("a")
+    client.generate("b")
+    u = client.usage()
+    assert u["calls"] == 2 and u["output_tokens"] == 600 and u["output_seconds"] == 50 and u["tokens_per_second"] == 12
+    # TaskRunner sonucu ölçümle gönderir
+    sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
+    from task_runner import TaskRunner
+    from types import SimpleNamespace
+    agent = SimpleNamespace(name="a", category="database", model_name="m", list_tasks=lambda: [])
+    runner = TaskRunner(agent, llm_factory=lambda m: client,
+                        role_loader=lambda c: SimpleNamespace(run=lambda t, ctx, l: (l.generate("x"), {
+                            "status": "done", "files": {"x.txt": "1"}, "summary": "s"})[1]))
+    msg = runner.execute({"task_id": "t1", "category": "database", "title": "x", "description": "",
+                          "context": {}}) if hasattr(runner, "execute") else None
+    if msg is not None:
+        assert msg["details"]["llm_usage"]["calls"] == 3

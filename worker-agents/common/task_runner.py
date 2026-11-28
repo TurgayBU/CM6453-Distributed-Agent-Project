@@ -202,7 +202,10 @@ class TaskRunner:
                 else:
                     if self.llm_factory is None:
                         raise RuntimeError("LLM istemcisi tanımlı değil")
-                    out = run_role(role, task, context, self.llm_factory(self.agent.model_name))
+                    llm = self.llm_factory(self.agent.model_name)
+                    out = run_role(role, task, context, llm)
+                    if callable(getattr(llm, "usage", None)) and isinstance(out, dict):
+                        out["llm_usage"] = llm.usage()  # token sayıları ve süreler (rapor)
         except Exception as exc:  # rol ya da LLM hatası ajanı durdurmasın
             logger.exception("%s görevi çalıştırılamadı: %s", self.agent.name, task["task_id"])
             out = {"status": "failed", "files": {}, "summary": "",

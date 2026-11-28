@@ -24,6 +24,33 @@ class OllamaClient:
         self.num_ctx = num_ctx
         self.base_url = base_url
         self.timeout = timeout
+        self.calls = []  # her çağrının Ollama'nın bildirdiği token sayıları ve süreleri
+
+    def _record(self, data: dict) -> None:
+        """Ollama cevabındaki ölçümler (süreler nanosaniye): prompt okuma ve cevap yazma
+        ayrı ayrı. Böylece sürenin nereye gittiği tahmin değil ölçüm olur."""
+        try:
+            ns = 1e9
+            self.calls.append({
+                "prompt_tokens": int(data.get("prompt_eval_count") or 0),
+                "output_tokens": int(data.get("eval_count") or 0),
+                "prompt_seconds": round((data.get("prompt_eval_duration") or 0) / ns, 1),
+                "output_seconds": round((data.get("eval_duration") or 0) / ns, 1),
+                "seconds": round((data.get("total_duration") or 0) / ns, 1),
+            })
+        except (TypeError, ValueError, AttributeError):
+            pass
+
+    def usage(self) -> dict:
+        """Bu istemcinin bütün çağrılarının toplamı (rapor için)."""
+        total = {k: 0 for k in ("prompt_tokens", "output_tokens", "prompt_seconds", "output_seconds", "seconds")}
+        for call in self.calls:
+            for key in total:
+                total[key] += call.get(key) or 0
+        total = {k: round(v, 1) if isinstance(v, float) else v for k, v in total.items()}
+        out_s = total["output_seconds"]
+        return {"calls": len(self.calls), **total,
+                "tokens_per_second": round(total["output_tokens"] / out_s, 1) if out_s else None}
 
     def health_check(self):
         try:
@@ -58,7 +85,9 @@ class OllamaClient:
                 r = requests.post(f"{self.base_url}/api/generate", json=payload,
                                   timeout=self.timeout)
             r.raise_for_status()
-            return r.json()["response"]
+            data = r.json()
+            self._record(data)
+            return data["response"]
         except requests.ConnectionError:
             raise LLMError("Ollama'ya bağlanılamadı. Ollama açık mı?")
         except requests.Timeout:
