@@ -108,7 +108,137 @@ def _fixed(contract: dict) -> dict:
         status, data = self.request_raw({ep["method"]!r}, path, raw)
         self.assertEqual(status, 400)
         self.assertEqual((data or {{}}).get("error"), {msg!r})''')
+    if contract.get("generate_tests", True):
+        out.update(_contract_tests(contract, out))
     return out
+
+
+BAD = {"INTEGER": '"abc"', "REAL": '"abc"', "BOOLEAN": '"abc"', "DATE": '"not-a-date"',
+       "DATETIME": '"not-a-date"'}
+
+
+def _contract_tests(contract: dict, already: dict) -> dict:
+    """Sözleşmeden kesin olarak çıkan testler kodla yazılır: liste, sıralama, arama, ekleme,
+    ayrıntı, güncelleme, silme, alan denetimleri (zorunlu, uzunluk, tür, bağlı kayıt) ve olmayan
+    id. Model yalnızca iş kurallarının (409) testlerini yazar. Tam deneme 171039: kütüphanede
+    model 37 testin ~31'ini yazıyordu, testing 10 dk'yı aştı; hatalı testlerin hepsi de yanlış
+    varsayımdandı (sabit id, tuple, Content-Length ...)."""
+    out = {}
+    ok = {e["singular"]: e for e in creatable(contract)}
+    sing_of = {e["name"]: e["singular"] for e in contract["entities"]}
+    ents = {e["name"]: e for e in contract["entities"]}
+    errors = {e["id"]: e for e in contract.get("errors") or []}
+    eps = contract.get("endpoints") or []
+    for name, _part, cid, _exp in contract.get("tests") or []:
+        if name in already:
+            continue
+        ep = next((e for e in eps if e["id"] == cid), None)
+        src = None
+        if ep is not None:
+            src = _endpoint_test(name, ep, ents[ep["entity"]], sing_of[ep["entity"]] in ok)
+        else:
+            err = errors.get(cid)
+            owner = next((e for e in eps if cid in e.get("errors", []) and
+                          name == f"test_{cid}_{e['method'].lower()}_{e['entity']}"), None)
+            if err and owner and err.get("check"):
+                src = _error_test(name, owner, err, sing_of[owner["entity"]], sing_of[owner["entity"]] in ok)
+        if src:
+            out[name] = ((ep or owner)["method"], (ep or owner)["path"]), src
+    return out
+
+
+def _base(path: str) -> str:
+    return path.split("/<")[0]
+
+
+def _endpoint_test(name: str, ep: dict, ent: dict, can_create: bool) -> str:
+    s, base = ent["singular"], _base(ep["path"])
+    texts = [f["name"] for f in ent["fields"] if f["type"] == "TEXT" and not f.get("references")]
+    head = f"def {name}(self):\n"
+    if name.endswith("_returns_array"):
+        return head + (f'    status, data = self.request("GET", "{base}")\n'
+                       "    self.assertEqual(status, 200)\n    self.assertIsInstance(data, list)")
+    if not can_create:
+        return None
+    if name.endswith("_newest_first"):
+        return head + (f"    first = self.create_{s}()\n    second = self.create_{s}()\n"
+                       f'    status, data = self.request("GET", "{base}")\n    self.assertEqual(status, 200)\n'
+                       '    ids = [r["id"] for r in data]\n'
+                       '    self.assertLess(ids.index(second["id"]), ids.index(first["id"]))')
+    if name.endswith("_search") and ep.get("search"):
+        field = ep["search"][0]
+        return head + (f'    word = "Zq" + str(TestAPI.counter + 1) + "uniq"\n'
+                       f'    record = self.create_{s}({field}=word)\n'
+                       f"    self.create_{s}()\n"
+                       f'    status, data = self.request("GET", "{base}?q=" + word.lower())\n'
+                       "    self.assertEqual(status, 200)\n"
+                       '    self.assertEqual([r["id"] for r in data], [record["id"]])')
+    if name.endswith("_creates"):
+        keys = ["id"] + [f["name"] for f in ent["fields"]] + ["created_at"]
+        checks = "".join(f'    self.assertEqual(created["{t}"], body["{t}"])\n' for t in texts)
+        return head + (f"    body = self.valid_{s}()\n"
+                       f'    status, created = self.request("POST", "{base}", body)\n'
+                       "    self.assertEqual(status, 201, created)\n"
+                       f"    for key in {keys!r}:\n        self.assertIn(key, created)\n" + checks).rstrip()
+    if name.endswith("_returns_record"):
+        return head + (f"    record = self.create_{s}()\n"
+                       f'    status, data = self.request("GET", "{base}/" + str(record["id"]))\n'
+                       "    self.assertEqual(status, 200)\n"
+                       '    self.assertEqual(data["id"], record["id"])')
+    if name.endswith("_updates"):
+        dates = [f["name"] for f in ent["fields"] if f["type"] in ("DATE", "DATETIME")]
+        change = ""
+        if texts:
+            change = f'    body["{texts[0]}"] = "Changed çğ"\n'
+            check = f'    self.assertEqual(data["{texts[0]}"], "Changed çğ")'
+        elif dates:
+            change = f'    body["{dates[0]}"] = "2026-02-15"\n'
+            check = f'    self.assertTrue(str(data["{dates[0]}"]).startswith("2026-02-15"))'
+        else:
+            check = '    self.assertEqual(data["id"], record["id"])'
+        return head + (f"    record = self.create_{s}()\n"
+                       f"    body = self.valid_{s}()\n" + change +
+                       f'    status, data = self.request("PUT", "{base}/" + str(record["id"]), body)\n'
+                       "    self.assertEqual(status, 200, data)\n" + check)
+    if name.endswith("_deletes"):
+        return head + (f"    record = self.create_{s}()\n"
+                       f'    status, data = self.request("DELETE", "{base}/" + str(record["id"]))\n'
+                       "    self.assertEqual(status, 200)\n"
+                       '    self.assertEqual(data, {"deleted": record["id"]})\n'
+                       f'    status, rows = self.request("GET", "{base}")\n'
+                       '    self.assertNotIn(record["id"], [r["id"] for r in rows])')
+    return None
+
+
+def _error_test(name: str, ep: dict, err: dict, sing: str, can_create: bool) -> str:
+    base, method = _base(ep["path"]), ep["method"]
+    msg, status = err["message"], err["status"]
+    head = f"def {name}(self):\n"
+    if err["check"] == "not_found":
+        body = f", self.valid_{sing}()" if method in ("PUT", "PATCH") and can_create else \
+            (", {}" if method in ("PUT", "PATCH") else "")
+        return head + (f'    for bad in ("999999", "abc"):\n'
+                       f'        status, data = self.request("{method}", "{base}/" + bad{body})\n'
+                       "        self.assertEqual(status, 404)\n"
+                       f'        self.assertEqual((data or {{}}).get("error"), {msg!r})')
+    if not can_create:
+        return None
+    field = err.get("field")
+    bad = {"required": '"   "', "ref": "999999",
+           "max": f'"a" * {int(err.get("limit") or 200) + 1}',
+           "type": BAD.get(err.get("type"), '"abc"')}.get(err["check"])
+    if not field or bad is None:
+        return None
+    path = f'"{base}"'
+    pre = ""
+    if "<" in ep["path"]:
+        pre = f"    record = self.create_{sing}()\n"
+        path = f'"{base}/" + str(record["id"])'
+    return head + (pre + f"    body = self.valid_{sing}()\n"
+                   f'    body["{field}"] = {bad}\n'
+                   f"    status, data = self.request(\"{method}\", {path}, body)\n"
+                   f"    self.assertEqual(status, {status}, data)\n"
+                   f'    self.assertEqual((data or {{}}).get("error"), {msg!r})')
 
 
 def fixed_names(contract: dict) -> set:
@@ -137,30 +267,36 @@ def tests_by_part(contract: dict) -> dict:
 
 
 def helper_lines(contract: dict) -> list:
-    """Her tablo için create_<tekil>(**alanlar): geçerli bir kayıt oluşturur ve döndürür.
-    Bağlantı alanları (book_id) önce bağlı kaydı oluşturur."""
+    """Her tablo için valid_<tekil>(**alanlar) (geçerli bir gövde; bağlı kayıtları oluşturur) ve
+    create_<tekil>(**alanlar) (POST eder, 201'i denetler, oluşan kaydı döndürür)."""
     lines = []
+    ok = {e["name"] for e in creatable(contract)}
     for ent in creatable(contract):
         sing = ent["singular"]
-        lines += [f"    def create_{sing}(self, **fields):",
-                  f'        """POST /api/{ent["name"]} with a valid {sing}; returns the created object."""',
+        lines += [f"    def valid_{sing}(self, **fields):",
+                  f'        """A valid request body for /api/{ent["name"]}; fields override values."""',
                   "        TestAPI.counter += 1",
                   "        n = TestAPI.counter",
-                  "        body = {"]
+                  "        body = {}"]
         for f in ent["fields"]:
             if f.get("references"):
                 ref = _singular(contract, f["references"])
-                has = any(e["name"] == f["references"] for e in creatable(contract))
-                value = f"self.create_{ref}()['id'] if '{f['name']}' not in fields else None" if has else "1"
-            elif f["type"] == "TEXT":
+                value = f"self.create_{ref}()['id']" if f["references"] in ok else "1"
+                lines.append(f'        if "{f["name"]}" not in fields:')
+                lines.append(f'            body["{f["name"]}"] = {value}')
+                continue
+            if f["type"] == "TEXT":
                 limit = int(f.get("max_length") or 200)
                 value = f'f"Test {f["name"].replace("_", " ")} {{n}} çğ"[:{limit}]'
             else:
                 value = SAMPLE.get(f["type"], '"x"')
-            lines.append(f'            "{f["name"]}": {value},')
-        lines += ["        }",
-                  "        body.update(fields)",
-                  f'        status, created = self.request("POST", "/api/{ent["name"]}", body)',
+            lines.append(f'        body["{f["name"]}"] = {value}')
+        lines += ["        body.update(fields)",
+                  "        return body",
+                  "",
+                  f"    def create_{sing}(self, **fields):",
+                  f'        """POST /api/{ent["name"]} with a valid {sing}; returns the created object."""',
+                  f'        status, created = self.request("POST", "/api/{ent["name"]}", self.valid_{sing}(**fields))',
                   f'        self.assertEqual(status, 201, f"create_{sing} failed: {{created}}")',
                   "        return created", ""]
     return lines
@@ -258,6 +394,8 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
     helpers = [f"- self.create_{e['singular']}(**fields) -> dict: creates a valid {e['singular']} "
                f"(POST /api/{e['name']}, already asserts 201) and returns the created object itself (it has no "
                f"`status` key; use self.request(\"POST\", ...) when you need the status); pass fields to override values"
+               f"\n- self.valid_{e['singular']}(**fields) -> dict: a valid request body for /api/{e['name']} "
+               f"(linked records are created); change one field to make it invalid"
                for e in creatable(contract)]
     lines = [
         "You write the test methods of ONE part of a Python unittest file. The test class, the server "
