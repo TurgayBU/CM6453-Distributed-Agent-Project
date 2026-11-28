@@ -1460,3 +1460,15 @@ def test_islem_modelin_alintisiyla_denetlenir():
     # kod yalnızca alıntının gerçek olduğunu denetler
     assert build_plan.quoted("kitap ekle, listele, sil", r) and not build_plan.quoted("üye sil", r)
     assert not build_plan.requested(r, "update", "kitap ekle")   # alıntıda güncelleme sözcüğü yok
+
+
+def test_canli_deneme_silme_500_ve_tarih_saat():
+    c = notes_plan()["contract"]
+    broken = NOTE_FUNCS["delete_note"].replace('cur = conn.execute("DELETE FROM notes WHERE id = ?", (id,))\n    if cur.rowcount == 0:',
+                                               'conn.execute("DELETE FROM notes WHERE id = ?", (id,))\n    if conn.rowcount == 0:')
+    assert broken != NOTE_FUNCS["delete_note"]
+    code = backend.scaffold.assemble(c, None, "\n\n\n".join({**NOTE_FUNCS, "delete_note": broken}.values()))
+    problem = backend.smoke_test(code, backend.parse_endpoints(code))
+    assert problem and problem.startswith("DELETE") and "cur.rowcount" in problem
+    schema = "CREATE TABLE IF NOT EXISTS loans (id INTEGER PRIMARY KEY, due_at DATETIME, day DATE);"
+    assert backend._sample_body(schema, "loans") == {"due_at": "2026-01-31 10:00:00", "day": "2026-01-31"}

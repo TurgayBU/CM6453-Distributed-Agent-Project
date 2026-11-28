@@ -57,11 +57,13 @@ def unwritable_tests(contract: dict) -> list:
             if ep["entity"] not in ok and name.endswith(RECORD_TESTS):
                 out.append(name)
             continue
-        owner = next((e for e in eps if cid in e.get("errors", [])), None)
+        # aynı hata (H1) birden çok endpoint'te: testin adı hangisi olduğunu söyler
+        owner = next((e for e in eps if cid in e.get("errors", []) and
+                      name == f"test_{cid}_{e['method'].lower()}_{e['entity']}"), None) or \
+            next((e for e in eps if cid in e.get("errors", [])), None)
         status = next((x["status"] for x in contract.get("errors") or [] if x["id"] == cid), None)
-        if owner is not None and owner["entity"] not in ok and status != 404 and \
-                owner["action"] in ("create", "update"):
-            out.append(name)
+        if owner is not None and owner["entity"] not in ok and owner["action"] in ("create", "update"):
+            out.append(name)   # PUT'un 404 testi de: geçerli gövde kurulamaz, önce gövde denetimi cevap verir
     return out
 
 
