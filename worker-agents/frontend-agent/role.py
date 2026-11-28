@@ -449,15 +449,25 @@ def validate(code: str, context: Optional[dict] = None) -> Validation:
 
 
 # ---------------------------------------------------------------- çalıştırma
-def _generate(llm: Any, prompt: str) -> str:
-    """Kod üretirken JSON zorlaması kapalı olmalı; istemci destekliyorsa kapatılır."""
+# Bir parçanın fonksiyonları bu kadar token'ı geçmez; geçerse model döngüdedir.
+PART_MAX_TOKENS = 800
+TRUNCATED_NOTE = (" (cevap uzunluk sınırında kesildi: açıklama ve tekrar yazma, yalnızca istenen "
+                  "kodu kısa yaz)")
+
+
+def _generate(llm: Any, prompt: str, max_tokens: Optional[int] = None) -> str:
+    """Kod üretirken JSON zorlaması kapalı olmalı; istemci destekliyorsa kapatılır. max_tokens:
+    çıktı sınırı (istemci destekliyorsa; döngüye giren model zaman aşımına kadar yazmasın)."""
     try:
         params = inspect.signature(llm.generate).parameters
     except (TypeError, ValueError):
         params = {}
+    kwargs = {}
     if "json_mode" in params:
-        return llm.generate(prompt, json_mode=False)
-    return llm.generate(prompt)
+        kwargs["json_mode"] = False
+    if max_tokens and "max_tokens" in params:
+        kwargs["max_tokens"] = max_tokens
+    return llm.generate(prompt, **kwargs)
 
 
 def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
@@ -541,7 +551,7 @@ def run_page_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                 text += ("\n\nYour previous answer:\n```javascript\n" + (previous or "")[:4000] +
                          f"\n```\nIt was rejected because: {error}\nFix ONLY this problem.")
             try:
-                raw = _generate(llm, text)
+                raw = _generate(llm, text, max_tokens=PART_MAX_TOKENS)
             except Exception as exc:  # Ollama kapalı / zaman aşımı
                 error = f"LLM çağrısı başarısız: {exc}"
                 break
@@ -556,6 +566,8 @@ def run_page_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                 log.append({"no": part["no"], "name": part["name"], "status": "tamam", "attempts": attempt,
                             "lines": len(funcs.splitlines())})
                 break
+            if problem and getattr(llm, "last_truncated", False) is True:
+                problem += TRUNCATED_NOTE
             reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
             error, previous = problem, funcs or raw
         if not accepted:

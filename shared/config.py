@@ -39,6 +39,10 @@ OLLAMA_TIMEOUT = 120  # seconds, LLM isteği zaman aşımı
 # keser; ajan prompt'ları (kurallar + belge + önceki kod) 4-8 bin token. Bellek azsa düşürün:
 # export OLLAMA_NUM_CTX=8192
 OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX") or 16384)
+# Bir cevabın en fazla token sayısı (Ollama num_predict). Küçük modeller bazen kendini tekrar eden
+# bir döngüye girer ve zaman aşımına kadar yazar; tek seferde bütün app.py ~3000 token tutar.
+# Parça parça yazımda roller daha küçük sınır verir (fonksiyonlar/testler için 800-1600).
+OLLAMA_NUM_PREDICT = int(os.environ.get("OLLAMA_NUM_PREDICT") or 6000)
 MIN_REQUIREMENT_LENGTH = 10  # karakter, temizlenmiş gereksinim için alt sınır
 
 # Redis (task queue) settings
