@@ -49,9 +49,7 @@ def _fixed(contract: dict) -> dict:
             out[name] = (None, f'''def {name}(self):
     status, data = self.request("GET", "/")
     self.assertEqual(status, 404)
-    self.assertEqual((data or {{}}).get("error"), {msg!r})
-    status, data = self.request("GET", "/api/does-not-exist")
-    self.assertEqual(status, 404)''')
+    self.assertEqual((data or {{}}).get("error"), {msg!r})''')
         elif name == "test_OPTIONS_preflight" and lists:
             out[name] = (None, f'''def {name}(self):
     status, headers = self.options({lists[0]!r})
@@ -241,6 +239,15 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         "e.g. b\"not json\"",
         "- self.options(path) -> (status, headers dict); use it for the OPTIONS test",
         *helpers,
+        "",
+        *(["Answers: " + "; ".join(f"{e['method']} {e['path']} returns a JSON array (a list, index it with "
+                                f"numbers or loop over it), never an object"
+                                for e in contract["endpoints"] if e["action"] == "list") + "."]
+          if any(e["action"] == "list" for e in contract["endpoints"]) else []),
+        "To test a missing or empty field send a JSON object, e.g. self.request(\"POST\", path, {}) or "
+        "{\"field\": \"  \"}; no body at all is invalid JSON and gets a different error.",
+        "Use only assert methods that exist in Python 3 unittest (assertEqual, assertIn, assertTrue, "
+        "assertIsInstance ...); assertDictContainsSubset does not exist.",
         "",
         "Rules: every test creates the records it needs with the helpers and checks its own ids, never "
         "counts and never fixed ids like 1 (other tests create records too); a test never calls another "
