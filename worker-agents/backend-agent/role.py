@@ -375,6 +375,24 @@ def _request(port: int, method: str, path: str, body: Optional[bytes] = None):
         return None
 
 
+def _advice(detail: str) -> str:
+    """500'ün gerçek sebebine göre modele somut öneri (tam deneme 153207: 'conn.fetchone',
+    'datetime tanımlı değil' hatalarına hep 'olmayan sütun' denmişti, model üç kez aynı hatayı yaptı)."""
+    d = detail or ""
+    if "sqlite3.Connection" in d and "attribute" in d:
+        return ("conn bir bağlantıdır, imleç değil: cur = conn.execute(sql, params) yaz, sonra "
+                "cur.lastrowid / cur.fetchone() / cur.fetchall() kullan")
+    m = re.search(r"name '(\w+)' is not defined", d)
+    if m:
+        return (f"{m.group(1)} tanımlı değil: modül ise fonksiyonun İÇİNDE import et "
+                f"(ör. import {m.group(1)}); değişkense önce tanımla")
+    if "no such column" in d or "has no column" in d or "no such table" in d:
+        return "tabloda olmayan bir sütun/tablo kullanıyor; yalnızca şemadaki sütunları kullan"
+    if "has no attribute" in d:
+        return "olmayan bir özelliği kullanıyor (hata metnine bak); yalnızca bilinen API'leri kullan"
+    return "kod çöküyor; hata metnine göre düzelt, yalnızca şemadaki sütunları kullan"
+
+
 def _detail(got) -> str:
     """500 cevabındaki 'detail' (iskelet yakalanan hatayı yazar: hangi fonksiyon, hangi hata).
     Modele 'çöküyor' yerine gerçek sebebi söyleyebilmek için."""
@@ -499,8 +517,7 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
         after = _request(port, "GET", path)
         if got and got[0] >= 500:
             return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) {got[0]} "
-                    f"döndü{_detail(got)}: kod büyük ihtimalle tabloda olmayan bir sütunu kullanıyor ya da "
-                    "çöküyor. Yalnızca şemadaki sütunları kullan")
+                    f"döndü{_detail(got)}: {_advice(_detail(got))}")
         if got and got[0] == 400 and any(isinstance(v, str) for v in body.values()):
             return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) 400 döndü: "
                     "geçerli veriyi reddediyor (ör. Türkçe harfli metni reddetme, gerekmeyen alan isteme)")
@@ -942,6 +959,11 @@ def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per
                 break
             funcs, problem = scaffold.extract_functions(raw, names, specs)
             candidate = None
+            if problem is None:
+                bad_sql = scaffold.sql_problems(funcs, contract.get("schema_sql", ""))
+                if bad_sql:
+                    problem = ("SQL şemaya uymuyor: " + "; ".join(bad_sql) +
+                               ". Yalnızca Tables altında yazan sütunları kullan")
             if problem is None:
                 candidate = scaffold.assemble(contract, part["id"], "\n\n\n".join(done_code + [funcs]))
                 check = validate(candidate, context)

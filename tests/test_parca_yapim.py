@@ -882,7 +882,7 @@ def test_uydurma_sutun_ve_turkce_reddi_yakalanir():
                                               "INSERT INTO notes (content, title) VALUES (?, ?)\", (content, '')")
     ascii_only = NOTE_FUNCS["create_note"].replace("if not isinstance(content, str) or not content.strip():",
                                                    "if not isinstance(content, str) or not content.isascii():")
-    for bad, reason in ((ghost, "tabloda olmayan bir sütunu"), (ascii_only, "Türkçe harfli")):
+    for bad, reason in ((ghost, "SQL şemaya uymuyor"), (ascii_only, "Türkçe harfli")):
         llm = FuncLLM(bad={"create_note": bad})
         result = backend.run(TASK, ctx, llm)
         assert result["status"] == "done" and result["parts"][1]["attempts"] == 2, result
@@ -1213,3 +1213,30 @@ def test_islem_kendi_varliginin_cumlesinden_okunur():
     assert build_plan.requested(r, "create", "üye")
     assert build_plan.requested(r, "update", "ödünç")
     assert build_plan.requested("Basit bir not uygulaması: not ekle, listele, sil", "delete", "not")
+
+
+def test_uye_eklenemediyse_odunc_testleri_istenmez():
+    c = library_plan()["contract"]
+    ts = testing.test_scaffold
+    assert {e["name"] for e in ts.creatable(c)} == {"books", "members", "loans"}
+    assert ts.unwritable_tests(c) == []
+    without = {**c, "endpoints": [e for e in c["endpoints"]
+                                  if not (e["entity"] == "members" and e["action"] == "create")]}
+    assert {e["name"] for e in ts.creatable(without)} == {"books"}          # loan üyeye bağlı
+    skip = ts.unwritable_tests(without)
+    loans_create = next(e for e in c["endpoints"] if e["entity"] == "loans" and e["action"] == "create")
+    assert f"test_{loans_create['id']}_creates" in skip
+    assert not any(n.endswith("_returns_array") for n in skip)
+    asked = [t["name"] for v in ts.tests_by_part(without).values() for t in v]
+    assert not set(skip) & set(asked)
+    assert "def create_loan(" not in ts.assemble(without, [])
+
+
+def test_sql_sema_uyumu_ve_500_onerisi():
+    c = notes_plan()["contract"]
+    sc = backend.scaffold
+    assert sc.sql_problems("\n\n".join(NOTE_FUNCS.values()), c["schema_sql"]) == []
+    bad = 'def delete_note(conn, id):\n    conn.execute("UPDATE notes SET updated_at = 1 WHERE id = ?", (id,))\n    return 200, {}'
+    assert "updated_at" in sc.sql_problems(bad, c["schema_sql"])[0]
+    assert "cur = conn.execute" in backend._advice(" (hata: AttributeError(\"'sqlite3.Connection' object has no attribute 'fetchone'\"))")
+    assert "import" in backend._advice(" (hata: NameError(\"name 'datetime' is not defined\"))")

@@ -419,6 +419,7 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
         # çerçeve testi yazılmaz (tam deneme 123805: entegrasyon "olmayan adres" diye başarısız saydı)
         contract = {**contract, "endpoints": [e for e in contract["endpoints"]
                                               if plan_parts.endpoint_key(e) in backend]}
+    skipped = test_scaffold.unwritable_tests(contract)
     by_part = test_scaffold.tests_by_part(contract)
     methods, done = [], []
     code, details = None, {}
@@ -504,6 +505,9 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
         if not accepted:
             known.append(f"{part['no']}. parça ({part['name']}) testleri eklenemedi: {error}")
             log.append({"no": part["no"], "name": part["name"], "status": "eksik", "attempts": tries_per_part})
+    if skipped:
+        known.append("kayıt oluşturulamadığı için (backend'de ekleme eksik) yazılmayan testler: " +
+                     ", ".join(skipped))
     if code is None:
         return {"status": "failed", "files": {}, "test_count": 0, "attempts": attempts,
                 "error": "metot metot yazımda hiçbir parçanın testi yazılamadı; son sebep: "
