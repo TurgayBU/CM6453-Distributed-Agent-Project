@@ -923,3 +923,33 @@ def test_iskelette_bos_govde_gecersiz_json():
     assert "json.loads(self.rfile.read(length))" in code   # b"" -> ValueError -> 400 Invalid JSON
     assert "test_OPTIONS_preflight" in plan["spec"]["04-testing.md"] and "http.client" in plan["spec"]["04-testing.md"]
     assert 'b\\"not json\\"' in plan["spec"]["04-testing.md"] or 'b"not json"' in plan["spec"]["04-testing.md"]
+
+
+def test_eklenemeyen_parca_sonrakileri_bozmaz_ve_hata_ayrintisi_modele_gider():
+    """backend_deneme (28 Kasım): 2. parça (ekleme) 3 denemede de 500 aldı; 3. parça da 'POST
+    eksik alanlı istekte 500' diye düştü, çünkü iskelet yazılmamış create_note'a yönlendiriyordu.
+    Modele de yalnızca '500 döndü' deniyordu, asıl hata söylenmiyordu."""
+    plan = notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    broken = NOTE_FUNCS["create_note"].replace("cur = conn.execute(", "cur = conn.execute('SELECT nope FROM notes') or conn.execute(")
+    llm = FuncLLM(bad={"create_note": broken})
+    llm.bad_forever = True
+
+    class Always(FuncLLM):
+        def generate(self, prompt, json_mode=True):
+            self.bad = {"create_note": broken}
+            return super().generate(prompt, json_mode)
+
+    llm = Always()
+    result = backend.run(TASK, ctx, llm)
+    statuses = [(p["no"], p["status"]) for p in result["parts"]]
+    assert statuses == [(1, "tamam"), (2, "eksik"), (3, "tamam")], result["parts"]
+    assert "no such column: nope" in llm.prompts[2]             # gerçek hata modele söylendi
+    code = result["files"]["backend/app.py"]
+    assert '"POST"' not in code.split("ROUTES = [")[1].split("]")[0]   # yazılmamış fonksiyona yol yok
+    assert backend.smoke_test(code, backend.parse_endpoints(code)) is None
+    nested = backend.scaffold.extract_functions(
+        "def list_notes(conn, query):\n    return 500, fail(500, 'x')", ["list_notes"],
+        backend.scaffold.function_specs(plan["contract"]))[1]
+    assert "iç içe" in nested
