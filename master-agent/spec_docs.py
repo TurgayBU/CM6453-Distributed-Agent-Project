@@ -215,6 +215,7 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
                 "unknown_error": unknown, "server_error": server, "json_error": error_ids["json"],
                 "not_found": not_found, "out_of_scope": out}
     contract["schema_sql"] = _schema_sql(contract)  # backend iskeleti ve database belgesi aynı SQL'i kullanır
+    contract["tests"] = [list(r) for r in test_rows(contract)]  # testing belgesi ve test iskeleti
     return contract
 
 
@@ -518,7 +519,8 @@ def render_frontend(c: dict) -> str:
     return "\n".join(lines)
 
 
-def render_testing(c: dict) -> str:
+def test_rows(c: dict) -> list:
+    """Sözleşmedeki testler: [(ad, parça, kimlik, beklenen)] (testing belgesi ve test iskeleti)."""
     rows = []
     for ep in c["endpoints"]:
         ent = next(e for e in c["entities"] if e["name"] == ep["entity"])
@@ -551,14 +553,18 @@ def render_testing(c: dict) -> str:
     rows.append((f"test_{c['unknown_error']}_unknown_address", "all", c["unknown_error"],
                  "`GET /` → 404, the server keeps running"))
     rows.append(("test_OPTIONS_preflight", "all", "§3",
-                 "`OPTIONS` → 204 with header `Access-Control-Allow-Origin: *`. Use `http.client.HTTPConnection` "
-                 "(`conn.request(\"OPTIONS\", path)`, `resp.status`, `resp.getheader(...)`); the body is empty, "
-                 "do not parse it as JSON"))
+                 "`OPTIONS` → 204 with header `Access-Control-Allow-Origin: *`; the body is empty, do not parse "
+                 "it as JSON"))
     seen, unique = set(), []
     for r in rows:
         if r[0] not in seen:
             seen.add(r[0])
             unique.append(r)
+    return unique
+
+
+def render_testing(c: dict) -> str:
+    unique = [tuple(r) for r in (c.get("tests") or test_rows(c))]
     return "\n".join([
         "# 04 · Testing agent", "",
         "> Based on: `00-contract.md` §3 · Input: `02-backend.md` (`backend/app.py`)", "",
@@ -569,6 +575,8 @@ def render_testing(c: dict) -> str:
         "- `setUpClass`: first `sqlite3.connect(app.DB).executescript(app.SCHEMA)` (tables), then "
         '`HTTPServer(("127.0.0.1", 0), app.Handler)` in a daemon thread.',
         "- `tearDownClass`: `server.shutdown()` + `server.server_close()`; no `join()`.",
+        "- The OPTIONS test uses `http.client.HTTPConnection` (`conn.request(\"OPTIONS\", path)`, "
+        "`resp.status`, `resp.getheader(...)`): urllib cannot read the headers of an empty answer.",
         "- `request(method, path, body=None) -> (status, json)` helper that also reads the body of an HTTPError.",
         "- One `create_<record>(**fields)` helper per table that creates a valid record and returns it. "
         "**A test never calls another `test_` method.**",
