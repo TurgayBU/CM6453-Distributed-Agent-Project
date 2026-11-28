@@ -1429,6 +1429,7 @@ class ControlCenter:
                 "requirement_id": result["requirement_id"],
                 "llm": mode,
                 "build_mode": build_mode,
+                "master_usage": llm.usage() if callable(getattr(llm, "usage", None)) else None,
                 "plan_parts": [p["name"] for p in plan["parts"]] if plan else [],
                 "sent": result["sent"],
                 "waiting": result.get("waiting", 0),

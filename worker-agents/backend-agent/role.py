@@ -41,6 +41,11 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
 import plan_parts  # noqa: E402
+import importlib.util as _ilu  # noqa: E402
+
+_scaffold_spec = _ilu.spec_from_file_location("backend_scaffold", HERE / "scaffold.py")
+scaffold = _ilu.module_from_spec(_scaffold_spec)
+_scaffold_spec.loader.exec_module(scaffold)
 from codegen import (  # noqa: E402
     calls_builtin, compile_error, defines_method, extract_code, has_main_guard, import_check,
     non_stdlib_imports,
@@ -751,6 +756,9 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3,
          "endpoints": [...], "attempts": n, "error": "...", "summary": "..."}
     """
     if plan_parts.incremental(context):
+        contract = ((context or {}).get("plan") or {}).get("contract")
+        if contract and context.get("backend_style", "fonksiyon") == "fonksiyon":
+            return run_functions(task, context, llm, contract, on_attempt=on_attempt)
         return run_parts(task, context, llm, on_attempt=on_attempt)
     previous_error = None
     code = ""
@@ -840,6 +848,81 @@ def part_focus(context: dict, part: dict, total: int) -> str:
         *[f"- {m} {p}" for m, p in wanted],
         "Do NOT add endpoints of later features yet; they are built in the next steps.",
     ])
+
+
+def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per_part: int = 3,
+                  on_attempt: Optional[Any] = None) -> dict:
+    """Fonksiyon fonksiyon yazım (Sprint 5): iskeleti (sunucu, yönlendirme, JSON, CORS, 404,
+    commit) sözleşmeden kod yazar; model her parçada yalnızca o parçanın fonksiyonlarını
+    yazar, önceki fonksiyonlar ona yalnızca imza olarak gider. Fonksiyonlar cevaptan kodla
+    ayıklanır (imza, dönüş biçimi, ayrı bağlantı açmama), iskeletle birleştirilir ve bütün
+    dosya her parçada çalıştırılıp denenir. Geçmeyen parça yalnızca kendi fonksiyonlarıyla
+    düzeltilir; önceki parçaların koduna model hiç dokunmaz."""
+    specs = scaffold.function_specs(contract)
+    done_code, done_names = [], []
+    code, endpoints = None, []
+    reasons, log, known = [], [], []
+    attempts = 0
+    for part in contract["parts"]:
+        names = [sp["name"] for sp in specs if sp["part"] == part["id"]]
+        if not names:
+            continue
+        base_prompt = scaffold.prompt_part(contract, part["id"], done_names)
+        previous, error, accepted = None, None, False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            prompt = base_prompt
+            if error:
+                prompt += ("\n\nYour previous answer:\n```python\n" + (previous or "")[:6000] +
+                           f"\n```\nIt was rejected because: {error}\nFix ONLY this problem and send the "
+                           "functions again.")
+            try:
+                raw = _generate(llm, prompt)
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                error = f"LLM çağrısı başarısız: {exc}"
+                break
+            funcs, problem = scaffold.extract_functions(raw, names, specs)
+            candidate = None
+            if problem is None:
+                candidate = scaffold.assemble(contract, part["id"], "\n\n\n".join(done_code + [funcs]))
+                check = validate(candidate, context)
+                problem = None if check.ok else check.reason
+            if problem is None:
+                done_code.append(funcs)
+                done_names += names
+                code, endpoints, accepted = candidate, check.details["endpoints"], True
+                log.append({"no": part["no"], "name": part["name"], "status": "tamam", "attempts": attempt,
+                            "lines": len(funcs.splitlines())})
+                break
+            reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
+            if on_attempt:
+                on_attempt(attempts, problem)
+            error, previous = problem, funcs or extract_code(raw)
+        if not accepted:
+            known.append(f"{part['no']}. parça ({part['name']}) eklenemedi: {error}")
+            log.append({"no": part["no"], "name": part["name"], "status": "eksik", "attempts": tries_per_part})
+    if code is None:
+        return {"status": "failed", "files": {}, "endpoints": [], "attempts": attempts,
+                "error": "fonksiyon fonksiyon yazımda hiçbir parça çalışır hale gelmedi; son sebep: "
+                         + (known[-1] if known else "plan boş"),
+                "attempt_errors": reasons, "parts": log, "summary": ""}
+    done = sum(1 for p in log if p["status"] == "tamam")
+    written = sum(p.get("lines", 0) for p in log)
+    return {
+        "status": "done",
+        "files": {OUTPUT_FILE: code},
+        "endpoints": endpoints,
+        "attempts": attempts,
+        "error": "",
+        "parts": log,
+        "build_mode": "parca",
+        "backend_style": "fonksiyon",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"{len(endpoints)} endpoint · fonksiyon fonksiyon: {done}/{len(log)} parça, modelin "
+                   f"yazdığı {written} satır (dosya {len(code.splitlines())} satır)"
+                   + (f" (eksik: {len(known)})" if known else ""),
+    }
 
 
 def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3,

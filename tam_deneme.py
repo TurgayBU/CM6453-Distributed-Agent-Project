@@ -220,15 +220,34 @@ def main(argv=None) -> int:
                        WHERE t.requirement_id = ? ORDER BY r.id""", (req_id,)).fetchall()
             except sqlite3.Error:
                 rows = []
-        lines = []
+        lines, usage = [], {}
         for category, details in rows:
             try:
-                errs = (json.loads(details or "{}") or {}).get("attempt_errors") or []
+                data = json.loads(details or "{}") or {}
             except ValueError:
-                errs = []
-            lines += [f"- {category}: {e[:300]}" for e in errs]
+                data = {}
+            lines += [f"- {category}: {e[:300]}" for e in data.get("attempt_errors") or []]
+            u = data.get("llm_usage") or {}
+            if u.get("calls"):
+                acc = usage.setdefault(category, {k: 0 for k in u if k != "tokens_per_second"})
+                for k in acc:
+                    acc[k] += u.get(k) or 0
         if lines:
             report += ["", "## Geri çevrilen denemeler", ""] + lines
+        # Sürenin nereye gittiği (Ollama'nın kendi ölçümü): prompt okuma ve cevap yazma ayrı
+        master_u = info.get("master_usage") or {}
+        if master_u.get("calls"):
+            usage = {"master": {k: v for k, v in master_u.items() if k != "tokens_per_second"}, **usage}
+        if usage:
+            report += ["", "## Model kullanımı (Ollama ölçümü)", "",
+                       "| Adım | Çağrı | Prompt token | Okuma sn | Çıktı token | Yazma sn | Yazma hızı | Toplam sn |",
+                       "|---|---|---|---|---|---|---|---|"]
+            for category, u in usage.items():
+                speed = f"{u['output_tokens'] / u['output_seconds']:.1f} tok/sn" if u.get("output_seconds") else "-"
+                report.append(f"| {category} | {u['calls']} | {u['prompt_tokens']} | {u['prompt_seconds']:.0f} | "
+                              f"{u['output_tokens']} | {u['output_seconds']:.0f} | {speed} | {u['seconds']:.0f} |")
+            say("Model kullanımı: " + ", ".join(f"{c} {u['calls']} çağrı / {u['output_tokens']} token / "
+                                                  f"{u['seconds']:.0f} sn" for c, u in usage.items()))
 
         project = work / "projects" / str(req_id)
         report += ["", "## Üretilen proje", f"- Klasör: {project}"]

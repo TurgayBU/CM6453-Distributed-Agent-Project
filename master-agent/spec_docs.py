@@ -209,10 +209,13 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
     out = [f"{OUT_OF_SCOPE[a]} for {e['name']}" for e in entities for a in ("view", "update", "delete")
            if (e["name"], a) not in actions]
     out += [text for text, words in ALWAYS_OUT if not mentions(requirement, words)]
-    return {"requirement": requirement or analysis.get("requirement", ""),
-            "app_name": analysis.get("app_name") or "App", "entities": entities, "parts": part_rows,
-            "endpoints": endpoints, "errors": errors, "rules": rules, "ui": ui, "error_element": error_el,
-            "unknown_error": unknown, "server_error": server, "out_of_scope": out}
+    contract = {"requirement": requirement or analysis.get("requirement", ""),
+                "app_name": analysis.get("app_name") or "App", "entities": entities, "parts": part_rows,
+                "endpoints": endpoints, "errors": errors, "rules": rules, "ui": ui, "error_element": error_el,
+                "unknown_error": unknown, "server_error": server, "json_error": error_ids["json"],
+                "not_found": not_found, "out_of_scope": out}
+    contract["schema_sql"] = _schema_sql(contract)  # backend iskeleti ve database belgesi aynı SQL'i kullanır
+    return contract
 
 
 # ------------------------------------------------------------------ yardımcılar
@@ -335,7 +338,7 @@ def render_database(c: dict) -> str:
         "before the tests)", "",
         "## Task", f"Write the SQLite schema for the tables of §2: {names}. No other tables.", "",
         "## Output: `database/schema.sql`", "Expected result (write exactly this):", "",
-        "```sql", _schema_sql(c), "```", "",
+        "```sql", c.get("schema_sql") or _schema_sql(c), "```", "",
         "## Rules",
         "- `CREATE TABLE IF NOT EXISTS`: the backend runs the schema at every start; running it twice must work.",
         "- Table and column names exactly as in §2. No sample `INSERT` rows.", "",
