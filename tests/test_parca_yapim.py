@@ -1206,15 +1206,6 @@ def test_backendde_olmayan_parca_frontend_ve_testte_yok():
     assert "DELETE" not in code and tests["failed"] == 0, tests
 
 
-def test_islem_kendi_varliginin_cumlesinden_okunur():
-    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
-    assert build_plan.requested(r, "delete", "kitap")
-    assert not build_plan.requested(r, "delete", "üye")      # "sil" kitaba ait
-    assert build_plan.requested(r, "create", "üye")
-    assert build_plan.requested(r, "update", "ödünç")
-    assert build_plan.requested("Basit bir not uygulaması: not ekle, listele, sil", "delete", "not")
-
-
 def test_uye_eklenemediyse_odunc_testleri_istenmez():
     c = library_plan()["contract"]
     ts = testing.test_scaffold
@@ -1286,15 +1277,6 @@ def test_canli_deneme_bos_201_govdesini_yakalar():
     code = backend.scaffold.assemble(c, None, "\n\n\n".join(funcs.values()))
     problem = backend.smoke_test(code, backend.parse_endpoints(code))
     assert problem and "oluşturulan kaydı döndürmüyor" in problem and "lastrowid" in problem
-
-
-def test_islem_en_yakin_varliga_yazilir():
-    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
-    s = ["kitap", "üye", "ödünç"]
-    assert not build_plan.requested(r, "update", "kitap", s)     # "iade" ödünce ait
-    assert build_plan.requested(r, "update", "ödünç", s)
-    assert build_plan.requested(r, "create", "ödünç", s)
-    assert build_plan.requested(r, "delete", "kitap", s)
 
 
 LIB_FUNCS = r'''
@@ -1428,15 +1410,6 @@ def test_not_uygulamasinda_testing_modeli_hic_cagirmaz():
     assert result["passed"] == len(plan["contract"]["tests"])
 
 
-def test_cok_kelimeli_kaynakta_varlik_dusmez():
-    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
-    want = [{"create", "delete"}, {"create"}, {"create", "update"}]
-    for s in (["kitap", "üye", "ödünç"], ["kitap ekle", "üye ekle", "kitap ödünç ver"],
-              ["kitap", "üye", "kitap ödünç"], ["kitaplar", "üyeler", "ödünç ver"]):
-        got = [{a for a in ("create", "delete", "update") if build_plan.requested(r, a, x, s)} for x in s]
-        assert got == want, (s, got)
-
-
 def test_model_cagrilmayan_is_deneme_sayisi_1_kaydedilir():
     plan, ctx = notes_app_and_plan()
     ctx.pop("testing_generated")
@@ -1461,3 +1434,29 @@ def test_gereksinimdeki_varlik_plandan_dusmez():
     a = build_plan.parse_analysis(analysis, r)
     ops = {(o["entity"], o["action"]) for o in a["operations"]}
     assert {("books", "create"), ("members", "create"), ("loans", "create"), ("loans", "update")} <= ops, ops
+
+
+def test_islem_modelin_alintisiyla_denetlenir():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    analysis = json.dumps({"app_name": "Library", "entities": [
+        {"name": "books", "singular": "book", "source": "kitap", "fields": [{"name": "title", "type": "TEXT"}]},
+        {"name": "members", "singular": "member", "source": "üye", "fields": [{"name": "name", "type": "TEXT"}]},
+        {"name": "loans", "singular": "loan", "source": "ödünç",
+         "fields": [{"name": "book_id", "type": "INTEGER"}, {"name": "member_id", "type": "INTEGER"}]}],
+        "operations": [
+            {"entity": "books", "action": "create", "source": "kitap ekle"},
+            {"entity": "books", "action": "delete", "source": "kitap ekle, listele, sil"},
+            {"entity": "books", "action": "update", "source": "iade al"},          # iade kitaba ait değil
+            {"entity": "members", "action": "create", "source": "üye ekle"},
+            {"entity": "members", "action": "delete", "source": "üye sil"},        # gereksinimde yazmıyor
+            {"entity": "loans", "action": "create", "source": "kitap ödünç ver"},
+            {"entity": "loans", "action": "update", "source": "iade al"}],
+        "rules": []})
+    ops = {(o["entity"], o["action"]) for o in build_plan.parse_analysis(analysis, r)["operations"]}
+    assert ("members", "delete") not in ops
+    assert {("books", "create"), ("books", "delete"), ("members", "create"), ("loans", "create"),
+            ("loans", "update")} <= ops
+    # "iade al" gereksinimde geçiyor ve bir güncelleme sözcüğü: hangi tabloya ait olduğunu model söyler;
+    # kod yalnızca alıntının gerçek olduğunu denetler
+    assert build_plan.quoted("kitap ekle, listele, sil", r) and not build_plan.quoted("üye sil", r)
+    assert not build_plan.requested(r, "update", "kitap ekle")   # alıntıda güncelleme sözcüğü yok
