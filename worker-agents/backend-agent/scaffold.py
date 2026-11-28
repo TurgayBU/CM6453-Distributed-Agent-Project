@@ -125,7 +125,11 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         "Available inside the functions:",
         f"- conn: an open sqlite3 connection; rows are sqlite3.Row (row['{first_field}']). Use ONLY conn, "
         "never open another connection and never call conn.commit() (the framework commits when status < 400).",
-        "- Use ONLY the columns listed under Tables; do not invent columns or fields.",
+        "- conn.execute(sql, params) returns a cursor: cur = conn.execute(...); then cur.lastrowid, "
+        "cur.fetchone(), cur.fetchall(), cur.rowcount. conn has NO lastrowid/fetchone/fetchall.",
+        "- Use ONLY the columns listed under Tables; do not invent columns or fields (there is no "
+        "updated_at; created_at is filled by the database).",
+        "- If you need a module (datetime ...), import it INSIDE the function that uses it.",
         "- Text can contain any language (e.g. Turkish letters); do not reject non-ASCII text.",
         "- row_to_dict(row) -> dict or None",
         "- fail(status, message) -> (status, {\"error\": message})",
@@ -206,6 +210,37 @@ def extract_functions(raw: str, names: list, specs: Optional[list] = None) -> tu
                 return "", (f"{name}() satır {sub.lineno}: yeni veritabanı bağlantısı açıyor; yalnızca verilen "
                             "conn'u kullan (iskelet commit eder)")
     return "\n\n\n".join(keep), None
+
+
+def sql_problems(functions: str, schema_sql: str) -> list:
+    """Fonksiyonlardaki SQL metinlerini şemaya karşı hazırlar (çalıştırmaz): olmayan sütun ya da
+    tablo. Canlı deneme yalnızca listeyi ve eklemeyi dener; tam deneme 153207'de iade fonksiyonu
+    olmayan updated_at sütununu kullandı ve bunu ancak entegrasyon yakaladı."""
+    import sqlite3
+    try:
+        tree = ast.parse(functions or "")
+    except SyntaxError:
+        return []
+    problems = []
+    with sqlite3.connect(":memory:") as conn:
+        try:
+            conn.executescript(schema_sql or "")
+        except sqlite3.Error:
+            return []
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            sql = node.value
+            if not re.match(r"^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b", sql, re.I) or "{" in sql:
+                continue
+            try:
+                conn.execute("EXPLAIN " + sql)
+            except sqlite3.Error as exc:
+                msg = str(exc)
+                if ("no such column" in msg or "has no column named" in msg or "no such table" in msg) \
+                        and msg not in problems:
+                    problems.append(msg)
+    return problems
 
 
 def assemble(contract: dict, upto: Optional[str], functions: str) -> str:

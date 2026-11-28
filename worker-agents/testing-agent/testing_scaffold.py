@@ -26,9 +26,43 @@ def _singular(contract: dict, table: str) -> str:
 
 
 def creatable(contract: dict) -> list:
-    """create endpoint'i olan tablolar (bunlar için create_<tekil>() yardımcısı yazılır)."""
+    """create endpoint'i olan ve bağlandığı tabloların kaydı da oluşturulabilen tablolar (bunlar
+    için create_<tekil>() yardımcısı yazılır). Tam deneme 153207: üye ekleme yazılamamıştı ama
+    create_loan yardımcısı yazıldı, her ödünç testi "Member does not exist" ile düştü."""
     tables = {ep["entity"] for ep in contract["endpoints"] if ep["action"] == "create"}
+    by_name = {e["name"]: e for e in contract["entities"]}
+    changed = True
+    while changed:
+        changed = False
+        for name in list(tables):
+            refs = [f["references"] for f in by_name.get(name, {}).get("fields", []) if f.get("references")]
+            if any(r not in tables for r in refs):
+                tables.discard(name)
+                changed = True
     return [e for e in contract["entities"] if e["name"] in tables]
+
+
+RECORD_TESTS = ("_newest_first", "_search", "_returns_record", "_updates", "_deletes", "_creates")
+
+
+def unwritable_tests(contract: dict) -> list:
+    """Kayıt oluşturulamadığı için yazılamayacak testler (ör. üye eklenemediyse ödünç testleri).
+    Liste dönüyor mu ve olmayan id → 404 testleri kayıt gerektirmez, kalır."""
+    ok = {e["name"] for e in creatable(contract)}
+    eps = contract.get("endpoints") or []
+    out = []
+    for name, _part, cid, _exp in contract.get("tests") or []:
+        ep = next((e for e in eps if e["id"] == cid), None)
+        if ep is not None:
+            if ep["entity"] not in ok and name.endswith(RECORD_TESTS):
+                out.append(name)
+            continue
+        owner = next((e for e in eps if cid in e.get("errors", [])), None)
+        status = next((x["status"] for x in contract.get("errors") or [] if x["id"] == cid), None)
+        if owner is not None and owner["entity"] not in ok and status != 404 and \
+                owner["action"] in ("create", "update"):
+            out.append(name)
+    return out
 
 
 def _message(contract: dict, hid: str) -> str:
@@ -92,9 +126,10 @@ def tests_by_part(contract: dict) -> dict:
     'all' testleri ilk parçaya."""
     first = contract["parts"][0]["id"] if contract["parts"] else "P1"
     fixed = fixed_names(contract)
+    skip = set(unwritable_tests(contract))
     out = {}
     for name, part, cid, expected in contract.get("tests") or []:
-        if name in fixed:
+        if name in fixed or name in skip:
             continue
         out.setdefault(first if part == "all" else part, []).append(
             {"name": name, "cid": cid, "expected": expected})
@@ -245,6 +280,9 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
                                 f"numbers or loop over it), never an object"
                                 for e in contract["endpoints"] if e["action"] == "list") + "."]
           if any(e["action"] == "list" for e in contract["endpoints"]) else []),
+        "self.request(...) returns a TUPLE: always unpack it, status, body = self.request(...).",
+        "For an error test make ONLY that one field invalid; every other field valid (take ids from "
+        "the create_ helpers), otherwise another check may answer first.",
         "To test a missing or empty field send a JSON object, e.g. self.request(\"POST\", path, {}) or "
         "{\"field\": \"  \"}; no body at all is invalid JSON and gets a different error.",
         "Use only assert methods that exist in Python 3 unittest (assertEqual, assertIn, assertTrue, "
