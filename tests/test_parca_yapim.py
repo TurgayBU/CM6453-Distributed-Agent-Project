@@ -1286,3 +1286,12 @@ def test_canli_deneme_bos_201_govdesini_yakalar():
     code = backend.scaffold.assemble(c, None, "\n\n\n".join(funcs.values()))
     problem = backend.smoke_test(code, backend.parse_endpoints(code))
     assert problem and "oluşturulan kaydı döndürmüyor" in problem and "lastrowid" in problem
+
+
+def test_islem_en_yakin_varliga_yazilir():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    s = ["kitap", "üye", "ödünç"]
+    assert not build_plan.requested(r, "update", "kitap", s)     # "iade" ödünce ait
+    assert build_plan.requested(r, "update", "ödünç", s)
+    assert build_plan.requested(r, "create", "ödünç", s)
+    assert build_plan.requested(r, "delete", "kitap", s)

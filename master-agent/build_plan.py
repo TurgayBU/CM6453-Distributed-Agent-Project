@@ -331,7 +331,21 @@ def _has_action(text: str, action: str) -> bool:
     return any(w.startswith(k) for w in words for k in ACTION_WORDS.get(action, ()))
 
 
-def requested(requirement: str, action: str, source: str = "") -> bool:
+def _owner_tokens(clause: str, source: str, sources: list) -> str:
+    """Cümle parçasında, en yakın önceki varlık sözcüğü source olan sözcükler. "kitap ödünç ver,
+    iade al" → kitap: "kitap"; ödünç: "ödünç ver iade al" (tam deneme 171039: "iade" kitaba da
+    yazıldı ve plana istenmemiş "Kitap bilgi güncelle" girdi)."""
+    owner, mine = None, []
+    for word in re.findall(r"[a-zçğıöşü]+", clause.lower()):
+        hit = [s for s in sources if s and from_requirement(s, word)]
+        if hit:
+            owner = source if source in hit else hit[0]
+        if owner == source:
+            mine.append(word)
+    return " ".join(mine)
+
+
+def requested(requirement: str, action: str, source: str = "", sources: Optional[list] = None) -> bool:
     """İşlem gereksinimde isteniyor mu? Liste her zaman (kayıtlar görülsün). source (varlığın
     gereksinimdeki sözcüğü) verilirse önce o varlığın geçtiği cümle parçalarına bakılır: tam
     deneme 123805'te "kitap ekle, listele, sil; üye ekle, listele" için "sil" kitaba ait olduğu
@@ -342,6 +356,9 @@ def requested(requirement: str, action: str, source: str = "") -> bool:
         clauses = [c for c in re.split(r"[;.\n]+", str(requirement or "")) if c.strip()]
         mine = [c for c in clauses if from_requirement(source, c)]
         if mine and len(mine) < len(clauses):
+            others = [x for x in (sources or []) if x and x != source]
+            if others:
+                return any(_has_action(_owner_tokens(c, source, [source] + others), action) for c in mine)
             return any(_has_action(c, action) for c in mine)
     return _has_action(requirement, action)
 
@@ -387,7 +404,7 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         if not isinstance(op, dict):
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
-        if requirement and not requested(requirement, action, sources.get(entity, "")):
+        if requirement and not requested(requirement, action, sources.get(entity, ""), list(sources.values())):
             continue
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
@@ -561,7 +578,8 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
         if entity in analysis["entities"] and action in ACTIONS and (entity, action) not in have \
-                and requested(requirement, action, (analysis.get("sources") or {}).get(entity, "")):
+                and requested(requirement, action, (analysis.get("sources") or {}).get(entity, ""),
+                              list((analysis.get("sources") or {}).values())):
             have.add((entity, action))
             title = " ".join(str(op.get("title") or "").split())[:80] or f"{entity} {ACTION_LABEL[action]}"
             analysis["operations"].append({"entity": entity, "action": action, "title": title})
