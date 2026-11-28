@@ -381,7 +381,7 @@ def _advice(detail: str) -> str:
     d = detail or ""
     if "sqlite3.Connection" in d and "attribute" in d:
         return ("conn bir bağlantıdır, imleç değil: cur = conn.execute(sql, params) yaz, sonra "
-                "cur.lastrowid / cur.fetchone() / cur.fetchall() kullan")
+                "cur.lastrowid / cur.rowcount / cur.fetchone() / cur.fetchall() kullan")
     m = re.search(r"name '(\w+)' is not defined", d)
     if m:
         return (f"{m.group(1)} tanımlı değil: modül ise fonksiyonun İÇİNDE import et "
@@ -491,7 +491,11 @@ def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional
                 continue
             return None
         low = name.lower()
-        if kind in SAMPLE:
+        if kind in ("DATETIME", "TIMESTAMP"):   # tür addan önce (tam deneme 192241: return_date DATETIME
+            body[name] = "2026-01-31 10:00:00"   # iken yalnızca tarih gönderildi, doğru backend reddetti)
+        elif kind == "DATE":
+            body[name] = "2026-01-31"
+        elif kind in SAMPLE:
             body[name] = SAMPLE[kind]
         elif "time" in low or low.endswith("_at"):
             body[name] = "2026-01-31 10:00:00"
@@ -549,8 +553,15 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
             return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) {got[0]} "
                     f"döndü{_detail(got)}: {_advice(_detail(got))}")
         if got and got[0] == 400 and any(isinstance(v, str) for v in body.values()):
-            return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) 400 döndü: "
-                    "geçerli veriyi reddediyor (ör. Türkçe harfli metni reddetme, gerekmeyen alan isteme)")
+            try:
+                said = (json.loads(got[1] or b"{}") or {}).get("error")
+            except (ValueError, AttributeError):
+                said = None
+            return (f"POST {path} geçerli bir kayıtla ({json.dumps(body, ensure_ascii=False)}) 400 döndü"
+                    + (f" (\"{said}\")" if said else "") +
+                    ": geçerli veriyi reddediyor. Bu gövde belgelerdeki kurallara uyuyor; denetimi buna göre "
+                    "düzelt (ör. Türkçe harfli metni reddetme, gerekmeyen alan isteme, tarih YYYY-MM-DD, "
+                    "tarih-saat YYYY-MM-DD HH:MM:SS)")
         if not (before and got and after) or not (200 <= got[0] < 300):
             continue  # geçerli gövde kurulamadı (ör. ek kural): bu kontrol karar vermez
         try:
@@ -590,6 +601,13 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
         if deletes and isinstance(new_id, int):
             gone = _request(port, "DELETE", f"{path}/{new_id}")
             final = _request(port, "GET", path)
+            if gone and gone[0] >= 500:   # tam deneme 192241: conn.rowcount, her silme 500
+                return (f"DELETE {path}/<id> var olan bir kayıtta {gone[0]} döndü{_detail(gone)}: "
+                        f"{_advice(_detail(gone))}")
+            missing = _request(port, "DELETE", f"{path}/999999")
+            if missing and missing[0] >= 500:
+                return (f"DELETE {path}/999999 (olmayan kayıt) {missing[0]} döndü{_detail(missing)}; 404 "
+                        f"olmalı: {_advice(_detail(missing))}")
             if gone and final and 200 <= gone[0] < 300:
                 try:
                     ids = [r.get("id") for r in json.loads(final[1] or b"[]") if isinstance(r, dict)]
