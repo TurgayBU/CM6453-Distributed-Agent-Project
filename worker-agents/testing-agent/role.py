@@ -538,7 +538,7 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
         f"{details.get('test_count', 0)} test metodu"
     done_parts = sum(1 for p in log if p["status"] == "tamam")
     return {
-        "status": "done", "files": {OUTPUT_FILE: code}, "attempts": attempts, "error": "",
+        "status": "done", "files": {OUTPUT_FILE: code}, "attempts": max(1, attempts), "error": "",
         "parts": log, "build_mode": "parca", "testing_style": "fonksiyon",
         **({"known_issues": known} if known else {}),
         **({"attempt_errors": reasons} if reasons else {}),

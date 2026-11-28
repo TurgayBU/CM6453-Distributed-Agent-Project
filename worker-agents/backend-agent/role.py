@@ -515,6 +515,10 @@ def _ref_ids(port: int, code: str, table: str, posts: set) -> dict:
         stem = name[:-3]
         target = next((p for p in sorted(posts) if p.rstrip("/").split("/")[-1] in (stem + "s", stem + "es", stem)),
                       None)
+        if target is None and not any(t.startswith(stem) for t in re.findall(
+                r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?(\w+)", code, flags=re.I)):
+            refs[name] = 1   # bağlanacak tablo planda yok (borrower_id): düz sayı alanı gibi denenir
+            continue
         body = _sample_body(code, target.rstrip("/").split("/")[-1]) if target else None
         got = _request(port, "POST", target, json.dumps(body).encode()) if body else None
         try:

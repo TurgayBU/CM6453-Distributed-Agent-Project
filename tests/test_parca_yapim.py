@@ -1426,3 +1426,38 @@ def test_not_uygulamasinda_testing_modeli_hic_cagirmaz():
     result = testing.run({"title": "Tests"}, ctx, Never())
     assert result["status"] == "done" and result["failed"] == 0, result
     assert result["passed"] == len(plan["contract"]["tests"])
+
+
+def test_cok_kelimeli_kaynakta_varlik_dusmez():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    want = [{"create", "delete"}, {"create"}, {"create", "update"}]
+    for s in (["kitap", "üye", "ödünç"], ["kitap ekle", "üye ekle", "kitap ödünç ver"],
+              ["kitap", "üye", "kitap ödünç"], ["kitaplar", "üyeler", "ödünç ver"]):
+        got = [{a for a in ("create", "delete", "update") if build_plan.requested(r, a, x, s)} for x in s]
+        assert got == want, (s, got)
+
+
+def test_model_cagrilmayan_is_deneme_sayisi_1_kaydedilir():
+    plan, ctx = notes_app_and_plan()
+    ctx.pop("testing_generated")
+
+    class Never:
+        def generate(self, *a, **k):
+            raise AssertionError("model çağrılmamalı")
+    assert testing.run({"title": "Tests"}, ctx, Never())["attempts"] == 1
+
+
+def test_gereksinimdeki_varlik_plandan_dusmez():
+    analysis = json.dumps({"app_name": "Library", "entities": [
+        {"name": "books", "singular": "book", "source": "kitap kaydı", "fields": [{"name": "title", "type": "TEXT"}]},
+        {"name": "members", "singular": "member", "source": "üye kaydı", "fields": [{"name": "name", "type": "TEXT"}]},
+        {"name": "loans", "singular": "loan", "source": "kitap ödünç",
+         "fields": [{"name": "book_id", "type": "INTEGER"}, {"name": "member_id", "type": "INTEGER"}]}],
+        "operations": [{"entity": e, "action": a, "title": f"{e} {a}"} for e, a in (
+            ("books", "list"), ("books", "create"), ("books", "delete"), ("members", "list"),
+            ("members", "create"), ("loans", "list"), ("loans", "create"), ("loans", "update"))],
+        "rules": []})
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    a = build_plan.parse_analysis(analysis, r)
+    ops = {(o["entity"], o["action"]) for o in a["operations"]}
+    assert {("books", "create"), ("members", "create"), ("loans", "create"), ("loans", "update")} <= ops, ops

@@ -581,7 +581,7 @@ def run_page_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                 **({"attempt_errors": reasons} if reasons else {})}
     written = sum(p.get("lines", 0) for p in log)
     return {
-        "status": "done", "files": {OUTPUT_FILE: page}, "attempts": attempts, "error": "",
+        "status": "done", "files": {OUTPUT_FILE: page}, "attempts": max(1, attempts), "error": "",
         "parts": log, "build_mode": "parca", "frontend_style": "fonksiyon",
         **({"known_issues": known} if known else {}),
         **({"attempt_errors": reasons} if reasons else {}),
