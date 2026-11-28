@@ -431,6 +431,7 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                        "do not have them:\n" + feedback[:2000])
         error, previous, accepted = None, None, False
         fallback = None   # dosyayı bozmayan ama backend'e karşı bazı yeni testleri geçmeyen en iyi cevap
+        keep = {}         # geçen testler: düzeltme turunda yalnızca geçmeyenler yeniden istenir
         for attempt in range(1, tries_per_part + 1):
             attempts += 1
             text = prompt
@@ -442,8 +443,13 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
             except Exception as exc:  # Ollama kapalı / zaman aşımı
                 error = f"LLM çağrısı başarısız: {exc}"
                 break
-            new, problem = test_scaffold.extract_methods(
-                raw, names, {f"create_{e['singular']}" for e in test_scaffold.creatable(contract)})
+            wanted = [n for n in names if n not in keep]
+            got, problem = test_scaffold.extract_methods(
+                raw, wanted, {f"create_{e['singular']}" for e in test_scaffold.creatable(contract)})
+            new = []
+            if problem is None:
+                written = dict(zip(wanted, got))
+                new = [keep.get(n) or written[n] for n in names]
             if problem is None:
                 candidate = test_scaffold.assemble(contract, methods + new, backend)
                 check = validate(candidate, context)
@@ -461,10 +467,15 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                     if fallback is None or failing < fallback[0]:
                         fallback = (failing, new, candidate, check)
                     if attempt < tries_per_part:
+                        # tam deneme 122021: model yalnızca geçmeyen testi yeniden yazdı, cevap "öteki
+                        # testler yok" diye reddedildi. Geçenler tutulur, yalnızca geçmeyenler istenir.
+                        keep = {n: src for n, src in zip(names, new) if n not in own}
                         problem = ("bu testler backend'e karşı geçmedi: " +
                                    "; ".join(f"{n}: {why or 'başarısız'}" for n, why in own.items()) +
                                    ". Backend kendi canlı kontrollerinden geçti; testin sözleşmede yazmayan "
-                                   "bir şeyi varsaymadığından emin ol (sabit id, başlık, alan, sayı)")
+                                   "bir şeyi varsaymadığından emin ol (sabit id, başlık, alan, sayı). "
+                                   "Yalnızca şu metotları yeniden yaz (ötekiler geçti, korunuyor): " +
+                                   ", ".join(own))
                     else:
                         _f, new, candidate, check = fallback
             if problem is None:
@@ -475,6 +486,8 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
                             "tests": len(names), "lines": sum(len(m.splitlines()) for m in new)})
                 break
             reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
+            if keep and new:
+                new = [src for n, src in zip(names, new) if n not in keep]
             error, previous = problem, "\n\n".join(new) if new else extract_code(raw)
         if not accepted and fallback is not None:   # LLM hatasıyla erken çıkıldıysa en iyi cevap
             _f, new, candidate, check = fallback
