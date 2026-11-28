@@ -1472,3 +1472,12 @@ def test_canli_deneme_silme_500_ve_tarih_saat():
     assert problem and problem.startswith("DELETE") and "cur.rowcount" in problem
     schema = "CREATE TABLE IF NOT EXISTS loans (id INTEGER PRIMARY KEY, due_at DATETIME, day DATE);"
     assert backend._sample_body(schema, "loans") == {"due_at": "2026-01-31 10:00:00", "day": "2026-01-31"}
+
+
+def test_ekleme_yoksa_form_yalniz_duzenlemede_gorunur():
+    c = library_plan()["contract"]
+    c2 = {**c, "endpoints": [e for e in c["endpoints"] if not (e["entity"] == "loans" and e["action"] == "create")]}
+    page = frontend.frontend_scaffold.assemble(c2, "")
+    assert '<form id="loan-form" class="card" novalidate hidden>' in page
+    assert 'id="loan-submit" class="primary" type="submit">Save' in page
+    assert '<form id="book-form" class="card" novalidate>' in page and "[hidden] { display: none !important; }" in page

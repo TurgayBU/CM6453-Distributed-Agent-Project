@@ -119,6 +119,7 @@ main.wrap { padding-top: 24px; padding-bottom: 48px; display: grid; gap: 24px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: var(--shadow); padding: 16px; }
 form.card { display: grid; gap: 10px; }
+[hidden] { display: none !important; }
 .field { display: grid; gap: 4px; }
 .field label { font-size: 13px; color: var(--muted); font-weight: 600; }
 input, textarea, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
@@ -177,9 +178,13 @@ def _entity_html(ent: dict, contract: dict) -> str:
              + (f'<input id="{n}-search" class="search" type="search" placeholder="Search {ent["name"].replace("_", " ")}">'
                 if search else "") + "</div>"]
     if "create" in acts or "update" in acts:
-        lines.append(f'    <form id="{s}-form" class="card" novalidate>')
+        # Ekleme yoksa form yalnızca bir kayıt düzenlenirken görünür (tam deneme 192241: ödünç
+        # ekleme backend'de yokken "Add" düğmesi görünüyor, basınca hata veriyordu)
+        hidden = "" if "create" in acts else " hidden"
+        button = "Add" if "create" in acts else "Save"
+        lines.append(f'    <form id="{s}-form" class="card" novalidate{hidden}>')
         lines += [_input_html(ent, f, contract) for f in ent["fields"]]
-        lines.append(f'      <button id="{s}-submit" class="primary" type="submit">Add</button>')
+        lines.append(f'      <button id="{s}-submit" class="primary" type="submit">{button}</button>')
         lines.append("    </form>")
     if "view" in acts:
         lines.append(f'    <div id="{s}-details" class="card details" hidden></div>')
@@ -256,11 +261,14 @@ def _entity_js(ent: dict, contract: dict) -> str:
   const form = document.getElementById("{s}-form");
 {fills}
   form.dataset.editing = item.id;
+  form.hidden = false;
   document.getElementById("{s}-submit").textContent = "Save";
   form.scrollIntoView({{behavior: "smooth", block: "center"}});
 }}'''
         put = (f'form.dataset.editing ? api("PUT", "{base}/" + form.dataset.editing, data) : ' if "update" in acts else "")
         post = f'api("POST", "{base}", data)' if "create" in acts else "Promise.reject(new Error(\"Choose a record to edit\"))"
+        hide_after = "" if "create" in acts else " form.hidden = true;"
+        idle = "Add" if "create" in acts else "Save"
         out.append(f'''document.getElementById("{s}-form").addEventListener("submit", async (event) => {{
   event.preventDefault();
   const form = event.target, button = document.getElementById("{s}-submit");
@@ -270,9 +278,9 @@ def _entity_js(ent: dict, contract: dict) -> str:
   button.disabled = true; button.textContent = "Saving…";
   try {{
     await ({put}{post});
-    form.reset(); delete form.dataset.editing; clearError(); await reloadAll();
+    form.reset(); delete form.dataset.editing;{hide_after} clearError(); await reloadAll();
   }} catch (err) {{ showError(err.message === "Failed to fetch" ? "Cannot reach the server" : err.message); }}
-  finally {{ button.disabled = false; button.textContent = "Add"; }}
+  finally {{ button.disabled = false; button.textContent = "{idle}"; }}
 }});''' + ("\n" + edit if edit else ""))
     return "\n\n".join(out)
 
