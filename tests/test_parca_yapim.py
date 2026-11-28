@@ -869,3 +869,57 @@ def test_ollama_olcumu_kaydedilir_ve_sonuca_eklenir(monkeypatch):
                           "context": {}}) if hasattr(runner, "execute") else None
     if msg is not None:
         assert msg["details"]["llm_usage"]["calls"] == 3
+
+
+def test_uydurma_sutun_ve_turkce_reddi_yakalanir():
+    """Fonksiyon fonksiyon ilk gerçek tur: model create_note'a tabloda olmayan title/description
+    sütunlarını ekledi (POST 500) ve content.isascii() ile Türkçe notu reddetti. Kontrol 500'ü
+    'karar veremem' diye geçiyordu; integration yakaladı, backend gereksiz yere yeniden yazıldı."""
+    plan = notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    ghost = NOTE_FUNCS["create_note"].replace("INSERT INTO notes (content) VALUES (?)\", (content,)",
+                                              "INSERT INTO notes (content, title) VALUES (?, ?)\", (content, '')")
+    ascii_only = NOTE_FUNCS["create_note"].replace("if not isinstance(content, str) or not content.strip():",
+                                                   "if not isinstance(content, str) or not content.isascii():")
+    for bad, reason in ((ghost, "tabloda olmayan bir sütunu"), (ascii_only, "Türkçe harfli")):
+        llm = FuncLLM(bad={"create_note": bad})
+        result = backend.run(TASK, ctx, llm)
+        assert result["status"] == "done" and result["parts"][1]["attempts"] == 2, result
+        assert reason in llm.prompts[2]
+    # prompt'taki örnek sütun gerçek tablodan (önceki örnek row['title'] kopyalandı)
+    prompt = backend.scaffold.prompt_part(plan["contract"], "P2", ["list_notes"])
+    assert "row['content']" in prompt and "title" not in prompt
+
+
+def test_duzeltme_turu_da_fonksiyon_fonksiyon():
+    """Kod incelemesi ya da S4-07 düzeltmesi bütün dosyayı yeniden yazdırmaz: fonksiyonlar
+    sorun söylenerek yeniden yazılır, iskelet korunur (tam denemede eski yol 26 sn'lik işi
+    249 sn'ye çıkardı ve ilk denemede iskeleti kaybedip çöktü)."""
+    plan = notes_plan()
+    base = {"requirement": "x", "build_mode": "parca", "plan": plan,
+            "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    first = backend.run(TASK, base, FuncLLM())["files"]["backend/app.py"]
+    task = {"title": "API", "description": "REST API\nS4-07 REVISION: fix the following conflicts without "
+            "changing upstream contracts:\nbackend SQL/schema.sql column mismatch: no such column: title"}
+    llm = FuncLLM()
+    result = backend.run(task, {**base, "revision_files": {"backend/app.py": first}}, llm)
+    assert result["status"] == "done" and result["backend_style"] == "fonksiyon"
+    assert "no such column: title" in llm.prompts[1] and "Earlier version of these functions" in llm.prompts[1]
+    assert "def create_note(conn, data):" in llm.prompts[1].split("Earlier version")[1]
+    assert "# ==== FEATURES" in result["files"]["backend/app.py"]
+    # kod incelemesi geri gönderdiyse de aynı yol
+    llm = FuncLLM()
+    result = backend.run(TASK, {**base, "review": {"round": 2, "feedback": "SQL injection riski"}}, llm)
+    assert result["backend_style"] == "fonksiyon" and "SQL injection riski" in llm.prompts[0]
+
+
+def test_iskelette_bos_govde_gecersiz_json():
+    import http.client
+    plan = notes_plan()
+    code = backend.scaffold.assemble(plan["contract"], None, "\n\n\n".join(NOTE_FUNCS.values()))
+    port = backend.free_port() if hasattr(backend, "free_port") else None
+    assert backend.smoke_test(code, backend.parse_endpoints(code)) is None
+    assert "json.loads(self.rfile.read(length))" in code   # b"" -> ValueError -> 400 Invalid JSON
+    assert "test_OPTIONS_preflight" in plan["spec"]["04-testing.md"] and "http.client" in plan["spec"]["04-testing.md"]
+    assert 'b\\"not json\\"' in plan["spec"]["04-testing.md"] or 'b"not json"' in plan["spec"]["04-testing.md"]

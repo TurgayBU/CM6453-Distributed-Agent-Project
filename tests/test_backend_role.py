@@ -562,7 +562,7 @@ def test_eklenen_kayit_listede_gorunmeli():
     error = role.smoke_test(lost, role.parse_endpoints(lost))
     assert error and "listesinde yok" in error and "conn.commit()" in error
     assert role.smoke_test(GOOD_APP, role.parse_endpoints(GOOD_APP)) is None
-    assert role._sample_body(GOOD_APP, "books") == {"title": "deneme", "author": "deneme", "available": 1}
+    assert role._sample_body(GOOD_APP, "books") == {"title": "Deneme çğış", "author": "Deneme çğış", "available": 1}
 
 
 def test_silinen_kayit_listeden_kalkmali():
