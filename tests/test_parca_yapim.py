@@ -1047,7 +1047,9 @@ def test_bozuk_test_metodu_yalniz_kendisi_duzeltilir():
                                                             'return fail(404, "Bulunamadı")')
     ctx["files"]["backend/app.py"] = wrong_backend
     result = testing.run({"title": "Tests"}, ctx, MethodLLM())
-    assert result["status"] == "done" and result["failed"] == 1 and result["parts"][2]["attempts"] == 1
+    # backend canlı kontrollerden geçtiği için model önce testini düzeltmeye çağrılır; test doğruysa
+    # düzelmez ve son denemede bulgu olarak kalır (backend hatası gizlenmez)
+    assert result["status"] == "done" and result["failed"] == 1 and result["parts"][2]["attempts"] == 3
 
 
 def test_testler_arasi_bilgi_tasima_reddedilir():
@@ -1123,3 +1125,33 @@ def test_frontend_model_hep_bozuksa_varsayilan_gorunum_kalir():
     assert result["status"] == "done", result
     assert result.get("known_issues")
     assert "notes-list" in result["files"]["frontend/index.html"]
+
+
+def test_cerceve_testlerini_kod_yazar():
+    plan, ctx = notes_app_and_plan()
+    c = plan["contract"]
+    fixed = testing.test_scaffold.fixed_names(c)
+    assert {"test_H5_unknown_address", "test_OPTIONS_preflight", "test_H1_post_notes"} <= fixed
+    asked = [t["name"] for ts in testing.test_scaffold.tests_by_part(c).values() for t in ts]
+    assert not fixed & set(asked)          # modelden istenmez
+    llm = MethodLLM()
+    result = testing.run({"title": "Tests"}, ctx, llm)
+    assert result["status"] == "done" and result["failed"] == 0, result
+    assert "test_OPTIONS_preflight" not in "".join(llm.prompts).split("already exist")[0]
+    assert "def test_OPTIONS_preflight(self):" in result["files"]["testing/test_app.py"]
+
+
+def test_sabit_id_ve_yanlis_varsayim_geri_cevrilir():
+    ex = testing.test_scaffold.extract_methods
+    _m, problem = ex("def test_x(self):\n    n = self.create_note()\n    self.assertEqual(n['id'], 1)",
+                     ["test_x"], {"create_note"})
+    assert "sabit" in problem
+    # backend sağlam, model yanlış varsayımla test yazdı: hata satırıyla geri gönderilir, düzeltir
+    plan, ctx = notes_app_and_plan()
+    bad = NOTE_TESTS["test_E2_creates"].replace('self.assertIn("created_at", note)',
+                                                 'self.assertIn("updated_at", note)')
+    assert bad != NOTE_TESTS["test_E2_creates"]
+    llm = MethodLLM(bad={"test_E2_creates": bad})
+    result = testing.run({"title": "Tests"}, ctx, llm)
+    assert result["failed"] == 0, result
+    assert any("backend'e karşı geçmedi" in p and "test_E2_creates" in p for p in llm.prompts)

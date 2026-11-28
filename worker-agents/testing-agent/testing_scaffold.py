@@ -31,11 +31,73 @@ def creatable(contract: dict) -> list:
     return [e for e in contract["entities"] if e["name"] in tables]
 
 
+def _message(contract: dict, hid: str) -> str:
+    return next((e["message"] for e in contract.get("errors") or [] if e["id"] == hid), "")
+
+
+def _fixed(contract: dict) -> dict:
+    """Çerçevenin (iskeletin) davranışını sınayan testler: {ad: (endpoint ya da None, kaynak)}.
+    Bilinmeyen adres, OPTIONS ön kontrolü ve bozuk JSON'u modelin fonksiyonları değil iskelet
+    karşılar; bu testleri de kod yazar (tam deneme 111130: model 'cevap boş olur', 'Content-Length
+    başlığı olur' sanıp üç testten ikisini yanlış yazmıştı)."""
+    out = {}
+    lists = [e["path"] for e in contract.get("endpoints") or [] if "<" not in e["path"]]
+    sing = {e["name"]: e["singular"] for e in creatable(contract)}
+    for name, _part, cid, _expected in contract.get("tests") or []:
+        if name.endswith("_unknown_address"):
+            msg = _message(contract, cid)
+            out[name] = (None, f'''def {name}(self):
+    status, data = self.request("GET", "/")
+    self.assertEqual(status, 404)
+    self.assertEqual((data or {{}}).get("error"), {msg!r})
+    status, data = self.request("GET", "/api/does-not-exist")
+    self.assertEqual(status, 404)''')
+        elif name == "test_OPTIONS_preflight" and lists:
+            out[name] = (None, f'''def {name}(self):
+    status, headers = self.options({lists[0]!r})
+    self.assertEqual(status, 204)
+    headers = {{k.lower(): v for k, v in headers.items()}}
+    self.assertEqual(headers.get("access-control-allow-origin"), "*")''')
+        elif cid and cid == contract.get("json_error"):
+            ep = next((e for e in contract["endpoints"] if cid in e["errors"] and
+                       name == f"test_{cid}_{e['method'].lower()}_{e['entity']}"), None)
+            if ep is None:
+                continue
+            msg = _message(contract, cid)
+            if "<" in ep["path"]:
+                if ep["entity"] not in sing:
+                    continue
+                head = (f"    record = self.create_{sing[ep['entity']]}()\n"
+                        f"    path = {ep['path'].split('<')[0]!r} + str(record[\"id\"])\n")
+            else:
+                head = f"    path = {ep['path']!r}\n"
+            out[name] = ((ep["method"], ep["path"]), f'''def {name}(self):
+{head}    for raw in (b"not json", b""):
+        status, data = self.request_raw({ep["method"]!r}, path, raw)
+        self.assertEqual(status, 400)
+        self.assertEqual((data or {{}}).get("error"), {msg!r})''')
+    return out
+
+
+def fixed_names(contract: dict) -> set:
+    return set(_fixed(contract))
+
+
+def fixed_methods(contract: dict, available=None) -> list:
+    """Kodla yazılan testlerin kaynakları; available verilirse endpoint'i backend'de olmayanlar çıkar."""
+    return [src for ep, src in _fixed(contract).values()
+            if ep is None or available is None or tuple(ep) in available]
+
+
 def tests_by_part(contract: dict) -> dict:
-    """{P1: [{name, cid, expected}], ...}; 'all' testleri (bilinmeyen adres, OPTIONS) ilk parçaya."""
+    """{P1: [{name, cid, expected}], ...}: modelin yazacağı testler (kodla yazılanlar hariç);
+    'all' testleri ilk parçaya."""
     first = contract["parts"][0]["id"] if contract["parts"] else "P1"
+    fixed = fixed_names(contract)
     out = {}
     for name, part, cid, expected in contract.get("tests") or []:
+        if name in fixed:
+            continue
         out.setdefault(first if part == "all" else part, []).append(
             {"name": name, "cid": cid, "expected": expected})
     return out
@@ -71,8 +133,9 @@ def helper_lines(contract: dict) -> list:
     return lines
 
 
-def assemble(contract: dict, methods: list) -> str:
+def assemble(contract: dict, methods: list, available=None) -> str:
     body = "\n\n".join(textwrap.indent(textwrap.dedent(m).strip(), "    ") for m in methods if m.strip())
+    fixed = "\n\n".join(textwrap.indent(m, "    ") for m in fixed_methods(contract, available))
     helpers = "\n".join(helper_lines(contract))
     return f'''"""Tests of the {contract.get("app_name", "App")} API. The class frame and the helpers are generated
 from the contract; the test methods are written by the testing agent."""
@@ -139,6 +202,10 @@ class TestAPI(unittest.TestCase):
             conn.close()
 
 {helpers}
+    # ==== FRAMEWORK TESTS (generated: unknown address, preflight, invalid JSON) ====
+
+{fixed}
+
     # ==== TESTS (written by the testing agent) ====
 
 {body}
@@ -176,8 +243,9 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         *helpers,
         "",
         "Rules: every test creates the records it needs with the helpers and checks its own ids, never "
-        "counts; a test never calls another test_ method; compare error answers with the exact `error` "
-        "text.",
+        "counts and never fixed ids like 1 (other tests create records too); a test never calls another "
+        "test_ method; compare error answers with the exact `error` text; check only what is written "
+        "above, not headers or fields the contract does not state.",
     ]
     if done:
         lines += ["", "Tests that already exist (do not write them again): " + ", ".join(done)]
@@ -243,6 +311,16 @@ def extract_methods(raw: str, names: list, helpers=None) -> tuple:
                     and isinstance(sub.ctx, ast.Load) and sub.attr not in assigned and not _known(sub.attr, helpers):
                 return [], (f"{name} self.{sub.attr} kullanıyor ama bu yok; testler arasında bilgi taşınamaz. "
                             "Gereken kaydı bu testin içinde create_ yardımcısıyla oluştur")
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and \
+                    sub.func.attr in ("assertEqual", "assertEquals") and len(sub.args) >= 2:
+                a, b = sub.args[0], sub.args[1]
+                for x, y in ((a, b), (b, a)):
+                    if isinstance(y, ast.Constant) and type(y.value) is int and isinstance(x, ast.Subscript) \
+                            and isinstance(x.slice, ast.Constant) and str(x.slice.value).endswith("id"):
+                        return [], (f"{name} id'yi sabit bir sayıyla ({y.value}) karşılaştırıyor; başka "
+                                    "testler de kayıt oluşturduğu için id bilinemez. create_ yardımcısının "
+                                    "döndürdüğü kaydın id'siyle karşılaştır")
         start = node.lineno - 1 - len(node.decorator_list)
         out.append(textwrap.dedent("\n".join(lines[start:node.end_lineno])))
     return out, None

@@ -72,6 +72,19 @@ def parse_unittest_output(output: str) -> dict:
     }
 
 
+def failure_lines(output: str) -> dict:
+    """{"TestAPI.test_x": "AssertionError: 3 != 1", ...}: her geçmeyen testin son hata satırı."""
+    out = {}
+    for block in re.split(r"^={50,}$", output or "", flags=re.M)[1:]:
+        head = _NAME_RE.search(block)
+        if not head:
+            continue
+        errors = [ln.strip() for ln in block.splitlines()
+                  if re.match(r"^[A-Za-z_][\w.]*(Error|Exception)\b", ln.strip())]
+        out.setdefault(_test_name(head.group(2), head.group(3)), (errors[-1] if errors else "")[:300])
+    return out
+
+
 def _last_line(text: str) -> str:
     lines = [ln.strip() for ln in (text or "").strip().splitlines() if ln.strip()]
     return lines[-1] if lines else ""
@@ -193,6 +206,7 @@ def run_unittest(test_code: str, app_code: str, timeout: float = 30) -> dict:
     kind = classify(output, proc.returncode, report)
     report["failure_kind"] = kind
     report["error"] = ""
+    report["failure_lines"] = failure_lines(output) if report.get("failed") else {}
     if kind == TEST_FILE_BROKEN:
         report["error"] = broken_reason(output, proc.returncode, report)
         # Yüklenemeyen modül unittest'te sahte bir "_FailedTest" olarak sayılır; bu sayılar
