@@ -423,7 +423,8 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
             except Exception as exc:  # Ollama kapalı / zaman aşımı
                 error = f"LLM çağrısı başarısız: {exc}"
                 break
-            new, problem = test_scaffold.extract_methods(raw, names)
+            new, problem = test_scaffold.extract_methods(
+                raw, names, {f"create_{e['singular']}" for e in test_scaffold.creatable(contract)})
             if problem is None:
                 candidate = test_scaffold.assemble(contract, methods + new)
                 check = validate(candidate, context)

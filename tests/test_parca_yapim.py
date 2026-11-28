@@ -1048,3 +1048,19 @@ def test_bozuk_test_metodu_yalniz_kendisi_duzeltilir():
     ctx["files"]["backend/app.py"] = wrong_backend
     result = testing.run({"title": "Tests"}, ctx, MethodLLM())
     assert result["status"] == "done" and result["failed"] == 1 and result["parts"][2]["attempts"] == 1
+
+
+def test_testler_arasi_bilgi_tasima_reddedilir():
+    """Tam deneme 20261128-102737: model ilk turda self.last_created_id kullandı; 5 test düştü,
+    integration testleri geri gönderdi. Artık testing adımında yakalanır."""
+    plan, ctx = notes_app_and_plan()
+    bad = NOTE_TESTS["test_E2_creates"].replace('note = self.create_note(content="süt al")',
+                                                'note = self.request("GET", f"/api/notes/{self.last_created_id}")[1]')
+    llm = MethodLLM(bad={"test_E2_creates": bad})
+    result = testing.run({"title": "Tests"}, ctx, llm)
+    assert result["parts"][1]["attempts"] == 2 and result["passed"] == 10, result
+    assert "self.last_created_id kullanıyor" in llm.prompts[2]
+    ok, problem = testing.test_scaffold.extract_methods(
+        "def test_x(self):\n    self.note = self.create_note()\n    self.assertTrue(self.note)", ["test_x"],
+        {"create_note"})
+    assert problem is None   # kendi içinde atanan özellik serbest
