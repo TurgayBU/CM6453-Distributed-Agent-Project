@@ -1497,22 +1497,26 @@ def test_sayfa_bagli_kaydin_adini_ve_duz_tarihi_gosterir():
     assert "refName('books', loan.book_id)" in prompt
 
 
-def test_baska_tablonun_alintisi_kanit_sayilmaz():
+def test_kaynak_adi_ortak_kelimeyle_baslasa_da_tablo_dusmez():
+    """Tam deneme 20261129-122423: kaynaklar "Kütüphane kitapları/üyeleri" gibi yazılınca #87'deki
+    "başka tablonun alıntısı" denetimi kitap ve üye işlemlerini düşürdü. Denetim kaldırıldı:
+    ara sıra fazladan bir işlem (zararsız) tabloların düşmesinden (uygulama kullanılamaz) iyidir."""
     r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
     analysis = json.dumps({"app_name": "Library", "entities": [
-        {"name": "books", "singular": "book", "source": "kitap", "fields": [{"name": "title", "type": "TEXT"}]},
-        {"name": "members", "singular": "member", "source": "üye", "fields": [{"name": "name", "type": "TEXT"}]},
+        {"name": "books", "singular": "book", "source": "Kütüphane kitapları", "fields": [{"name": "title", "type": "TEXT"}]},
+        {"name": "members", "singular": "member", "source": "Kütüphane üyeleri", "fields": [{"name": "name", "type": "TEXT"}]},
         {"name": "loans", "singular": "loan", "source": "kitap ödünç",
          "fields": [{"name": "book_id", "type": "INTEGER"}, {"name": "member_id", "type": "INTEGER"}]}],
         "operations": [
+            {"entity": "books", "action": "create", "source": "kitap ekle"},
             {"entity": "books", "action": "delete", "source": "kitap ekle, listele, sil"},
-            {"entity": "members", "action": "delete", "source": "kitap ekle, listele, sil"},   # 113519
+            {"entity": "members", "action": "create", "source": "üye ekle"},
             {"entity": "loans", "action": "create", "source": "kitap ödünç ver"},
             {"entity": "loans", "action": "update", "source": "iade al"}],
         "rules": []})
     ops = {(o["entity"], o["action"]) for o in build_plan.parse_analysis(analysis, r)["operations"]}
-    assert ("members", "delete") not in ops
-    assert {("books", "delete"), ("loans", "create"), ("loans", "update")} <= ops
+    assert {("books", "create"), ("books", "delete"), ("members", "create"), ("loans", "create"),
+            ("loans", "update")} <= ops, ops
 
 
 def test_canli_deneme_sozlesme_turu_ve_var_olani_silerken_404():
