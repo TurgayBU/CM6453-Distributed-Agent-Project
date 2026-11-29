@@ -69,7 +69,11 @@ def function_specs(contract: dict) -> list:
                             f"render{c}({ent['singular']}) -> Node: the body of one {ent['singular']} card in the list.",
                             f"{ent['singular']} has: id, {fields}, created_at (text 'YYYY-MM-DD HH:MM:SS').",
                             "Show the most important field as the title (el('h3', ...)), the others below; show "
-                            "created_at with formatDate(). Return one element, e.g. el('div', {}, ...)."]})
+                            "created_at with formatDate(). Return one element, e.g. el('div', {}, ...)."] +
+                            ([("Linked records: show their names, not ids: " + ", ".join(
+                                f"refName('{f['references']}', {ent['singular']}.{f['name']})"
+                                for f in ent["fields"] if f.get("references")) + ".")]
+                             if any(f.get("references") for f in ent["fields"]) else [])})
         elif ep["action"] == "create":
             checks = []
             for h in ep["errors"]:
@@ -220,7 +224,9 @@ def _entity_js(ent: dict, contract: dict) -> str:
     const list = document.getElementById("{n}-list");
     list.replaceChildren();
     for (const item of items) {{
-      const body = call("render{cs}", [item], () => el("div", {{}}, el("pre", {{text: JSON.stringify(item, null, 1)}})));
+      const body = call("render{cs}", [item], () => el("div", {{}}, ...Object.entries(item).filter(([k]) => k !== "id").map(
+        ([k, v]) => el("p", {{class: "meta", text: k.replace(/_id$/, "").replace(/_/g, " ") + ": " +
+          (REF_FIELDS["{ent['name']}"]?.[k] ? refName(REF_FIELDS["{ent['name']}"][k], v) : (/date|_at$/.test(k) ? formatDate(v) : v))}}))));
       body.classList.add("body");
       const actions = el("div", {{class: "actions"}});
 {chr(10).join(actions)}
@@ -228,6 +234,7 @@ def _entity_js(ent: dict, contract: dict) -> str:
     }}
     document.getElementById("{n}-count").textContent = items.length;
     document.getElementById("{n}-empty").hidden = items.length > 0;
+    LOADED["{ent['name']}"] = items;
     refreshChoices("{ent['name']}", items);
   }} catch (err) {{
     showError(err.message === "Failed to fetch" ? "Cannot reach the server" : err.message);
@@ -286,7 +293,9 @@ def _entity_js(ent: dict, contract: dict) -> str:
 
 
 def assemble(contract: dict, functions: str = "") -> str:
-    app = contract.get("app_name") or "App"
+    app = str(contract.get("app_name") or "App").replace("_", " ").strip() or "App"
+    if app == app.lower():
+        app = app.title()   # "library_manager" → "Library Manager"
     entities = [e for e in contract["entities"] if _actions(contract, e["name"])]
     loads = [f"load{camel(e['name'])}" for e in entities if "list" in _actions(contract, e["name"])]
     refs = {}
@@ -297,6 +306,11 @@ def assemble(contract: dict, functions: str = "") -> str:
                 text = next((x["name"] for x in (target or {}).get("fields", []) if x["type"] == "TEXT"), "id")
                 refs.setdefault(f["references"], []).append({"select": f"{kebab(e['singular'])}-{kebab(f['name'])}",
                                                             "show": text})
+    names = {e["name"]: next((x["name"] for x in e["fields"] if x["type"] == "TEXT" and not x.get("references")),
+                             "id") for e in contract["entities"]}
+    ref_fields = {e["name"]: {f["name"]: f["references"] for f in e["fields"] if f.get("references")}
+                  for e in entities}
+    later = {f"load{camel(e['name'])}" for e in entities if ref_fields.get(e["name"])}
     body = "\n".join(_entity_html(e, contract) for e in entities)
     entity_js = "\n\n".join(_entity_js(e, contract) for e in entities)
     css = CSS % {"hue": hue(app)}
@@ -322,6 +336,9 @@ def assemble(contract: dict, functions: str = "") -> str:
 <script>
 const API_BASE = "{API_BASE}";
 const REFERENCES = {json.dumps(refs)};
+const NAMES = {json.dumps(names)};
+const REF_FIELDS = {json.dumps(ref_fields)};
+const LOADED = {{}};
 
 async function api(method, path, body) {{
   const res = await fetch(API_BASE + path, {{
@@ -352,8 +369,17 @@ function el(tag, props = {{}}, ...children) {{
 
 function formatDate(value) {{
   if (!value) return "";
-  const d = new Date(String(value).replace(" ", "T") + (String(value).length === 19 ? "Z" : ""));
-  return isNaN(d) ? String(value) : d.toLocaleString();
+  const text = String(value);
+  const day = text.match(/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}})$/);   // yalnızca tarih: saat dilimiyle kaymasın
+  if (day) return new Date(+day[1], +day[2] - 1, +day[3]).toLocaleDateString();
+  const d = new Date(text.replace(" ", "T") + (text.length === 19 ? "Z" : ""));
+  return isNaN(d) ? text : d.toLocaleString();
+}}
+
+function refName(table, id) {{
+  const item = (LOADED[table] || []).find((x) => String(x.id) === String(id));
+  const show = NAMES[table];
+  return item ? String(item[show] ?? ("#" + item.id)) : (id == null ? "" : "#" + id);
 }}
 
 function call(name, args, fallback) {{
@@ -394,7 +420,10 @@ function refreshChoices(table, items) {{
   }}
 }}
 
-async function reloadAll() {{ await Promise.all([{", ".join(f"{fn}()" for fn in loads)}]); }}
+async function reloadAll() {{
+  await Promise.all([{", ".join(f"{fn}()" for fn in loads if fn not in later)}]);   // bağlanılan tablolar önce
+  await Promise.all([{", ".join(f"{fn}()" for fn in loads if fn in later)}]);       // refName için
+}}
 
 {entity_js}
 
@@ -508,6 +537,7 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         "children are elements or strings. Example: el('div', {}, el('h3', {text: note.title}), "
         "el('p', {class: 'meta', text: formatDate(note.created_at)}))",
         "- formatDate(text) -> readable local date",
+        "- refName(table, id) -> the readable name of a linked record (for *_id fields)",
         "Rules: build elements only with el(...) (never innerHTML); no fetch/api calls; no alert().",
     ]
     if before:
