@@ -1495,3 +1495,32 @@ def test_sayfa_bagli_kaydin_adini_ve_duz_tarihi_gosterir():
                                                             if any(e["entity"] == "loans" and e["action"] == "list"
                                                                    for e in c["endpoints"] if e["part"] == p["id"])), [])
     assert "refName('books', loan.book_id)" in prompt
+
+
+def test_baska_tablonun_alintisi_kanit_sayilmaz():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    analysis = json.dumps({"app_name": "Library", "entities": [
+        {"name": "books", "singular": "book", "source": "kitap", "fields": [{"name": "title", "type": "TEXT"}]},
+        {"name": "members", "singular": "member", "source": "üye", "fields": [{"name": "name", "type": "TEXT"}]},
+        {"name": "loans", "singular": "loan", "source": "kitap ödünç",
+         "fields": [{"name": "book_id", "type": "INTEGER"}, {"name": "member_id", "type": "INTEGER"}]}],
+        "operations": [
+            {"entity": "books", "action": "delete", "source": "kitap ekle, listele, sil"},
+            {"entity": "members", "action": "delete", "source": "kitap ekle, listele, sil"},   # 113519
+            {"entity": "loans", "action": "create", "source": "kitap ödünç ver"},
+            {"entity": "loans", "action": "update", "source": "iade al"}],
+        "rules": []})
+    ops = {(o["entity"], o["action"]) for o in build_plan.parse_analysis(analysis, r)["operations"]}
+    assert ("members", "delete") not in ops
+    assert {("books", "delete"), ("loans", "create"), ("loans", "update")} <= ops
+
+
+def test_canli_deneme_sozlesme_turu_ve_var_olani_silerken_404():
+    c = notes_plan()["contract"]
+    code = backend.scaffold.assemble(c, None, "\n\n\n".join(NOTE_FUNCS.values()))
+    assert "FIELD_TYPES = {" in code
+    wrong = NOTE_FUNCS["delete_note"].replace('cur = conn.execute("DELETE FROM notes WHERE id = ?", (id,))\n    if cur.rowcount == 0:',
+                                              'conn.execute("DELETE FROM notes WHERE id = ?", (id,))\n    if not conn.execute("SELECT 1 FROM notes WHERE id = ?", (id,)).fetchone():')
+    assert wrong != NOTE_FUNCS["delete_note"]
+    code = backend.scaffold.assemble(c, None, "\n\n\n".join({**NOTE_FUNCS, "delete_note": wrong}.values()))
+    assert "VAR OLAN" in backend.smoke_test(code, backend.parse_endpoints(code))

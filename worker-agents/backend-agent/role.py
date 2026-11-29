@@ -469,6 +469,13 @@ def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional
                   r"[\"`\]]?\s*\((.*?)\)\s*;", code, flags=re.I | re.S)
     if not m:
         return None
+    declared = {}
+    t = re.search(r"^FIELD_TYPES = (\{.*\})$", code, flags=re.M)
+    if t:   # iskeletin yazdığı sözleşme türleri (tam deneme 113519: tablo "return_date TEXT", sözleşme
+        try:  # DATETIME; tarihsiz saat gönderildi ve doğru backend 3 kez reddedildi)
+            declared = (json.loads(t.group(1)) or {}).get(table) or {}
+        except ValueError:
+            declared = {}
     body, items, depth, cur = {}, [], 0, ""
     for ch in m.group(1):  # üst düzey virgüllerden böl (CHECK (...) içindekiler hariç)
         depth += (ch == "(") - (ch == ")")
@@ -483,6 +490,7 @@ def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional
         if len(parts) < 2 or parts[0].upper() in ("FOREIGN", "PRIMARY", "UNIQUE", "CHECK", "CONSTRAINT"):
             continue
         name, kind = parts[0].strip('"`[]'), parts[1].upper().split("(")[0]
+        kind = str(declared.get(name) or kind).upper()
         if name.lower() in ("id", "created_at", "updated_at") or "PRIMARY" in line.upper():
             continue
         if name.lower().endswith("_id"):
@@ -601,6 +609,9 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
         if deletes and isinstance(new_id, int):
             gone = _request(port, "DELETE", f"{path}/{new_id}")
             final = _request(port, "GET", path)
+            if gone and gone[0] == 404:   # tam deneme 113519: önce silip sonra sayıyor, var olanda 404
+                return (f"DELETE {path}/<id> VAR OLAN bir kayıtta 404 döndü: kayıt var mı diye silmeden ÖNCE bak "
+                        "ya da cur = conn.execute(\"DELETE ...\"); if cur.rowcount == 0: return fail(404, ...)")
             if gone and gone[0] >= 500:   # tam deneme 192241: conn.rowcount, her silme 500
                 return (f"DELETE {path}/<id> var olan bir kayıtta {gone[0]} döndü{_detail(gone)}: "
                         f"{_advice(_detail(gone))}")
