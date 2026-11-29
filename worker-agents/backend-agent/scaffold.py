@@ -260,6 +260,8 @@ def assemble(contract: dict, upto: Optional[str], functions: str) -> str:
                         f'{"<id>" in s["endpoint"]["path"]}, "{s["endpoint"]["action"]}", "{s["name"]}")'
                         for s in specs)
     msg = {e["id"]: e["message"] for e in contract["errors"]}
+    # sözleşmedeki alan türleri: tablo "return_date TEXT" yazsa da canlı deneme doğru biçimle denesin
+    field_types = {e["name"]: {f["name"]: f["type"] for f in e["fields"]} for e in contract["entities"]}
     messages = {"json": msg.get(contract.get("json_error"), "Invalid JSON"),
                 "unknown": msg.get(contract.get("unknown_error"), "Not found"),
                 "server": msg.get(contract.get("server_error"), "Server error"),
@@ -281,6 +283,7 @@ ENDPOINTS = [
 ]
 
 MESSAGES = {json.dumps(messages, ensure_ascii=False)}
+FIELD_TYPES = {json.dumps(field_types, ensure_ascii=False)}
 
 
 def db():

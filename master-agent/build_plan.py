@@ -367,6 +367,23 @@ def quoted(quote, requirement: str) -> bool:
                    for j in range(len(q))) for i in range(len(r) - len(q) + 1))
 
 
+def _first_noun(source) -> str:
+    verbs = [k for ks in ACTION_WORDS.values() for k in ks if k not in NOUN_ACTIONS]
+    nouns = [w for w in _words(source) if not any(w.startswith(v) for v in verbs)]
+    return nouns[0] if nouns else ""
+
+
+def about_other_table(quote: str, own: str, others: list) -> bool:
+    """Alıntı başka bir tablonun adını içerip bu tablonunkini içermiyor mu? Tam deneme 113519:
+    "üye sil" için kanıt olarak "kitap ekle, listele, sil" alıntılandı. Adsız alıntı ("iade al")
+    serbest: hangi tabloya ait olduğuna model karar verir."""
+    words = _words(quote)
+    mine = _first_noun(own)
+    if mine and any(_same(w, mine) for w in words):
+        return False
+    return any(n and any(_same(w, n) for w in words) for n in (_first_noun(o) for o in others) if n != mine)
+
+
 def requested(requirement: str, action: str, quote: str = "") -> bool:
     """İşlem gereksinimde isteniyor mu? Liste her zaman (kayıtlar görülsün).
     Kararı model verir: her işlem için gereksinimden kanıtını alıntılar ("iade al"). Kod yalnızca
@@ -424,6 +441,9 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
         if requirement and not requested(requirement, action, str(op.get("source") or "")):
+            continue
+        if requirement and op.get("source") and about_other_table(
+                str(op.get("source")), sources.get(entity, ""), [v for k, v in sources.items() if k != entity]):
             continue
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
@@ -599,7 +619,10 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Opt
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
         if entity in analysis["entities"] and action in ACTIONS and (entity, action) not in have \
-                and requested(requirement, action, str(op.get("source") or "")):
+                and requested(requirement, action, str(op.get("source") or "")) \
+                and not (op.get("source") and about_other_table(
+                    str(op.get("source")), (analysis.get("sources") or {}).get(entity, ""),
+                    [v for k, v in (analysis.get("sources") or {}).items() if k != entity])):
             have.add((entity, action))
             title = " ".join(str(op.get("title") or "").split())[:80] or f"{entity} {ACTION_LABEL[action]}"
             analysis["operations"].append({"entity": entity, "action": action, "title": title})
