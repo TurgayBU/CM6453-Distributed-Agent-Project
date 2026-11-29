@@ -1481,3 +1481,17 @@ def test_ekleme_yoksa_form_yalniz_duzenlemede_gorunur():
     assert '<form id="loan-form" class="card" novalidate hidden>' in page
     assert 'id="loan-submit" class="primary" type="submit">Save' in page
     assert '<form id="book-form" class="card" novalidate>' in page and "[hidden] { display: none !important; }" in page
+
+
+def test_sayfa_bagli_kaydin_adini_ve_duz_tarihi_gosterir():
+    c = {**library_plan()["contract"], "app_name": "library_manager"}
+    page = frontend.frontend_scaffold.assemble(c, "")
+    assert "<h1>Library Manager</h1>" in page
+    assert "function refName(table, id)" in page and '"loans": {"book_id": "books", "member_id": "members"}' in page
+    assert r"/^(\d{4})-(\d{2})-(\d{2})$/" in page                  # yalnızca tarih saat dilimiyle kaymaz
+    # ödünç kartı, kitap ve üye yüklendikten sonra çizilir (refName adları bulsun)
+    assert page.index("await Promise.all([loadBooks(), loadMembers()]);") < page.index("await Promise.all([loadLoans()]);")
+    prompt = frontend.frontend_scaffold.prompt_part(c, next(p["id"] for p in c["parts"]
+                                                            if any(e["entity"] == "loans" and e["action"] == "list"
+                                                                   for e in c["endpoints"] if e["part"] == p["id"])), [])
+    assert "refName('books', loan.book_id)" in prompt
