@@ -275,7 +275,9 @@ def analysis_prompt(requirement: str) -> str:
         "requirement it comes from, copied exactly as written there. fields: the columns "
         f"(without id and created_at); type is one of {', '.join(FIELD_TYPES)}; required: true if "
         "a record makes no sense without it; max_length for TEXT. A link to another table is a "
-        "field named <singular>_id with type INTEGER.",
+        "field named <singular>_id with type INTEGER. A record that connects other records (a "
+        "booking connects a customer and a room, a loan connects an item and a person) MUST have "
+        "one <singular>_id field for each table it connects.",
         "3. operations: what the users of THIS requirement must be able to do, each written as "
         f"ONE action on an entity: {', '.join(ACTIONS)}. A domain action becomes one of these "
         "(borrowing = create on the loans table, returning = update on it, cancelling an "
@@ -357,14 +359,24 @@ def _noun_in_requirement(source, requirement: str) -> bool:
 
 
 def quoted(quote, requirement: str) -> bool:
-    """Alıntı gereksinimde art arda geçiyor mu (Türkçe ekler için kelime başı 4 harf yeter)?
-    "üye sil" alıntısı, "üye" ve "sil" ayrı yerlerde geçse de kabul edilmez."""
+    """Alıntının kelimeleri gereksinimin AYNI cümle parçasında, bu sırayla geçiyor mu (aradaki
+    kelimeler atlanabilir; Türkçe ekler için kelime başı 4 harf yeter)? Tam deneme 125321: model
+    "kitap ekle, listele, sil" için "kitap sil" yazdı (doğru), bitişik arayan denetim reddetti.
+    "üye sil" ise reddedilir: üye cümlesinde "sil" yok."""
     q = re.findall(r"[a-zçğıöşü0-9]+", str(quote or "").lower())
-    r = re.findall(r"[a-zçğıöşü0-9]+", str(requirement or "").lower())
     if not q or "<" in str(quote):
         return False
-    return any(all(_same(q[j], r[i + j]) if len(q[j]) >= 3 and len(r[i + j]) >= 3 else q[j] == r[i + j]
-                   for j in range(len(q))) for i in range(len(r) - len(q) + 1))
+
+    def same(a, b):
+        return _same(a, b) if len(a) >= 3 and len(b) >= 3 else a == b
+    for clause in re.split(r"[;.\n]+", str(requirement or "").lower()):
+        words, i = re.findall(r"[a-zçğıöşü0-9]+", clause), 0
+        for w in words:
+            if i < len(q) and same(q[i], w):
+                i += 1
+        if i == len(q):
+            return True
+    return False
 
 
 def requested(requirement: str, action: str, quote: str = "") -> bool:

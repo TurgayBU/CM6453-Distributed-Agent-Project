@@ -1008,6 +1008,43 @@ def _previous_functions(app: str, names: list) -> str:
                        if isinstance(n, ast.FunctionDef) and n.name in names)
 
 
+_TESTING = None
+
+
+def _testing_role():
+    global _TESTING
+    if _TESTING is None:
+        import importlib.util as ilu
+        spec = ilu.spec_from_file_location("testing_role_for_backend",
+                                           Path(__file__).resolve().parent.parent / "testing-agent" / "role.py")
+        mod = ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _TESTING = mod
+    return _TESTING
+
+
+def _contract_test_failures(contract: dict, part_id: str, app_code: str) -> dict:
+    """Bu parçanın endpoint'lerine ait sözleşme testlerinden geçmeyenler: {test: hata satırı}."""
+    try:
+        t = _testing_role()
+        ts = t.test_scaffold
+        ctx = {"files": {OUTPUT_FILE: app_code}}
+        have = set(t._backend_endpoint_keys(ctx))
+        c = {**contract, "endpoints": [e for e in contract["endpoints"] if (e["method"], e["path"]) in have]}
+        mine = {(e["method"], e["path"]) for e in c["endpoints"] if e["part"] == part_id}
+        owners = {name: ep for name, (ep, _src) in ts._fixed(c).items()}
+        check = t.validate(ts.assemble(c, [], have), ctx)
+        lines = check.details.get("failure_lines") or {}
+        out = {}
+        for full in check.details.get("failing_tests") or []:
+            name = full.split(".")[-1]
+            if owners.get(name) and tuple(owners[name]) in mine:
+                out[name] = (lines.get(full) or lines.get(name) or "başarısız")[:300]
+        return out
+    except Exception:  # noqa: BLE001 — test altyapısı sorunu parçayı düşürmesin
+        return {}
+
+
 def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per_part: int = 3,
                   on_attempt: Optional[Any] = None, feedback: str = "", previous_app: str = "") -> dict:
     """Fonksiyon fonksiyon yazım (Sprint 5): iskeleti (sunucu, yönlendirme, JSON, CORS, 404,
@@ -1056,6 +1093,24 @@ def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per
                 candidate = scaffold.assemble(contract, part["id"], "\n\n\n".join(done_code + [funcs]))
                 check = validate(candidate, context)
                 problem = None if check.ok else check.reason
+            if problem is None:
+                # Sözleşme testleri (kodla üretilir) bu parçanın endpoint'lerine karşı: geçersiz
+                # veride 500, var olanda 404 gibi hatalar parça yazılırken düzeltilsin (tam deneme
+                # 125321: geçersiz tarihte 500, ancak backend bittikten sonra testlerde görüldü).
+                # Son denemede geçmeyen test parçayı düşürmez; bulgu olarak testing'e kalır.
+                failing = _contract_test_failures(contract, part["id"], candidate)
+                if failing and attempt < tries_per_part:
+                    shown = list(failing.items())[:3]
+                    problem = ("sözleşme testleri geçmedi (" + str(len(failing)) + "): " +
+                               "; ".join(f"{n}: {why[:220]}" for n, why in shown) +
+                               ". Belgelerdeki hata durumlarını tam uygula: geçersiz veride çökme (500) değil "
+                               "400 ve belgedeki mesaj; olmayan kayıtta 404" +
+                               ("; tarih/sayı dönüştürmeyi try/except ValueError içine al ve hatada "
+                                "return fail(400, <belgedeki mesaj>) yaz" if any("ValueError" in w for w in failing.values())
+                                else ""))
+                elif failing:
+                    known.append(f"{part['no']}. parça ({part['name']}): {len(failing)} sözleşme testi geçmiyor "
+                                 f"({', '.join(failing)})")
             if problem is None:
                 done_code.append(funcs)
                 done_names += names
