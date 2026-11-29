@@ -1528,3 +1528,37 @@ def test_canli_deneme_sozlesme_turu_ve_var_olani_silerken_404():
     assert wrong != NOTE_FUNCS["delete_note"]
     code = backend.scaffold.assemble(c, None, "\n\n\n".join({**NOTE_FUNCS, "delete_note": wrong}.values()))
     assert "VAR OLAN" in backend.smoke_test(code, backend.parse_endpoints(code))
+
+
+def test_backend_parcasi_sozlesme_testleriyle_duzeltilir():
+    """Uzunluk denetimi unutulmuş ekleme: canlı deneme geçer, sözleşme testi (H3) geçmez; model
+    test adıyla ve hata satırıyla geri çağrılır, ikinci cevapta düzeltir."""
+    plan = notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    no_limit = NOTE_FUNCS["create_note"].replace(
+        '    if len(content) > 1000:\n        return fail(400, "Content must be at most 1000 characters")\n', "")
+    assert no_limit != NOTE_FUNCS["create_note"]
+    llm = FuncLLM(bad={"create_note": no_limit})
+    result = backend.run(TASK, ctx, llm)
+    assert result["status"] == "done", result
+    assert any("sözleşme testleri geçmedi" in p and "test_H3_post_notes" in p for p in llm.prompts), llm.prompts[-1][-600:]
+    assert "at most 1000 characters" in result["files"]["backend/app.py"]
+    # model düzeltmezse parça düşmez, bulgu olarak kalır
+    llm = FuncLLM(bad={"create_note": no_limit})
+    llm.bad = {"create_note": no_limit}
+
+    class Stubborn(FuncLLM):
+        def generate(self, prompt, json_mode=True):
+            self.bad = {"create_note": no_limit}
+            return super().generate(prompt, json_mode)
+    result = backend.run(TASK, ctx, Stubborn())
+    assert result["status"] == "done" and any("sözleşme testi geçmiyor" in k for k in result.get("known_issues", []))
+
+
+def test_alinti_ayni_cumle_parcasinda_sirayla():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    assert build_plan.quoted("kitap sil", r)          # tam deneme 125321: model kısalttı, doğru
+    assert not build_plan.quoted("üye sil", r)        # üye cümlesinde "sil" yok
+    assert not build_plan.quoted("sil kitap", r)
+    assert "MUST have one <singular>_id field for each table it connects" in build_plan.analysis_prompt(r)
