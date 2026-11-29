@@ -363,8 +363,17 @@ def quoted(quote, requirement: str) -> bool:
     kelimeler atlanabilir; Türkçe ekler için kelime başı 4 harf yeter)? Tam deneme 125321: model
     "kitap ekle, listele, sil" için "kitap sil" yazdı (doğru), bitişik arayan denetim reddetti.
     "üye sil" ise reddedilir: üye cümlesinde "sil" yok."""
+    if not str(quote or "").strip() or "<" in str(quote):
+        return False
+    # Model kanıtı parçalayabilir: "kitap ... sil", "kitap ödünç ver ... üye ekle" (tam deneme
+    # 140615: ikincisi iki cümleden birleştirildi, reddedilince "ödünç ver" plandan düştü).
+    # Parçalardan biri gerçekten yazıyorsa yeter: istenen özelliğin kaybı, fazladan bir
+    # özellikten çok daha kötü. Tamamen uydurulmuş kanıt ("üye sil") yine reddedilir.
+    pieces = [x for x in re.split(r"\.\.\.|…|;", str(quote)) if x.strip()]
+    if len(pieces) > 1:
+        return any(quoted(x, requirement) for x in pieces)
     q = re.findall(r"[a-zçğıöşü0-9]+", str(quote or "").lower())
-    if not q or "<" in str(quote):
+    if not q:
         return False
 
     def same(a, b):

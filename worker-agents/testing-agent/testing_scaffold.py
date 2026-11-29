@@ -217,8 +217,9 @@ def _error_test(name: str, ep: dict, err: dict, sing: str, can_create: bool) -> 
     msg, status = err["message"], err["status"]
     head = f"def {name}(self):\n"
     if err["check"] == "not_found":
-        body = f", self.valid_{sing}()" if method in ("PUT", "PATCH") and can_create else \
-            (", {}" if method in ("PUT", "PATCH") else "")
+        if method in ("PUT", "PATCH") and not can_create:
+            return None   # geçerli gövde kurulamaz; boş gövdeye backend önce 400 der (tam deneme 140615)
+        body = f", self.valid_{sing}()" if method in ("PUT", "PATCH") else ""
         return head + (f'    for bad in ("999999", "abc"):\n'
                        f'        status, data = self.request("{method}", "{base}/" + bad{body})\n'
                        "        self.assertEqual(status, 404)\n"

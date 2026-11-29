@@ -1562,3 +1562,37 @@ def test_alinti_ayni_cumle_parcasinda_sirayla():
     assert not build_plan.quoted("üye sil", r)        # üye cümlesinde "sil" yok
     assert not build_plan.quoted("sil kitap", r)
     assert "MUST have one <singular>_id field for each table it connects" in build_plan.analysis_prompt(r)
+
+
+def test_tam_deneme_140615_analizi_odunc_vermeyi_kaybetmez():
+    """Modelin gerçek cevabı: işlemler doğru, ama kanıtlar parçalı ("kitap ödünç ver ... üye ekle")."""
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    analysis = json.dumps({"app_name": "Library", "entities": [
+        {"name": "books", "singular": "book", "source": "kitap ekle, listele, sil; kitap ödünç ver, iade al",
+         "fields": [{"name": "title", "type": "TEXT", "required": True}]},
+        {"name": "users", "singular": "user", "source": "üye ekle, listele", "fields": [{"name": "name", "type": "TEXT"}]},
+        {"name": "loans", "singular": "loan", "source": "kitap ödünç ver, iade al",
+         "fields": [{"name": "book_id", "type": "INTEGER"}, {"name": "user_id", "type": "INTEGER"}]}],
+        "operations": [
+            {"entity": "books", "action": "list", "source": "kitap ekle, listele"},
+            {"entity": "books", "action": "create", "source": "kitap ekle"},
+            {"entity": "books", "action": "delete", "source": "kitap ... sil"},
+            {"entity": "users", "action": "list", "source": "üye ekle, listele"},
+            {"entity": "users", "action": "create", "source": "üye ekle"},
+            {"entity": "loans", "action": "create", "source": "kitap ödünç ver ... üye ekle"},
+            {"entity": "loans", "action": "update", "source": "kitap ... iade al"}],
+        "rules": []})
+    ops = {(o["entity"], o["action"]) for o in build_plan.parse_analysis(analysis, r)["operations"]}
+    assert {("books", "create"), ("books", "delete"), ("users", "create"), ("loans", "create"),
+            ("loans", "update")} <= ops, ops
+    assert not build_plan.requested(r, "delete", "üye sil")
+
+
+def test_kayit_kurulamayan_tablonun_put_404_testi_yazilmaz():
+    c = library_plan()["contract"]
+    c2 = {**c, "endpoints": [e for e in c["endpoints"] if not (e["entity"] == "loans" and e["action"] == "create")]}
+    ts = testing.test_scaffold
+    put404 = [n for n, _p, cid, _e in c2["tests"] if any(
+        x["id"] == cid and x.get("check") == "not_found" for x in c2["errors"]) and "_put_" in n]
+    assert put404 and not set(put404) & set(ts.fixed_names(c2))
+    assert set(put404) <= set(ts.unwritable_tests(c2))
