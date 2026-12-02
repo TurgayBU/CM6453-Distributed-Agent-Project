@@ -585,3 +585,28 @@ def test_silinen_kayit_listeden_kalkmali():
     fixed = broken.replace('cur = connect().execute("DELETE FROM books WHERE id = ?", (int(parts[2]),))\n        connect().commit()',
                            'conn = connect()\n        conn.execute("DELETE FROM books WHERE id = ?", (int(parts[2]),))\n        conn.commit()')
     assert role.smoke_test(fixed, role.parse_endpoints(fixed)) is None
+
+
+# ---------------------------------------------------------------- canlı deneme: bağlantılı kayıt
+def test_roundtrip_reference_record_does_not_collide_with_unique_fields():
+    """İnceleme demosu (20261202): kod incelemesinin istediği hata yönetimini ekleyen backend,
+    UNIQUE e-posta ihlalinde düzgünce 400 döndürüyordu. Canlı deneme ödünç kaydı için önce
+    deneme@example.com ile bir üye ekleyip sonra üye eklemeyi AYNI e-postayla deniyordu: doğru
+    kod "geçerli veriyi reddediyor" diye 3 kez geri çevrildi, hata yönetimi olmayan eski kod ise
+    (çakışmada çöküp cevap vermediği için) geçiyordu. Bağlantı için eklenen kayıt farklı değerler
+    kullanır."""
+    code = (ROOT / "worker-agents" / "frontend-agent" / "examples" / "library_app.py").read_text(
+        encoding="utf-8")
+    code = code.replace("    def do_POST(self):\n", '''    def do_POST(self):
+        try:
+            return self._post()
+        except sqlite3.IntegrityError as exc:
+            return self.send_json(400, {"error": str(exc)})
+
+    def _post(self):
+''', 1)
+    assert "IntegrityError" in code
+    assert role.smoke_test(code, role.parse_endpoints(code)) is None
+    first = role._sample_body(code, "members")
+    assert role._sample_body(code, "members", variant=1) != first
+    assert role._sample_body(code, "members", variant=1)["email"] == "deneme1@example.com"
