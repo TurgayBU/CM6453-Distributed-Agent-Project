@@ -32,7 +32,8 @@ OLLAMA_HOST = _ollama_url(os.environ.get("OLLAMA_HOST", ""))
 DEFAULT_MODEL = "llama3.2"
 
 # Master Agent settings (S1-05)
-MASTER_MODEL = "qwen3.5:4b"  # model değerlendirmesinde Master için önerilen (S2-02)
+# model değerlendirmesinde Master için önerilen (S2-02); OLLAMA_MASTER_MODEL ya da tam_deneme --master ile değişir
+MASTER_MODEL = os.environ.get("OLLAMA_MASTER_MODEL") or "qwen3.5:4b"
 OLLAMA_THINK = False  # qwen3.5 düşünme modu kapalı; None verilirse Ollama varsayılanı kullanılır
 OLLAMA_TIMEOUT = 120  # seconds, LLM isteği zaman aşımı
 # Bağlam uzunluğu (token). Ollama'nın varsayılanı (2048-4096) uzun prompt'un başını sessizce
