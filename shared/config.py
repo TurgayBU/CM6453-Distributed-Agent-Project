@@ -33,7 +33,9 @@ DEFAULT_MODEL = "llama3.2"
 
 # Master Agent settings (S1-05)
 # model değerlendirmesinde Master için önerilen (S2-02); OLLAMA_MASTER_MODEL ya da tam_deneme --master ile değişir
-MASTER_MODEL = os.environ.get("OLLAMA_MASTER_MODEL") or "qwen3.5:4b"
+# Sprint 5: 9B Master planı temiz yazar (4B'de analiz JSON'u sık bozuluyor, tablolar düşüyordu);
+# kodu yazan ajanlar qwen2.5-coder:7b'de kalır.
+MASTER_MODEL = os.environ.get("OLLAMA_MASTER_MODEL") or "qwen3.5:9b-q8_0"
 OLLAMA_THINK = False  # qwen3.5 düşünme modu kapalı; None verilirse Ollama varsayılanı kullanılır
 OLLAMA_TIMEOUT = 120  # seconds, LLM isteği zaman aşımı
 # Bağlam uzunluğu (token). Ollama'nın varsayılanı (2048-4096) uzun prompt'un başını sessizce
@@ -56,7 +58,7 @@ HEARTBEAT_INTERVAL = 30  # seconds
 TASK_TIMEOUT = 900  # 15 minutes
 # Sprint 5: "tek" = her ajan dosyasını tek seferde yazar; "parca" = Master önce plan.md
 # hazırlar, ajanlar dosyalarını parça parça büyütür (panelde ve tam_deneme --parca ile seçilir)
-BUILD_MODE = "tek"
+BUILD_MODE = "parca"  # Sprint 5: plan + parça parça yapım (iskelet + fonksiyon); "tek" eski yöntem
 
 # S4-05: geçici hatalarda (Ollama kapalı, ajan kapandı, zaman aşımı) aynı ajana yeniden deneme
 MAX_TASK_RETRIES = 3        # en fazla kaç kez
