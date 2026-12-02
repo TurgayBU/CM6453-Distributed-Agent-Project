@@ -502,6 +502,18 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
             ops.append({"entity": entity, "action": action,
                         "title": title or f"{entity} {ACTION_LABEL[action]}",
                         "ui": " ".join(str(op.get("ui") or "").split())[:200]})
+    # İşlemi yazılmamış tablo: işlemler modelin bu tablo için gösterdiği kanıttan çıkarılır
+    # (tam deneme 20261202-134114: randevu tablosu bozuk JSON'da işlemsiz geldi, kanıtı
+    # "randevu oluştur, listele, iptal et"; işlemsiz tablo atıldığı için plan yalnızca müşteri oldu).
+    if requirement:
+        for entity in entities:
+            if any(o["entity"] == entity for o in ops) or not sources.get(entity):
+                continue
+            for action in ("list", "create", "update", "delete"):
+                if requested(requirement, action, sources[entity]) and \
+                        (action != "list" or _has_action(sources[entity], "list")):
+                    ops.append({"entity": entity, "action": action,
+                                "title": f"{action.title()} {entity.replace('_', ' ')}", "ui": ""})
     if not entities or not ops:
         return None
     for entity in entities:  # her varlığın bir liste işlemi olmalı (kayıtlar görülsün)

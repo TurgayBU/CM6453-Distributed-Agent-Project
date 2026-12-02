@@ -1636,3 +1636,16 @@ def test_canli_deneme_ornegi_uzunluk_sinirina_uyar():
               '"note": "TEXT"}}\nFIELD_LIMITS = {"appointments": {"time": 10, "note": 5}}\n')
     body = backend._sample_body(schema, "appointments", {"customer_id": 1})
     assert body["time"] == "10:00" and len(body["note"]) <= 5 and body["date"] == "2026-01-31"
+
+
+
+# Tam deneme 20261202-134114'te modelin gerçek cevabı: randevu tablosu "operations" içinde ve işlemsiz.
+RAW_134114 = '{"app_name": "RandevuApp", "entities": [{"name": "customers", "singular": "customer", "source": "müşteri ekle, listele; randevu oluştur, listele, iptal et", "fields": [{"name": "name", "type": "TEXT", "required": true, "max_length": 100}, {"name": "phone", "type": "TEXT", "required": false, "max_length": 20}]}], "operations": [{"entity": "customers", "action": "list", "title": "Customer list", "ui": "List customers", "source": "müşteri ekle, listele; randevu oluştur, listele, iptal et"}, {"entity": "appointments", "singular": "appointment", "source": "randevu oluştur, listele, iptal et", "fields": [{"name": "customer_id", "type": "INTEGER", "required": true}, {"name": "date", "type": "DATE", "required": true}, {"name": "time", "type": "TIME", "required": true}]}], "rules": []}'
+
+
+def test_islemsiz_tablonun_islemleri_kendi_kanitindan_cikarilir():
+    r = "Randevu sistemi: müşteri ekle, listele; randevu oluştur, listele, iptal et"
+    a = build_plan.parse_analysis(RAW_134114, r)
+    assert set(a["entities"]) == {"customers", "appointments"}
+    assert {("appointments", "create"), ("appointments", "delete"), ("appointments", "list")} <= \
+        {(o["entity"], o["action"]) for o in a["operations"]}
