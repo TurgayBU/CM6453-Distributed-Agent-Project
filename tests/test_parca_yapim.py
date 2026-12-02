@@ -1609,3 +1609,22 @@ def test_buyuk_i_ile_yazilan_alinti_eslesir():
 def test_sozlesme_hatasi_icin_somut_oneri():
     h = backend._failure_hints(["AssertionError: 500 != 400 : create_loan: IntegrityError('FOREIGN KEY constraint failed')"])
     assert "fetchone()" in h and "does not exist" in h
+
+
+
+# Tam deneme 20261202-115533'te modelin gerçek (geçersiz) cevabı: üye ve ödünç tabloları
+# "operations" listelerinin içine yazılmış, "name" yerine "entity" anahtarıyla.
+RAW_115533 = '{"app_name": "LibraryApp", "entities": [{"name": "books", "singular": "book", "source": "kitap ekle, listele, sil", "fields": [{"name": "title", "type": "TEXT", "required": true, "max_length": 200}, {"name": "author", "type": "TEXT", "required": false, "max_length": 100}, {"name": "status", "type": "TEXT", "required": false, "max_length": 20}], "operations": [], "rules": []}] , "operations": [{"entity": "books", "action": "list", "title": "Library List", "ui": "List all books", "source": "kitap listele"}, {"entity": "books", "action": "create", "title": "Add Book", "ui": "Form to add a new book", "source": "kitap ekle"}, {"entity": "books", "action": "delete", "title": "Delete Book", "ui": "Confirm deletion of a book", "source": "kitap sil"}, {"entity": "members", "singular": "member", "source": "üye ekle, listele", "fields": [{"name": "name", "type": "TEXT", "required": true, "max_length": 100}, {"name": "email", "type": "TEXT", "required": false, "max_length": 50}], "operations": [], "rules": []}], "operations": [{"entity": "members", "action": "list", "title": "Member List", "ui": "List all members", "source": "üye listele"}, {"entity": "members", "action": "create", "title": "Add Member", "ui": "Form to add a new member", "source": "üye ekle"}, {"entity": "loans", "singular": "loan_record", "source": "kitap ödünç ver, iade al", "fields": [{"name": "book_id", "type": "INTEGER", "required": true}, {"name": "member_id", "type": "INTEGER", "required": true}], "operations": [], "rules": []}], "operations": [{"entity": "loans", "action": "create", "title": "Borrow Book", "ui": "Form to lend a book to a member", "source": "kitap ödünç ver"}, {"entity": "loans", "action": "update", "title": "Return Book", "ui": "Action to return a book to the library", "source": "iade al"}, {"entity": "books", "action": "delete", "title": "Remove Book", "ui": "Confirm removal of a book from the catalog", "source": "kitap sil"}]\n}'
+
+
+def test_bozuk_analizden_butun_tablolar_kurtarilir():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    a = build_plan.parse_analysis(RAW_115533, r)
+    assert set(a["entities"]) == {"books", "members", "loans"}
+    assert {("members", "create"), ("loans", "create"), ("loans", "update"), ("books", "delete")} <= \
+        {(o["entity"], o["action"]) for o in a["operations"]}
+    # düzgün cevapta hiçbir şey değişmez
+    good = json.dumps({"app_name": "X", "entities": [{"name": "notes", "singular": "note", "source": "not",
+                       "fields": [{"name": "content", "type": "TEXT"}]}],
+                       "operations": [{"entity": "notes", "action": "create", "source": "not ekle"}], "rules": []})
+    assert set(build_plan.parse_analysis(good, "not ekle, listele")["entities"]) == {"notes"}

@@ -409,10 +409,54 @@ def requested(requirement: str, action: str, quote: str = "") -> bool:
     return _has_action(requirement, action)
 
 
+def _all_objects(raw) -> list:
+    """Cevaptaki bütün JSON nesneleri, iç içe olanlar dahil (bozuk bütünlükte de)."""
+    text = str(raw or "")
+    dec, found, seen = json.JSONDecoder(), [], set()
+    for i, ch in enumerate(text):
+        if ch != "{":
+            continue
+        try:
+            obj, _end = dec.raw_decode(text, i)
+        except ValueError:
+            continue
+        queue, k = [obj], 0   # metindeki sırayı koru (tablo sırası parçaların sırasını belirler)
+        while k < len(queue):
+            x = queue[k]
+            k += 1
+            if isinstance(x, dict):
+                key = json.dumps(x, sort_keys=True, ensure_ascii=False)
+                if key not in seen:
+                    seen.add(key)
+                    found.append(x)
+                queue.extend(x.values())
+            elif isinstance(x, list):
+                queue.extend(x)
+    return found
+
+
+def _salvage(raw, data: dict) -> dict:
+    """Model tabloları ya da işlemleri yanlış yere koyduysa (tam deneme 20261202-115533: üye ve
+    ödünç tabloları "operations" listelerinin içinde, geçersiz JSON) hepsi toplanır. Yalnızca
+    düzgün okunan kısım kullanılınca uygulama tek tabloya inmişti."""
+    objs = _all_objects(raw)
+    ents = [{**o, "name": o.get("name") or o.get("entity")} for o in objs
+            if isinstance(o.get("fields"), list) and (o.get("name") or o.get("entity"))]
+    ops = [o for o in objs if o.get("entity") and o.get("action") and "rule" not in o]
+    have_e = {ident(e.get("name")) for e in data.get("entities") or [] if isinstance(e, dict)}
+    have_o = {(ident(o.get("entity")), str(o.get("action"))) for o in data.get("operations") or []
+              if isinstance(o, dict)}
+    if {ident(e["name"]) for e in ents} <= have_e and {(ident(o["entity"]), str(o["action"])) for o in ops} <= have_o:
+        return data
+    rules = [o for o in objs if o.get("entity") and o.get("action") and "rule" in o]
+    return {**data, "entities": ents, "operations": ops, "rules": data.get("rules") or rules}
+
+
 def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
     data = _json(raw)
     if not data:
         return None
+    data = _salvage(raw, data)
     entities, singulars, sources = {}, {}, {}
     for ent in data.get("entities") or []:
         if not isinstance(ent, dict):
