@@ -702,3 +702,78 @@ def test_baglantisi_kopti_sanilan_bilgisayarin_gec_sonucu_kabul_edilir(master):
         assert conn.execute("""SELECT a.agent_name FROM task_routing tr JOIN agents a ON a.id = tr.agent_id
                                JOIN tasks t ON t.id = tr.task_id WHERE t.task_id = ?""",
                             (wire,)).fetchone()[0] == "ekip/" + holder
+
+
+# ---------------------------------------------------------------- sıradaki görev kime gider
+def _kopan_gorev(clock, pool, kaybeden="esra"):
+    """kaybeden görevi alır, sonra sessiz kalır; görev ortak sıraya döner."""
+    assert pool.assign(task("T1")) == kaybeden
+    pool.next_for(kaybeden)
+    clock.t += 20
+
+
+def test_siradaki_gorev_ilk_sorana_degil_en_uygun_bostakine_gider():
+    clock, events = Clock(), []
+    pool = TeamPool(on_event=lambda *a, **k: events.append(a),
+                    model_scores={**SCORES, "orta-model": {"coding": 70, "reasoning": 60, "context": 60}},
+                    offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)                      # esra görevi aldı ve koptu
+    pool.touch("okan", "zayif-model")
+    pool.touch("melisa", "orta-model")
+    # okan önce soruyor ama melisa'nın modeli bu işe daha uygun
+    assert pool.next_for("okan") == (None, False)
+    assert pool.next_for("melisa") == (task("T1"), False)   # ona ayrılmıştı
+    assert any("en uygun bilgisayara ayrıldı: melisa" in e[1] for e in events)
+
+
+def test_gorev_yalnizca_bir_bilgisayara_verilir():
+    clock = Clock()
+    pool = TeamPool(model_scores={**SCORES, "orta-model": {"coding": 70, "reasoning": 60, "context": 60}},
+                    offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.touch("okan", "zayif-model")
+    pool.touch("melisa", "orta-model")
+    alanlar = []
+    for _ in range(3):                             # herkes birkaç kez soruyor
+        for ad in ("okan", "melisa"):
+            payload, _ = pool.next_for(ad)
+            if payload:
+                alanlar.append(ad)
+    assert alanlar == ["melisa"]                   # tek kişi, bir kez
+    assert pool.snapshot()["waiting"] == 0
+
+
+def test_gorevi_kaybeden_baska_biri_varken_yeniden_secilmez():
+    clock = Clock()
+    pool = TeamPool(model_scores=SCORES, offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.touch("okan", "zayif-model")
+    pool.next_for("okan", busy=True)               # okan meşgul; esra'nın görevi sıraya döner
+    pool.touch("esra", "iyi-model")                # esra geri döndü; modeli daha iyi
+    assert pool.next_for("esra") == (None, False)  # ama görevi bir kez kaybetti
+    assert pool.next_for("okan") == (task("T1"), True)
+
+
+def test_gorevi_kaybeden_tek_basinaysa_yine_alir():
+    clock = Clock()
+    pool = TeamPool(model_scores=SCORES, offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.next_for("kimse")                         # yoklama: esra'nın görevi sıraya döner
+    pool.touch("esra", "iyi-model")                # ekipte başka kimse yok
+    assert pool.next_for("esra") == (task("T1"), True)
+
+
+def test_esit_puanda_daha_az_is_yapan_secilir():
+    clock = Clock()
+    pool = TeamPool(model_scores=SCORES, offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.touch("okan", "iyi-model")
+    pool.touch("melisa", "iyi-model")
+    pool.members["okan"]["done"] = 3               # okan daha çok iş yapmış
+    assert pool.next_for("okan") == (None, False)
+    assert pool.next_for("melisa") == (task("T1"), False)
