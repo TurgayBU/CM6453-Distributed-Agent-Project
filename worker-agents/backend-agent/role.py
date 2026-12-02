@@ -1008,6 +1008,23 @@ def _previous_functions(app: str, names: list) -> str:
                        if isinstance(n, ast.FunctionDef) and n.name in names)
 
 
+def _failure_hints(lines) -> str:
+    """Sözleşme testlerinin hata satırlarına göre somut öneriler (tam deneme 20261202-113330:
+    model yalnızca hata satırını görünce üç denemede de FOREIGN KEY / NoneType hatasını yaptı)."""
+    text = " ".join(lines)
+    hints = []
+    if "ValueError" in text:
+        hints.append("tarih/sayı dönüştürmeyi try/except ValueError içine al ve hatada return fail(400, "
+                     "<belgedeki mesaj>) yaz")
+    if "FOREIGN KEY constraint failed" in text or "NoneType" in text:
+        hints.append("bağlı kayıt için INSERT/UPDATE'ten ÖNCE bak: row = conn.execute(\"SELECT id FROM <tablo> "
+                     "WHERE id = ?\", (x,)).fetchone(); if row is None: return fail(400, <belgedeki \"... does "
+                     "not exist\" mesajı>). fetchone() kayıt yoksa None döner, row[0] yazmadan önce denetle")
+    if "is not" in text and "must be" in text:
+        hints.append("türü denetle: isinstance(x, int) and not isinstance(x, bool) gibi; yanlış türde 400")
+    return ("; " + "; ".join(hints)) if hints else ""
+
+
 _TESTING = None
 
 
@@ -1105,9 +1122,7 @@ def run_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per
                                "; ".join(f"{n}: {why[:220]}" for n, why in shown) +
                                ". Belgelerdeki hata durumlarını tam uygula: geçersiz veride çökme (500) değil "
                                "400 ve belgedeki mesaj; olmayan kayıtta 404" +
-                               ("; tarih/sayı dönüştürmeyi try/except ValueError içine al ve hatada "
-                                "return fail(400, <belgedeki mesaj>) yaz" if any("ValueError" in w for w in failing.values())
-                                else ""))
+                               _failure_hints(failing.values()))
                 elif failing:
                     known.append(f"{part['no']}. parça ({part['name']}): {len(failing)} sözleşme testi geçmiyor "
                                  f"({', '.join(failing)})")

@@ -1596,3 +1596,16 @@ def test_kayit_kurulamayan_tablonun_put_404_testi_yazilmaz():
         x["id"] == cid and x.get("check") == "not_found" for x in c2["errors"]) and "_put_" in n]
     assert put404 and not set(put404) & set(ts.fixed_names(c2))
     assert set(put404) <= set(ts.unwritable_tests(c2))
+
+
+def test_buyuk_i_ile_yazilan_alinti_eslesir():
+    r = "Kütüphane uygulaması: kitap ekle, listele, sil; üye ekle, listele; kitap ödünç ver, iade al"
+    assert build_plan.tr_lower("İade") == "iade"
+    assert build_plan.requested(r, "update", "İade al")              # 20261202-113330
+    assert build_plan.requested(r, "delete", "Kitap sil")
+    assert not build_plan.requested(r, "delete", "Üye sil")
+
+
+def test_sozlesme_hatasi_icin_somut_oneri():
+    h = backend._failure_hints(["AssertionError: 500 != 400 : create_loan: IntegrityError('FOREIGN KEY constraint failed')"])
+    assert "fetchone()" in h and "does not exist" in h
