@@ -101,6 +101,7 @@ def main(argv=None) -> int:
     ap.add_argument("--gereksinim", default=DEFAULT_REQUIREMENT)
     ap.add_argument("--port", type=int, default=8010)
     ap.add_argument("--sure", type=int, default=75, help="En fazla kaç dakika beklensin")
+    ap.add_argument("--master", help="Planı yapan Master modeli (varsayılan: shared/config.py MASTER_MODEL)")
     ap.add_argument("--parca", action="store_true",
                     help="Parça parça yapım: Master önce plan.md hazırlar, ajanlar dosyalarını "
                          "parça parça büyütür (varsayılan: tek seferde)")
@@ -111,6 +112,11 @@ def main(argv=None) -> int:
     if not installed:
         say(f"Ollama'ya ulaşılamadı ya da hiç model yok ({ollama_url}). Ollama'yı açın.")
         return 1
+    if args.master:   # planı yapan model (kod modeli --model ile ayrı seçilir)
+        if args.master not in installed:
+            say(f"{args.master} yüklü değil: ollama pull {args.master}")
+            return 1
+        config.MASTER_MODEL = args.master
     count = max(1, min(args.kisi, len(NAMES)))
     models = pick_models(installed, args.model or [], count)
 
