@@ -1628,3 +1628,11 @@ def test_bozuk_analizden_butun_tablolar_kurtarilir():
                        "fields": [{"name": "content", "type": "TEXT"}]}],
                        "operations": [{"entity": "notes", "action": "create", "source": "not ekle"}], "rules": []})
     assert set(build_plan.parse_analysis(good, "not ekle, listele")["entities"]) == {"notes"}
+
+
+def test_canli_deneme_ornegi_uzunluk_sinirina_uyar():
+    schema = ('CREATE TABLE IF NOT EXISTS appointments (id INTEGER PRIMARY KEY, customer_id INTEGER, '
+              'date TEXT, time TEXT, note TEXT);\nFIELD_TYPES = {"appointments": {"date": "DATE", "time": "TEXT", '
+              '"note": "TEXT"}}\nFIELD_LIMITS = {"appointments": {"time": 10, "note": 5}}\n')
+    body = backend._sample_body(schema, "appointments", {"customer_id": 1})
+    assert body["time"] == "10:00" and len(body["note"]) <= 5 and body["date"] == "2026-01-31"

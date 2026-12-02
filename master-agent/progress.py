@@ -191,11 +191,13 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
     finished = total > 0 and counts["pending"] + counts["in_progress"] == 0
     if not finished:
         state = "running"
-    elif counts["failed"] == 0:
+    elif counts["failed"] == 0 and not any("(eksik:" in str(st.get("summary") or "") for st in steps):
         state = "done"
     elif counts["done"] == 0:
         state = "failed"
     else:
+        # bir adım başarısız ya da bir parçası eklenemedi (tam deneme 20261202-125901: randevu
+        # oluşturma eklenemediği halde sonuç "done" görünüyordu)
         state = "partial"
     end = (last_finish or now) if finished else now
 
