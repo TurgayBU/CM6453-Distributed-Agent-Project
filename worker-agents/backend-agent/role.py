@@ -469,7 +469,13 @@ def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional
                   r"[\"`\]]?\s*\((.*?)\)\s*;", code, flags=re.I | re.S)
     if not m:
         return None
-    declared = {}
+    declared, limits = {}, {}
+    lim = re.search(r"^FIELD_LIMITS = (\{.*\})$", code, flags=re.M)
+    if lim:   # sözleşmedeki en fazla uzunluklar (tam deneme 20261202-125901: "time" en fazla 10 karakter,
+        try:   # örnek 19 karakterlik tarih-saat gönderdi; doğru backend 3 kez reddedildi)
+            limits = (json.loads(lim.group(1)) or {}).get(table) or {}
+        except ValueError:
+            limits = {}
     t = re.search(r"^FIELD_TYPES = (\{.*\})$", code, flags=re.M)
     if t:   # iskeletin yazdığı sözleşme türleri (tam deneme 113519: tablo "return_date TEXT", sözleşme
         try:  # DATETIME; tarihsiz saat gönderildi ve doğru backend 3 kez reddedildi)
@@ -513,6 +519,10 @@ def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional
             body[name] = "deneme@example.com"
         else:
             body[name] = "Deneme çğış"  # Türkçe harf: isascii() gibi uydurma kontroller yakalansın
+        limit = limits.get(name)
+        if isinstance(body.get(name), str) and isinstance(limit, int) and len(body[name]) > limit:
+            short = {"time": "10:00", "date": "2026-01-31"}
+            body[name] = next((v for k, v in short.items() if k in low and len(v) <= limit), body[name][:limit])
     return body or None
 
 
