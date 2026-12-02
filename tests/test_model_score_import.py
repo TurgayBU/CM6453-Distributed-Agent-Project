@@ -69,9 +69,13 @@ def test_import_assigns_correct_scores(test_database):
 
     assert scores["agent_esra"] == (79, 73, 73)
     assert scores["agent_melisa"] == (79, 73, 73)
-    assert scores["agent_okan"] == (76, 73, 73)
-    assert scores["agent_merve"] == (76, 73, 73)
-    assert scores["agent_mahmut"] == (57, 83, 80)
+    assert scores["agent_okan"] == (79, 73, 73)    # Sprint 5: qwen2.5-coder:7b
+    assert scores["agent_merve"] == (79, 73, 73)
+    assert scores["agent_mahmut"] == (None, None, None)   # qwen3.5:9b-q8_0 ölçülmedi
+
+    with sqlite3.connect(test_database) as conn:
+        model = conn.execute("SELECT model_name FROM agents WHERE agent_name = 'agent_mahmut'").fetchone()[0]
+    assert model == "qwen3.5:9b-q8_0"
 
 
 def test_scrum_master_has_no_scores(test_database):
@@ -125,4 +129,4 @@ def test_import_can_run_twice(test_database):
         ).fetchone()[0]
 
     assert count == 8   # S4-04: agent_melisa_review
-    assert scored == 7
+    assert scored == 6   # Sprint 5: Master (qwen3.5:9b-q8_0) ölçülmedi, puanı boş

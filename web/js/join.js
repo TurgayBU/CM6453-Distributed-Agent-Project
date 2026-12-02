@@ -68,7 +68,14 @@ function renderJoin() {
     const savedOk = saved.master_url && (!masters.length || masters.some((m) => m.url === saved.master_url));
     const master = active ? st.master_url : (savedOk ? saved.master_url : (st.default_master || ""));
     const models = st.models || [];
-    const chosen = active ? st.model : (models.includes(saved.model) ? saved.model : models[0] || "");
+    // Sprint 5: kodu yazan ajanlar qwen2.5-coder:7b ile doğrulandı (iskelet, geri bildirim, testler);
+    // yüklüyse o seçili gelir. Başka bir model elle seçilebilir.
+    const RECOMMENDED = "qwen2.5-coder:7b";
+    const chosen = active ? st.model
+        : (models.includes(RECOMMENDED) ? RECOMMENDED : (models.includes(saved.model) ? saved.model : models[0] || ""));
+    const modelHint = models.includes(RECOMMENDED)
+        ? `Önerilen: ${RECOMMENDED}`
+        : `Önerilen model yüklü değil: terminalde <span class="font-mono">ollama pull ${RECOMMENDED}</span>`;
 
     const field = "w-full rounded-lg bg-surface-900/60 border border-surface-600/60 px-3 py-2 text-sm text-gray-100 " +
         "focus:outline-none focus:border-accent-purple/70 disabled:opacity-60";
@@ -124,6 +131,7 @@ function renderJoin() {
             <label class="block">
                 <span class="text-[11px] text-gray-400">Model (Ollama)</span>
                 <select id="join-model" class="${field} mt-1" ${active || !models.length ? "disabled" : ""}>${options}</select>
+                <span class="block text-[10px] text-gray-500 mt-1">${modelHint}</span>
             </label>
             ${active
                 ? `<button onclick="leaveTeam()" ${join.busy ? "disabled" : ""}

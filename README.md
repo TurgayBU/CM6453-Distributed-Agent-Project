@@ -11,8 +11,8 @@ A Master Agent takes a software requirement, breaks it into subtasks and sends e
 | 1 | Core Infrastructure + Requirements | ✅ Completed | [Sprint 1 Report](docs/sprint-reports/Sprint%201%20Report%20(EN).md) |
 | 2 | Agent Management | ✅ Completed | [Sprint 2 Report](docs/sprint-reports/Sprint%202%20Report%20(EN).md) |
 | 3 | Distributed Development | ✅ Completed | [Sprint 3 Report](docs/sprint-reports/Sprint%203%20Report%20(EN).md) |
-| 4 | Integration + Testing | ⏳ In progress (S4-01, S4-02, S4-05 merged) | — |
-| 5 | Final + Demo | — | — |
+| 4 | Integration + Testing | ✅ Completed | [Sprint 4 Report](docs/sprint-reports/Sprint%204%20Report%20(EN).md) |
+| 5 | Final + Demo | ✅ Completed | [Sprint 5 Report](docs/sprint-reports/Sprint%205%20Report%20(EN).md) |
 
 ## 🏗 Project Structure
 
@@ -59,7 +59,7 @@ Everything else happens in the dashboard (the UI is in Turkish); there is no nee
 - **Message stream:** every message between the Master and the agents (`TASK_ASSIGN`, `TASK_ACK`, `TASK_RESULT`, `HEARTBEAT`) is shown live.
 - **Agent cards:** each agent can be switched **On / Off**; no tasks are sent to an agent that is off.
 - **Demo'yu sıfırla** (Reset demo): clears agent queues and task history.
-- **Mock LLM / Ollama:** the mock LLM works without Ollama and produces a fixed set of tasks; when Ollama is running the real LLM can be selected (`config.MASTER_MODEL`).
+- **Mock LLM / Ollama:** the mock LLM works without Ollama and produces a fixed set of tasks; when Ollama is running the real LLM can be selected (`config.MASTER_MODEL`, default `qwen3.5:9b-q8_0`).
 
 | Option | What it does |
 |--------|--------------|
@@ -79,6 +79,15 @@ Tests (no Ollama needed): `python3 -m pytest -q`
 2. Each teammate runs `python3 start.py` on their own computer and stays in **Yerel** (Local) mode. The **Ekibe katıl** (Join team) card shows their Tailscale IP and device name and lists the open teams found on the Tailscale network ("Açık ekipler"). They pick the team, one of their Ollama models and press **Aktif et** (Activate).
 3. Within a few seconds the computer appears in the **Ekip bilgisayarları** (Team computers) card on the Master's dashboard.
 
+**Models (Sprint 5).** Everyone runs `git pull` first: the agents' code (scaffolds, checks, tests) runs on each teammate's own computer, so an old copy builds the old way.
+
+| Computer | Model | Why |
+|----------|-------|-----|
+| Master (writes the plan) | `ollama pull qwen3.5:9b-q8_0` (~10 GB) | With `qwen3.5:4b` the analysis JSON was often malformed and whole tables were lost; the 9B model wrote a clean plan in one try. Without it the Master falls back to an installed model. Another model: `OLLAMA_MASTER_MODEL=... python3 start.py` |
+| Teammates (database, backend, frontend, testing) | `ollama pull qwen2.5-coder:7b` (~5 GB) | The scaffolds, the feedback texts and the contract tests were validated with this model; the join card selects it when it is installed |
+
+On 8 GB of memory only the 7B coder fits; the Master needs 16 GB.
+
 The Master Agent still breaks the requirement down and keeps the dependency order. Each subtask goes to the computer that is **idle at that moment** and whose model best fits the task's skill weights. If no computer is idle, the task waits in a queue. If a computer drops out mid-task, its task moves to another computer, and transient failures (Ollama down, timeout) are retried automatically.
 
 The teammate's computer opens the connection (it polls the Master: "any work for me?"), so no WSL, firewall or `tailscale serve` setup is needed on their side. In WSL, an Ollama running on Windows is found automatically; the address can also be set with the `OLLAMA_HOST` environment variable.
@@ -92,13 +101,13 @@ The teammate's computer opens the connection (it polls the Master: "any work for
 
 Next to the LLM choice the dashboard has **Yapım: Tek seferde / Parça parça** (Build: one shot / part by part).
 
-- **Tek seferde** (default): every agent writes its whole file in one LLM answer.
-- **Parça parça**: small local models write a short, focused piece much better than a whole file, so the build grows piece by piece:
+- **Tek seferde**: every agent writes its whole file in one LLM answer (the earlier method, kept for comparison).
+- **Parça parça** (default since Sprint 5, `config.BUILD_MODE`): small local models write a short, focused piece much better than a whole file, so the build grows piece by piece:
   1. **Plan and documents:** the Master analyses the requirement in one short, checked answer (tables, fields, operations, business rules); a review call adds anything missing. From this analysis the documents are written **by code**, so they always agree with each other: a shared contract (`docs/00-contract.md`: parts, data, API with ids `E1…`, error texts `H1…`, screen element ids `U1…`) and one document per agent (`01-database.md`, `02-backend.md`, `03-frontend.md`, `04-testing.md`). Every agent receives the contract plus its own document. Only what the requirement asks for is planned; tables that others link to (e.g. books for loans) get an add operation automatically.
   2. **Tables:** the Database Agent creates all tables of the plan once.
   3. **Features:** the Backend, Testing and Frontend agents grow their files one feature at a time. The backend is written **function by function**: the framework (server, routing, JSON parsing, CORS preflight, unknown addresses, one database connection with commit/rollback) is generated from the contract by code, and the model writes only the functions of the current feature (`create_note(conn, data) -> (status, body)`); earlier functions are shown to it only as signatures, like a C header file. The tests are written the same way: the test class, server start/stop, table setup, request helpers and a `create_<record>()` helper per table are generated; the tests that follow directly from the contract (list, order, search, add, details, update, delete, field checks: required, length, type, linked record, unknown id, invalid JSON, unknown address, CORS preflight) are generated by code as well, and the model writes only the tests of the business rules (409, e.g. "a book that is on loan cannot be borrowed again"). With `testing_generated=False` in the context the model writes all tests (for comparison). The page is built the same way: the layout, design (cards, form, buttons, toast messages, dark mode, phone layout, a colour picked from the app name), every API request, the list/add/delete/edit flow and the error messages are generated from the contract by code; the model writes only small display functions per feature (`renderNote(note)` for what a card shows, `readNoteForm()` for reading and checking the form, `renderNoteDetails(note)`). Features that need no function (e.g. delete) make no model call. These functions may not touch `innerHTML`, call the API or use `eval`; they live in their own `<script>`, so a broken one cannot take the page down and the default card view is used instead. Fix rounds (code review, S4-07) keep the framework and rewrite only the functions or test methods. The new code is checked immediately: it is compiled and started, every endpoint is tried and the tests are run. The earlier features must still be there. A feature that fails is fixed on its own without touching the working code; if it still fails, the last working file is kept and the feature is reported as a known issue.
 
-In the one-shot build, fix rounds (code review, S4-07) work on the existing file in one shot. If the plan cannot be made, the build falls back to one shot. Try it from the command line with `python3 tam_deneme.py --parca`. Compare Master models with `python3 model_eval/master_plan_eval.py --model qwen3.5:4b --model qwen2.5-coder:7b` (4 requirements, scored against expected answers, a few minutes).
+In the one-shot build, fix rounds (code review, S4-07) work on the existing file in one shot. If the plan cannot be made, the build falls back to one shot. Try it from the command line with `python3 tam_deneme.py --parca` (`--model` for the coding model, `--master` for the planning model). Compare Master models with `python3 model_eval/master_plan_eval.py --model qwen3.5:4b --model qwen2.5-coder:7b` (4 requirements, scored against expected answers, a few minutes).
 
 Ollama is called with a context length of `OLLAMA_NUM_CTX` (default 16384; `export OLLAMA_NUM_CTX=8192` on low memory). Ollama's own default (2048–4096) silently cuts off the beginning of long prompts.
 

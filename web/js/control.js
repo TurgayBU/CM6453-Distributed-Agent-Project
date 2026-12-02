@@ -212,7 +212,7 @@ async function runRequirement() {
         return;
     }
     const mode = document.querySelector('input[name="llm-mode"]:checked')?.value || "mock";
-    const buildMode = document.querySelector('input[name="build-mode"]:checked')?.value || "tek";
+    const buildMode = document.querySelector('input[name="build-mode"]:checked')?.value || "parca";
     showRunError("");
     runInProgress = true;
     setRunEnabled(false);

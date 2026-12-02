@@ -10,16 +10,22 @@ BASE_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = BASE_DIR / "agents.db"
 JSON_PATH = BASE_DIR / "model_eval_zor_sonuclari.json"
 
-# Agent-to-model assignments from the Sprint 2 document.
+# Agent-to-model assignments (Sprint 2 document, updated in Sprint 5).
+# Sprint 5: every agent that writes code uses qwen2.5-coder:7b (the scaffolds, feedback and
+# contract tests were validated with it); the Master that writes the plan uses the larger
+# qwen3.5:9b-q8_0 (with 4b the analysis JSON was often malformed and tables were lost).
 AGENT_MODELS = {
     "agent_esra": "qwen2.5-coder:7b",
     "agent_melisa": "qwen2.5-coder:7b",
-    "agent_okan": "gemma3:4b",
-    "agent_merve": "gemma3:4b",
+    "agent_okan": "qwen2.5-coder:7b",   # testing (was gemma3:4b)
+    "agent_merve": "qwen2.5-coder:7b",  # backend (was gemma3:4b)
     "agent_ilayda": "gemma3:4b",  # S4-02 integration: kontroller kodda, model yalnızca öneri yazar
     "agent_melisa_review": "qwen2.5-coder:7b",  # S4-04 code review: Melisa'nın bilgisayarı
-    "agent_mahmut": "qwen3.5:4b (no-think)",
+    "agent_mahmut": "qwen3.5:9b-q8_0",  # Master (was qwen3.5:4b); not measured in model_eval
 }
+
+# Models without a model_eval result: the model name is stored, scores stay empty.
+UNMEASURED_OK = {"qwen3.5:9b-q8_0"}
 
 
 def import_scores():
@@ -29,7 +35,7 @@ def import_scores():
     models = {item["model"]: item for item in results}
 
     # Stop before writing if an assigned model has no test result.
-    missing = set(AGENT_MODELS.values()) - set(models)
+    missing = set(AGENT_MODELS.values()) - set(models) - UNMEASURED_OK
     if missing:
         raise ValueError(f"Missing model results: {sorted(missing)}")
 
@@ -37,7 +43,12 @@ def import_scores():
     # Preserve them as provided instead of assuming UTC.
     with sqlite3.connect(DATABASE_PATH) as conn:
         for agent_name, model_name in AGENT_MODELS.items():
-            result = models[model_name]
+            result = models.get(model_name)
+            if result is None:   # UNMEASURED_OK: model adı yazılır, puanlar boş kalır
+                conn.execute("UPDATE agents SET model_name = ?, coding_score = NULL, reasoning_score = NULL, "
+                             "context_score = NULL WHERE agent_name = ?", (model_name, agent_name))
+                print(f"Updated {agent_name}: {model_name} (not measured, no scores)")
+                continue
 
             evaluated_at = datetime.strptime(
                 result["tarih"], "%Y-%m-%d %H:%M"

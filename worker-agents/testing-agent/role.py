@@ -636,7 +636,7 @@ def main(argv=None) -> int:
     from llm_client import OllamaClient
 
     p = argparse.ArgumentParser(description="Testing Agent'ı tek başına çalıştırır (S3-04).")
-    p.add_argument("--model", default="gemma3:4b", help="Ollama modeli (agent_okan: gemma3:4b)")
+    p.add_argument("--model", default="qwen2.5-coder:7b", help="Ollama modeli (agent_okan: qwen2.5-coder:7b)")
     p.add_argument("--requirement", default="Online kütüphane sistemi: üyeler kitap arayıp "
                                             "ödünç alabilsin, kütüphaneci iadeleri takip etsin")
     p.add_argument("--app", default=str(ROOT / "projects" / "manual" / "backend" / "app.py"),
