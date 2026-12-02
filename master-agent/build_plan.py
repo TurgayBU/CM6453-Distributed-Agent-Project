@@ -306,10 +306,10 @@ def analysis_prompt(requirement: str) -> str:
 def from_requirement(source, requirement: str) -> Optional[bool]:
     """Modelin 'gereksinimdeki şu sözcükten' dediği gerçekten gereksinimde geçiyor mu?
     None: kaynak yazılmamış (karar verilemez). Ek almış Türkçe sözcükler için ilk 4 harf yeter."""
-    text = str(source or "").strip().lower()
+    text = tr_lower(source or "").strip()
     if not text or "<" in text:
         return None
-    req = str(requirement or "").lower()
+    req = tr_lower(requirement or "")
     words = re.findall(r"[a-zçğıöşü0-9]+", text)
     req_words = re.findall(r"[a-zçğıöşü0-9]+", req)
     return bool(words) and all(any(r.startswith(w[:4]) or w.startswith(r[:4]) for r in req_words if len(r) >= 3)
@@ -332,12 +332,12 @@ ACTION_WORDS = {
 
 
 def _has_action(text: str, action: str) -> bool:
-    words = re.findall(r"[a-zçğıöşü]+", str(text or "").lower())
+    words = re.findall(r"[a-zçğıöşü]+", tr_lower(text or ""))
     return any(w.startswith(k) for w in words for k in ACTION_WORDS.get(action, ()))
 
 
 def _words(text: str) -> list:
-    return [w for w in re.findall(r"[a-zçğıöşü0-9]+", str(text or "").lower()) if len(w) >= 3]
+    return [w for w in re.findall(r"[a-zçğıöşü0-9]+", tr_lower(text or "")) if len(w) >= 3]
 
 
 def _same(a: str, b: str) -> bool:
@@ -358,6 +358,13 @@ def _noun_in_requirement(source, requirement: str) -> bool:
     return bool(nouns) and any(_same(nouns[0], r) for r in req)
 
 
+def tr_lower(text) -> str:
+    """Türkçe küçük harf: Python "İ".lower() → "i" + birleşen nokta (U+0307) verir; kelime ikiye
+    bölünüyordu (tam deneme 20261202-113330: model kanıtı "İade al" yazdı, "iade" eşleşmedi ve
+    "iade al" plandan düştü)."""
+    return str(text or "").replace("İ", "i").lower().replace("\u0307", "")
+
+
 def quoted(quote, requirement: str) -> bool:
     """Alıntının kelimeleri gereksinimin AYNI cümle parçasında, bu sırayla geçiyor mu (aradaki
     kelimeler atlanabilir; Türkçe ekler için kelime başı 4 harf yeter)? Tam deneme 125321: model
@@ -372,13 +379,13 @@ def quoted(quote, requirement: str) -> bool:
     pieces = [x for x in re.split(r"\.\.\.|…|;", str(quote)) if x.strip()]
     if len(pieces) > 1:
         return any(quoted(x, requirement) for x in pieces)
-    q = re.findall(r"[a-zçğıöşü0-9]+", str(quote or "").lower())
+    q = re.findall(r"[a-zçğıöşü0-9]+", tr_lower(quote or ""))
     if not q:
         return False
 
     def same(a, b):
         return _same(a, b) if len(a) >= 3 and len(b) >= 3 else a == b
-    for clause in re.split(r"[;.\n]+", str(requirement or "").lower()):
+    for clause in re.split(r"[;.\n]+", tr_lower(requirement or "")):
         words, i = re.findall(r"[a-zçğıöşü0-9]+", clause), 0
         for w in words:
             if i < len(q) and same(q[i], w):
