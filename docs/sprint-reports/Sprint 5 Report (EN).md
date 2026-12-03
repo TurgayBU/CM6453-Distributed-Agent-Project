@@ -61,6 +61,13 @@ Model comparison on the same pipeline:
 | Code | qwen2.5-coder:7b | ~15 tokens/s; mistakes are caught per feature and fixed with feedback |
 | Code | qwen2.5-coder:14b | no rejected attempt, but ~5 tokens/s (3× slower) |
 
+The two Master models were then measured with the Sprint 2 benchmark (`model_eval/model_eval_zor.py`, thinking off), which matches what the runs showed: the plan is a reasoning and long-context task, and that is where the 9B model gains most.
+
+| Model | Coding | Reasoning | Context | tokens/s |
+| --- | --- | --- | --- | --- |
+| qwen3.5:4b | 57 | 83 | 80 | 19.1 |
+| qwen3.5:9b-q8_0 | 67 | **90** | **93** | 9.7 |
+
 **Chosen setup:** the larger model where a mistake cannot be repaired later (the plan), the small fast model where every mistake is caught and fixed (the code).
 
 ## What We Did to Fix the Failures
