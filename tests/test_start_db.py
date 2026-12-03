@@ -3,6 +3,7 @@
 Önceden mevcut veritabanında modeller yalnızca yeni ajan eklenince yazılıyordu; Master 9B'ye,
 backend/testing qwen2.5-coder:7b'ye geçtikten sonra panel hâlâ qwen3.5:4b ve gemma3:4b gösteriyordu.
 """
+import json
 import sqlite3
 
 import start
@@ -37,3 +38,22 @@ def test_master_modeli_ortam_degiskeniyle_degisirse_kart_onu_gosterir(tmp_path, 
     monkeypatch.setattr(start.config, "MASTER_MODEL", "qwen3.5:9b")
     start.prepare_database(db, fresh=True)
     assert _models(db)["agent_mahmut"] == "qwen3.5:9b"
+
+
+def test_master_olcumu_yapilinca_puanlar_panelde_dolar(tmp_path, monkeypatch):
+    """model_eval sonucu kendi klasöründe: elle kopyalanmadan veritabanına geçer."""
+    db = tmp_path / "agents.db"
+    eval_file = tmp_path / "model_eval_zor_sonuclari.json"
+    monkeypatch.setattr(import_model_scores, "DATABASE_PATH", db)
+    monkeypatch.setattr(import_model_scores, "EVAL_PATH", eval_file)
+    start.prepare_database(db, fresh=True)
+    with sqlite3.connect(db) as conn:   # ölçüm yokken boş
+        assert conn.execute("SELECT coding_score FROM agents WHERE agent_name = 'agent_mahmut'").fetchone()[0] is None
+
+    eval_file.write_text(json.dumps([{"model": start.config.MASTER_MODEL, "coding": 64, "reasoning": 88,
+                                      "context": 85, "tarih": "2026-12-03 10:00"}]), encoding="utf-8")
+    start.prepare_database(db, fresh=False)
+    with sqlite3.connect(db) as conn:
+        row = conn.execute("SELECT model_name, coding_score, reasoning_score, context_score FROM agents "
+                           "WHERE agent_name = 'agent_mahmut'").fetchone()
+    assert row == (start.config.MASTER_MODEL, 64, 88, 85)

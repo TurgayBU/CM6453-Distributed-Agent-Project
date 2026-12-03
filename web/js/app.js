@@ -312,6 +312,7 @@ function renderAgentCards(agents) {
             }
 
             const skillBars = Object.entries(skillsObj)
+                .filter(([, val]) => typeof val === "number")   // ölçülmemiş puan çizilmez
                 .map(([skill, val]) => {
                     const skillName = {
                         coding: "Coding",

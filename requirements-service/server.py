@@ -175,14 +175,14 @@ def fetch_agents_list(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
                 "category": cat,
                 "status": r["status"] or "offline",
                 "model_name": r["model_name"] or "llama3.2",
-                "coding_score": r["coding_score"] or 0,
-                "reasoning_score": r["reasoning_score"] or 0,
-                "context_score": r["context_score"] or 0,
-                "skills": {
-                    "coding": r["coding_score"] or 0,
-                    "reasoning": r["reasoning_score"] or 0,
-                    "context": r["context_score"] or 0,
-                },
+                # Ölçülmemiş puan 0 değil, boş kalır: panel "puan ölçülmedi" der (0 "çok kötü
+                # model" gibi okunuyordu; qwen3.5:9b-q8_0'ın model_eval sonucu yoktu)
+                "coding_score": r["coding_score"],
+                "reasoning_score": r["reasoning_score"],
+                "context_score": r["context_score"],
+                "skills": {k: v for k, v in (("coding", r["coding_score"]),
+                                             ("reasoning", r["reasoning_score"]),
+                                             ("context", r["context_score"])) if v is not None},
                 "evaluated_at": r["evaluated_at"],
                 "last_heartbeat": heartbeat,
                 "current_task": curr_task,
