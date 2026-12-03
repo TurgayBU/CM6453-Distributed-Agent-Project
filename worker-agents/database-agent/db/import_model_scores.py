@@ -26,8 +26,18 @@ AGENT_MODELS = {
     "agent_mahmut": "qwen3.5:9b-q8_0",  # Master (was qwen3.5:4b); not measured in model_eval
 }
 
-# Models without a model_eval result: the model name is stored, scores stay empty.
-UNMEASURED_OK = {"qwen3.5:9b-q8_0"}
+# A model with no model_eval result is not an error: its name is stored and the scores stay empty
+# (the dashboard then says the scores were not measured). All assigned models are measured now.
+UNMEASURED_OK: set[str] = set()
+
+# model_eval, düşünme modu kapalı ölçümü "<model> (no-think)" diye etiketler; AGENT_MODELS ise
+# Ollama'ya gönderilen gerçek adı tutar. Eşleşme bu eki yok sayar (Sprint 4'te qwen3.5:4b bu yüzden
+# yanlış puan göstermişti; Sprint 5'te 9B ölçümü de "(no-think)" etiketiyle geldi).
+NO_THINK = " (no-think)"
+
+
+def _match(models: dict, model_name: str):
+    return models.get(model_name) or models.get(model_name + NO_THINK)
 
 
 def _load(path):
@@ -49,7 +59,7 @@ def import_scores():
         raise ValueError(f"No model results: {JSON_PATH}")
 
     # Stop before writing if an assigned model has no test result.
-    missing = set(AGENT_MODELS.values()) - set(models) - UNMEASURED_OK
+    missing = {m for m in AGENT_MODELS.values() if _match(models, m) is None} - UNMEASURED_OK
     if missing:
         raise ValueError(f"Missing model results: {sorted(missing)}")
 
@@ -57,7 +67,7 @@ def import_scores():
     # Preserve them as provided instead of assuming UTC.
     with sqlite3.connect(DATABASE_PATH) as conn:
         for agent_name, model_name in AGENT_MODELS.items():
-            result = models.get(model_name)
+            result = _match(models, model_name)
             if result is None:   # UNMEASURED_OK: model adı yazılır, puanlar boş kalır
                 conn.execute("UPDATE agents SET model_name = ?, coding_score = NULL, reasoning_score = NULL, "
                              "context_score = NULL WHERE agent_name = ?", (model_name, agent_name))

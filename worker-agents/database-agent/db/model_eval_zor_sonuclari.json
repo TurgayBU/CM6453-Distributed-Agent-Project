@@ -43,5 +43,14 @@
     "ortalama_sure_sn": 13.3,
     "token_per_sn": 17.4,
     "tarih": "2026-10-11 16:29"
+  },
+  {
+    "model": "qwen3.5:9b-q8_0 (no-think)",
+    "coding": 67,
+    "reasoning": 90,
+    "context": 93,
+    "ortalama_sure_sn": 38.8,
+    "token_per_sn": 9.7,
+    "tarih": "2026-12-03 10:18"
   }
 ]
