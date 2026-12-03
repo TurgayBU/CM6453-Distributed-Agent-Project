@@ -390,7 +390,7 @@ function renderAgentCards(agents) {
                     </div>
 
                     <!-- Skorlar & Yetenekler -->
-                    <div class="space-y-1.5 mb-4">${skillBars}</div>
+                    <div class="space-y-1.5 mb-4">${skillBars || '<p class="text-[10px] text-gray-500">Bu model için puan ölçülmedi</p>'}</div>
 
                     <!-- Alt Bilgi & Hızlı Durum Yönetimi -->
                     <div class="pt-3 border-t border-surface-600/40 flex flex-col gap-2">

@@ -71,11 +71,14 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         from migrate_review import migrate_review
         migrate_review(db_path, verbose=False)
         with sqlite3.connect(db_path) as conn:
-            added = seed_agents(conn)
-        if added:  # yeni eklenen ajanların (agent_ilayda, agent_melisa_review) puanları da yazılsın
-            from import_model_scores import import_scores
-            with contextlib.redirect_stdout(io.StringIO()):
-                import_scores()
+            seed_agents(conn)
+        # Ajan modelleri ve puanları her başlatmada koddaki AGENT_MODELS'ten yazılır. Önceden yalnızca
+        # yeni ajan eklenince yazılıyordu; Sprint 5'te Master 9B'ye, backend/testing 7B'ye geçince
+        # eski veritabanında 4B / gemma kalıyordu (panel yanlış modeli gösteriyordu).
+        from import_model_scores import import_scores
+        with contextlib.redirect_stdout(io.StringIO()):
+            import_scores()
+        _sync_master_model(db_path)
         return "mevcut veritabanı kullanılıyor"
 
     from seed_agents import seed_agents
@@ -87,7 +90,18 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         seed_agents(conn)
     with contextlib.redirect_stdout(io.StringIO()):  # import betiğinin satır satır çıktısını gizle
         import_scores()
+    _sync_master_model(db_path)
     return "veritabanı sıfırdan kuruldu"
+
+
+def _sync_master_model(db_path: Path) -> None:
+    """Panelin Master kartı, Master'ın gerçekten kullandığı modeli göstersin (OLLAMA_MASTER_MODEL ile
+    değiştirildiyse de). Ölçülmemiş modelin puanları boş kalır."""
+    if AGENT_MODELS.get("agent_mahmut") == config.MASTER_MODEL:
+        return
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE agents SET model_name = ?, coding_score = NULL, reasoning_score = NULL, "
+                     "context_score = NULL WHERE agent_name = 'agent_mahmut'", (config.MASTER_MODEL,))
 
 
 def tailscale_instructions(endpoints: dict, port: int) -> str:
