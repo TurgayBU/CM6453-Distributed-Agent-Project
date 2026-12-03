@@ -33,7 +33,9 @@ python3 model_eval_zor.py qwen3.5:4b --no-think   # turn off hidden "thinking" f
 
 ## Getting the scores into the database
 
-Copy `model_eval_zor_sonuclari.json` to `worker-agents/database-agent/db/` and run `python3 import_model_scores.py` there. The agent → model mapping is in `AGENT_MODELS` in that script.
+The dashboard reads the scores from `agents.db` and `start.py` refreshes them at every start, so a new measurement only needs to be in this folder's `model_eval_zor_sonuclari.json`: restart the dashboard and the agent card shows it. (`python3 import_model_scores.py` in `worker-agents/database-agent/db/` does the same by hand; the agent → model mapping is `AGENT_MODELS` in that script.)
+
+A model with no measurement is not an error: its name is stored and the card says the scores were not measured.
 
 ## Results (Oct 10–11, 2026)
 
@@ -43,6 +45,7 @@ Copy `model_eval_zor_sonuclari.json` to `worker-agents/database-agent/db/` and r
 | gemma3:4b | 76 | 73 | 73 |
 | qwen2.5:7b | 72 | 77 | 73 |
 | qwen3.5:4b (thinking off) | 57 | 83 | 80 |
+| qwen3.5:9b-q8_0 (thinking off) | not measured yet — Sprint 5 Master model | | |
 | llama3.2:3b | 57 | 77 | 60 |
 
 Speeds were measured on a fanless laptop during a long session; compare them relative to each other only.
