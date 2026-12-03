@@ -1649,3 +1649,25 @@ def test_islemsiz_tablonun_islemleri_kendi_kanitindan_cikarilir():
     assert set(a["entities"]) == {"customers", "appointments"}
     assert {("appointments", "create"), ("appointments", "delete"), ("appointments", "list")} <= \
         {(o["entity"], o["action"]) for o in a["operations"]}
+
+
+def test_serbest_yazilmis_gereksinimde_her_tablo_eklenip_listelenebilir():
+    """Panelden girilen serbest cümlede "kitap ekle" gibi bir fiil yok; kanıt denetimi kitap ve üye
+    eklemeyi düşürüyordu, geriye kitap eklenemeyen bir kütüphane kalıyordu."""
+    r = "Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin, kütüphaneci iadeleri takip etsin"
+    analysis = json.dumps({"app_name": "Library", "entities": [
+        {"name": "books", "singular": "book", "source": "kitap", "fields": [{"name": "title", "type": "TEXT"}]},
+        {"name": "members", "singular": "member", "source": "üye", "fields": [{"name": "name", "type": "TEXT"}]},
+        {"name": "loans", "singular": "loan", "source": "ödünç", "fields": [
+            {"name": "book_id", "type": "INTEGER", "references": "books"},
+            {"name": "member_id", "type": "INTEGER", "references": "members"}]}],
+        "operations": [
+            {"entity": "books", "action": "list", "source": "kitap arayıp"},
+            {"entity": "loans", "action": "create", "source": "ödünç alabilsin"},
+            {"entity": "loans", "action": "update", "source": "iadeleri takip etsin"}],
+        "rules": []})
+    ops = {(o["entity"], o["action"]) for o in build_plan.parse_analysis(analysis, r)["operations"]}
+    for table in ("books", "members", "loans"):
+        assert (table, "create") in ops and (table, "list") in ops, (table, ops)
+    assert ("loans", "update") in ops
+    assert not any(a == "delete" for _t, a in ops)   # silme istenmedi, eklenmez
