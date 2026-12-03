@@ -277,7 +277,9 @@ def analysis_prompt(requirement: str) -> str:
         "a record makes no sense without it; max_length for TEXT. A link to another table is a "
         "field named <singular>_id with type INTEGER. A record that connects other records (a "
         "booking connects a customer and a room, a loan connects an item and a person) MUST have "
-        "one <singular>_id field for each table it connects.",
+        "one <singular>_id field for each table it connects. Every table MUST also have at least "
+        "one field that says which record it is (a name, a title ...), otherwise its records "
+        "cannot be told apart.",
         "3. operations: what the users of THIS requirement must be able to do, each written as "
         f"ONE action on an entity: {', '.join(ACTIONS)}. A domain action becomes one of these "
         "(borrowing = create on the loans table, returning = update on it, cancelling an "
@@ -485,6 +487,12 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         if requirement and from_requirement(ent.get("source"), requirement) is False and \
                 not _noun_in_requirement(ent.get("source"), requirement):
             continue  # gereksinimde olmayan tablo (model örnek ya da başka uygulama uydurdu)
+        if not fields:
+            # Hiç alanı olmayan tablo: kayıtlar ayırt edilemez ve ekleme fonksiyonu yazılamaz (panel
+            # denemesi 20261203: members ve books yalnızca id ile geldi, model 11 denemede ekleme
+            # yazamadı, sayfada form çıkmadı). Yalnızca bağlantı alanı olan tabloya (ödünç) ad
+            # eklenmez: bağlı kayıtların adıyla gösterilir.
+            fields.append({"name": "name", "type": "TEXT", "required": True, "max_length": 200})
         entities[name] = fields
         sources[name] = str(ent.get("source") or "")
         sing = ident(ent.get("singular"))

@@ -1671,3 +1671,25 @@ def test_serbest_yazilmis_gereksinimde_her_tablo_eklenip_listelenebilir():
         assert (table, "create") in ops and (table, "list") in ops, (table, ops)
     assert ("loans", "update") in ops
     assert not any(a == "delete" for _t, a in ops)   # silme istenmedi, eklenmez
+
+
+def test_alansiz_tablo_tanimlayici_alan_alir():
+    """Panel denemesi 20261203: members ve books yalnızca id ile geldi; üye adı ve kitap başlığı
+    olmadığı için backend ekleme fonksiyonunu yazamadı (11 deneme) ve sayfada form çıkmadı."""
+    r = "Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin, kütüphaneci iadeleri takip etsin"
+    analysis = json.dumps({"app_name": "Library", "entities": [
+        {"name": "members", "singular": "member", "source": "üye", "fields": []},
+        {"name": "books", "singular": "book", "source": "kitap", "fields": []},
+        {"name": "loans", "singular": "loan", "source": "ödünç", "fields": [
+            {"name": "member_id", "type": "INTEGER", "references": "members"},
+            {"name": "book_id", "type": "INTEGER", "references": "books"}]}],
+        "operations": [{"entity": "loans", "action": "create", "source": "ödünç alabilsin"},
+                       {"entity": "loans", "action": "update", "source": "iadeleri takip etsin"}],
+        "rules": []})
+    a = build_plan.parse_analysis(analysis, r)
+    for table in ("members", "books"):
+        own = a["entities"][table]
+        assert own and own[0]["type"] == "TEXT" and own[0].get("required"), (table, own)
+    # yalnızca bağlantı alanı olan tabloya ad eklenmez: bağlı kayıtların adıyla gösterilir
+    assert [f["name"] for f in a["entities"]["loans"]] == ["member_id", "book_id"]
+    assert "at least one field that says which record it is" in build_plan.analysis_prompt(r)
