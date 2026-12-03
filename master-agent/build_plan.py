@@ -529,6 +529,17 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
             if m:
                 used |= {x for x in entities if singulars.get(x) == m.group(1) or x in (m.group(1) + "s", m.group(1))}
     entities = {e: f for e, f in entities.items() if e in used}
+    # Her tablonun bir ekleme işlemi olmalı: kayıt oluşturulamayan tablo uygulamayı kullanılamaz
+    # yapar (liste kuralının aynısı). Serbest yazılmış gereksinimlerde ("üyeler kitap arayıp ödünç
+    # alabilsin") model "kitap ekle" diyen bir kanıt bulamıyor ve kitap/üye ekleme düşüyordu.
+    for entity in entities:
+        have_e = {(o["entity"], o["action"]) for o in ops}
+        if (entity, "create") not in have_e:
+            ops.append({"entity": entity, "action": "create",
+                        "title": f"Add {entity.replace('_', ' ')}", "ui": ""})
+        if (entity, "list") not in have_e:   # eklenen kayıt görülebilsin
+            ops.append({"entity": entity, "action": "list",
+                        "title": f"List {entity.replace('_', ' ')}", "ui": ""})
     have = {(o["entity"], o["action"]) for o in ops}
     rules = []
     for r in data.get("rules") or []:
