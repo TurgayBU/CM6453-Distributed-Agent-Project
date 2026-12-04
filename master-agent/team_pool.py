@@ -7,6 +7,9 @@ sanal ajana atanır; asıl bilgisayar görev GÖNDERİLİRKEN seçilir:
 - O an boşta olan ve modeli görevin yetenek ağırlıklarına en uygun bilgisayar seçilir
   (Sprint 2 model ölçümleri; ölçülmemiş model için ortalama puan).
 - Boşta bilgisayar yoksa görev ortak sırada bekler; ilk boşalan bilgisayar alır.
+- Sıradaki görev (ör. bağlantısı kopan bilgisayardan geri alınan) de ilk soran
+  bilgisayara değil, o an boşta olanlar arasından en uygun olana ve yalnızca ona verilir;
+  görevi kaybeden bilgisayar, başka uygun bilgisayar varken yeniden seçilmez.
 
 Bağlantıyı katılan bilgisayar açar: birkaç saniyede bir Master'a "bana iş var mı?"
 (POST /api/pool/next) diye sorar, sonucu POST /api/results ile gönderir. Master'ın
@@ -71,6 +74,8 @@ class TeamPool:
         self._clock = clock
         self.members: dict = {}          # ad -> bilgi
         self.waiting: list = []          # hiçbir bilgisayara verilemeyen görevler (payload)
+        self.lost_by: dict = {}          # task_id -> görevi kaybeden bilgisayarlar (bağlantı koptu,
+                                         #            sonucu ulaşmadı); yeniden seçilmezler
 
     # ---------- üyeler ----------
     @staticmethod
@@ -167,8 +172,27 @@ class TeamPool:
             return None
         return self.members.get(clean_name(prev[len(MEMBER_PREFIX):]))
 
+    def _lost(self, name: str, payload: dict) -> None:
+        """Bilgisayarın bu görevi kaybettiğini kaydeder (kilit tutulurken çağrılır)."""
+        task_id = payload.get("task_id")
+        if task_id:
+            self.lost_by.setdefault(task_id, set()).add(name)
+
     def accepts(self, m: dict, payload: dict) -> bool:
-        """Bu bilgisayar bu görevi alabilir mi? Düzeltme, ilk kodu yazan bilgisayara gider
+        """Bu bilgisayar bu görevi alabilir mi? Görevi daha önce kaybeden bilgisayar, görevi
+        alabilecek başka bağlı bilgisayar varsa seçilmez (yalnız kendisi kaldıysa yine alır,
+        yoksa görev sonsuza kadar beklerdi)."""
+        lost = self.lost_by.get(payload.get("task_id")) or set()
+        if m["name"] in lost:
+            others = [o for o in self.members.values()
+                      if o is not m and o["name"] not in lost and self._active(o)
+                      and self._accepts_fix(o, payload)]
+            if others:
+                return False
+        return self._accepts_fix(m, payload)
+
+    def _accepts_fix(self, m: dict, payload: dict) -> bool:
+        """Düzeltme görevi kuralı: düzeltme, ilk kodu yazan bilgisayara gider
         (bağlıysa; meşgulse sırada bekler). O bağlı değilse yalnızca en az onun kadar iyi
         modele gider. Tam denemede onaylanmış frontend'in düzeltmesi daha zayıf modele
         (gemma3) gitti, 3 denemede de bozuk HTML üretti ve frontend tamamen düştü."""
@@ -211,6 +235,8 @@ class TeamPool:
             if self._active(m) or (m["running"] is None and not m["outbox"]):
                 continue
             tasks = ([m["running"]] if m["running"] else []) + m["outbox"]
+            if m["running"]:
+                self._lost(m["name"], m["running"])
             self.waiting[:0] = tasks
             m["running"], m["outbox"] = None, []
             lost.append((m["name"], tasks))
@@ -243,7 +269,7 @@ class TeamPool:
         dolunca zaman aşımı olarak işaretlenir)."""
         name = clean_name(name)
         lost = None
-        payload, from_queue = None, False
+        payload, from_queue, reserved = None, False, []
         with self._lock:
             reclaimed = self._reclaim()
             m = self.members.get(name)
@@ -254,21 +280,44 @@ class TeamPool:
                     # ulaşmadı ya da sonucu Master'a ulaşmadı.
                     lost, m["running"] = m["running"], None
                     m["failed"] += 1
+                    self._lost(name, lost)
                 if m["running"] is None and not busy:
                     if m["outbox"]:
                         payload = m["outbox"].pop(0)
                     else:
-                        # sıradaki ilk uygun görev (düzeltmeler yalnızca uygun bilgisayara)
-                        index = next((i for i, w in enumerate(self.waiting) if self.accepts(m, w)), None)
-                        if index is not None:
-                            payload, from_queue = self.waiting.pop(index), True
+                        payload, reserved = self._from_queue(m)
+                        from_queue = payload is not None
                     if payload is not None:
                         m["running"], m["started"] = payload, self._clock()
         self._report_reclaimed(reclaimed)
+        for task_title, other in (reserved if m is not None and not busy else []):
+            self._event("run", f"Sıradaki '{task_title}' görevi boştakiler arasında en uygun "
+                               f"bilgisayara ayrıldı: {other}", agent=MEMBER_PREFIX + other)
         if lost is not None:
             self._event("error", f"{name}: '{lost.get('title')}' görevinin sonucu Master'a ulaşmadı",
                         agent=MEMBER_PREFIX + name, task_id=lost.get("task_id"))
         return payload, from_queue
+
+    def _from_queue(self, m: dict) -> tuple:
+        """Ortak sıradan m'ye görev (kilit tutulurken çağrılır). Sıradaki her uygun görev için
+        o an boşta olanlar arasından en uygun bilgisayar seçilir (pick): m ise görev ona verilir;
+        başkasıysa görev yalnızca o bilgisayara ayrılır (outbox) ve m sıradaki görevlere bakar.
+        Böylece aynı anda birden fazla bilgisayar boşsa görev ilk sorana değil en uygun olana,
+        ve tek bir bilgisayara gider. Döndürür: (m'nin görevi ya da None, [(başlık, ayrılan)])."""
+        reserved = []
+        i = 0
+        while i < len(self.waiting):
+            task = self.waiting[i]
+            if not self.accepts(m, task):
+                i += 1
+                continue
+            best = self.pick(task) or m["name"]
+            self.waiting.pop(i)
+            if best == m["name"]:
+                return task, reserved
+            self.members[best]["outbox"].append(task)
+            reserved.append((task.get("title"), best))
+        return None, reserved
 
     def complete(self, name: str, task_id: str, ok: bool) -> None:
         name = clean_name(name.replace(MEMBER_PREFIX, "", 1))
