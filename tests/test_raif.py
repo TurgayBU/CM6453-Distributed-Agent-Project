@@ -14,6 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "master-agent"))
+sys.path.insert(0, str(ROOT / "shared"))
 
 import build_plan  # noqa: E402
 import raif_hazirla  # noqa: E402
@@ -75,3 +76,20 @@ def test_uretilen_job_betigi_calisabilir_ve_dogru_model():
 @pytest.mark.parametrize("model", ["qwen3:8b", "qwen3:30b-a3b"])
 def test_raifteki_modeller_secilebilir(model):
     assert f"MODEL = {model!r}" in raif_hazirla.build(REQ, model, 8192, 2000)
+
+
+# --------------------------------------------------- Master uzak Ollama'da (DGX, SSH tüneli)
+def test_master_ayri_ollama_adresi_kullanir(monkeypatch):
+    """Plan DGX'teki modelle, kod yerel modelle: Master'ın adresi ayrı verilebilir."""
+    import importlib
+
+    monkeypatch.setenv("OLLAMA_MASTER_HOST", "localhost:11500")
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    import config as config_module
+    config_module = importlib.reload(config_module)
+    assert config_module.MASTER_OLLAMA_HOST == "http://localhost:11500"
+    assert config_module.OLLAMA_HOST != config_module.MASTER_OLLAMA_HOST   # ajanlar yerelde kalır
+
+    monkeypatch.delenv("OLLAMA_MASTER_HOST")
+    config_module = importlib.reload(config_module)
+    assert config_module.MASTER_OLLAMA_HOST == config_module.OLLAMA_HOST   # verilmezse aynı

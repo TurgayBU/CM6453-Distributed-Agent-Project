@@ -230,6 +230,11 @@ class _LoggingClient(HttpAgentClient):
         return ok
 
 
+def _master_host() -> str:
+    """Planı yapan Master'ın Ollama adresi (OLLAMA_MASTER_HOST verilmişse o, yoksa bu bilgisayar)."""
+    return getattr(config, "MASTER_OLLAMA_HOST", None) or config.OLLAMA_HOST
+
+
 class ControlCenter:
     def __init__(self, db_path: Path, endpoints: Optional[dict] = None,
                  poll_interval: float = 2.0, llm_factory: Optional[Callable] = None,
@@ -327,7 +332,7 @@ class ControlCenter:
     # ---------- ajanlar ----------
     PREFERRED_MODELS = ("qwen2.5-coder:7b", "gemma3:4b", "qwen2.5:7b", "qwen3.5:4b")
 
-    def _installed_models(self) -> Optional[list]:
+    def _installed_models(self) -> Optional[list]:  # noqa: D401
         """Bu bilgisayarın Ollama'sındaki modeller (10 sn önbellek); Ollama kapalıysa None."""
         cached = getattr(self, "_models_cache", None)
         if cached and time.monotonic() - cached[0] < 10:
@@ -1342,7 +1347,7 @@ class ControlCenter:
     # ---------- LLM ----------
     def llm_status(self) -> dict:
         from llm_client import OllamaClient
-        client = OllamaClient(model=config.MASTER_MODEL, base_url=config.OLLAMA_HOST,
+        client = OllamaClient(model=config.MASTER_MODEL, base_url=_master_host(),
                               think=getattr(config, "OLLAMA_THINK", None))
         return {"ollama": client.health_check(), "model": config.MASTER_MODEL}
 
@@ -1351,8 +1356,10 @@ class ControlCenter:
             return self._llm_factory(mode)
         if mode == "ollama":
             from llm_client import OllamaClient
-            model = self._usable_model(config.MASTER_MODEL, "Master")
-            return OllamaClient(model=model, base_url=config.OLLAMA_HOST,
+            uzak = _master_host() != config.OLLAMA_HOST
+            # Uzak Master (ör. DGX) kendi model listesini taşır; yerel listeye göre düşürülmez
+            model = config.MASTER_MODEL if uzak else self._usable_model(config.MASTER_MODEL, "Master")
+            return OllamaClient(model=model, base_url=_master_host(),
                                 timeout=config.OLLAMA_TIMEOUT,
                                 think=getattr(config, "OLLAMA_THINK", None))
         from main import MockLLM
