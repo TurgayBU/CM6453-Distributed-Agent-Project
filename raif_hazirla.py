@@ -53,7 +53,11 @@ NUM_PREDICT = {num_predict}
 
 
 def ask(model, prompt):
-    payload = {{"model": model, "prompt": prompt, "stream": False, "think": False,
+    # format=json: Ollama cevabı JSON dilbilgisiyle sınırlar. qwen3 "think": False'u yok sayıp
+    # akıl yürütmeyi düz metin olarak yazabiliyor (job 28: 4000 token düşünce, JSON yarım kaldı).
+    # "/no_think" qwen3'ün kendi düşünmeyi kapatma anahtarı.
+    payload = {{"model": model, "prompt": prompt + "\\n/no_think", "stream": False,
+               "think": False, "format": "json",
                "options": {{"num_ctx": NUM_CTX, "num_predict": NUM_PREDICT}}}}
     request = urllib.request.Request(
         OLLAMA + "/api/generate",
@@ -77,7 +81,14 @@ except urllib.error.URLError as exc:
     raise SystemExit(1)
 
 seconds = time.time() - start
-answer = result.get("response", "")
+answer = result.get("response", "").strip()
+if "</think>" in answer:
+    answer = answer.split("</think>", 1)[1].strip()
+try:
+    json.loads(answer)
+    valid = True
+except ValueError:
+    valid = False
 print(answer)
 print("-" * 60)
 print(f"Süre: {{seconds:.0f}} sn · okunan {{result.get('prompt_eval_count', 0)}} token · "
@@ -85,13 +96,17 @@ print(f"Süre: {{seconds:.0f}} sn · okunan {{result.get('prompt_eval_count', 0)
 
 out = Path("/outputs")
 try:
-    (out / "analiz.json").write_text(answer, encoding="utf-8")
+    (out / ("analiz.json" if valid else "analiz_ham.txt")).write_text(answer, encoding="utf-8")
     (out / "analiz_bilgi.json").write_text(json.dumps({{
         "model": MODEL, "requirement": REQUIREMENT, "seconds": round(seconds, 1),
         "prompt_tokens": result.get("prompt_eval_count"), "output_tokens": result.get("eval_count"),
-        "done_reason": result.get("done_reason"),
+        "done_reason": result.get("done_reason"), "valid_json": valid,
     }}, ensure_ascii=False, indent=1), encoding="utf-8")
-    print("Yazıldı: /outputs/analiz.json")
+    if valid:
+        print("Yazıldı: /outputs/analiz.json (geçerli JSON)")
+    else:
+        print("UYARI: cevap geçerli JSON değil -> /outputs/analiz_ham.txt "
+              f"(bitme sebebi: {{result.get('done_reason')}})")
 except OSError as exc:
     print("/outputs yazılamadı:", exc)
 '''
@@ -108,7 +123,7 @@ def main(argv=None) -> int:
     ap.add_argument("gereksinim", help="Uygulamanın gereksinimi (tam_deneme.py ile aynı metin)")
     ap.add_argument("--model", default=DEFAULT_MODEL, help=f"RAIF'teki Ollama modeli (varsayılan: {DEFAULT_MODEL})")
     ap.add_argument("--ctx", type=int, default=16384, help="num_ctx")
-    ap.add_argument("--cikti", type=int, default=4000, help="num_predict")
+    ap.add_argument("--cikti", type=int, default=8000, help="num_predict")
     ap.add_argument("--dosya", type=Path, default=OUT_FILE)
     args = ap.parse_args(argv)
 
