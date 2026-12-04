@@ -462,9 +462,12 @@ def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
 SAMPLE = {"INTEGER": 1, "INT": 1, "REAL": 1.5, "NUMERIC": 1, "BOOLEAN": True}
 
 
-def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional[dict]:
+def _sample_body(code: str, table: str, refs: Optional[dict] = None,
+                 variant: int = 0) -> Optional[dict]:
     """Koddaki SCHEMA'dan tablonun sütunları için geçerli görünen bir gövde (id, created_at ve
-    başka tabloya bağlanan *_id sütunları olan tablolar için None: geçerli kayıt kurulamaz)."""
+    başka tabloya bağlanan *_id sütunları olan tablolar için None: geçerli kayıt kurulamaz).
+    variant > 0: metin değerleri farklı olur (deneme1@example.com); aynı tabloya ikinci kayıt
+    UNIQUE sütunlara takılmasın."""
     m = re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?" + re.escape(table) +
                   r"[\"`\]]?\s*\((.*?)\)\s*;", code, flags=re.I | re.S)
     if not m:
@@ -516,9 +519,9 @@ def _sample_body(code: str, table: str, refs: Optional[dict] = None) -> Optional
         elif "date" in low or "day" in low:
             body[name] = "2026-01-31"
         elif "mail" in low:
-            body[name] = "deneme@example.com"
+            body[name] = f"deneme{variant or ''}@example.com"
         else:
-            body[name] = "Deneme çğış"  # Türkçe harf: isascii() gibi uydurma kontroller yakalansın
+            body[name] = "Deneme çğış" + (f" {variant}" if variant else "")  # Türkçe harf: isascii() gibi uydurma kontroller yakalansın
         limit = limits.get(name)
         if isinstance(body.get(name), str) and isinstance(limit, int) and len(body[name]) > limit:
             short = {"time": "10:00", "date": "2026-01-31"}
@@ -541,7 +544,9 @@ def _ref_ids(port: int, code: str, table: str, posts: set) -> dict:
                 r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?(\w+)", code, flags=re.I)):
             refs[name] = 1   # bağlanacak tablo planda yok (borrower_id): düz sayı alanı gibi denenir
             continue
-        body = _sample_body(code, target.rstrip("/").split("/")[-1]) if target else None
+        # variant=1: bağlantı için eklenen kayıt, tablonun kendi denemesiyle çakışmasın (inceleme
+        # demosu 20261202: aynı e-postayla ikinci üye; UNIQUE'de 400 döndüren DOĞRU backend reddedildi)
+        body = _sample_body(code, target.rstrip("/").split("/")[-1], variant=1) if target else None
         got = _request(port, "POST", target, json.dumps(body).encode()) if body else None
         try:
             refs[name] = json.loads(got[1] or b"{}").get("id") if got and got[0] < 300 else None
