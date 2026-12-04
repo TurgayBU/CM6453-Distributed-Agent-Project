@@ -71,6 +71,26 @@ def _table_exists(conn, name: str) -> bool:
                         (name,)).fetchone() is not None
 
 
+def _plan_card(conn, req_id: int) -> Optional[dict]:
+    """Panelin Plan kartı: planı kim yaptı (RAIF DGX / yerel model / dosya), tablolar, parçalar.
+    Plan yoksa (tek seferde yapım) None."""
+    if not _table_exists(conn, "build_plans"):
+        return None
+    row = conn.execute("SELECT plan FROM build_plans WHERE requirement_id = ?", (req_id,)).fetchone()
+    if not row:
+        return None
+    try:
+        plan = json.loads(row[0])
+    except (ValueError, TypeError):
+        return None
+    contract = plan.get("contract") or {}
+    tables = [e.get("name") for e in contract.get("entities") or []] or list(plan.get("resources") or {})
+    return {**(plan.get("planner") or {"where": "local"}),
+            "tables": [t for t in tables if t],
+            "parts": [p.get("name") for p in plan.get("parts") or []],
+            "endpoints": len(contract.get("endpoints") or [])}
+
+
 def requirement_progress(conn, requirement_id: Optional[int] = None,
                          now: Optional[datetime] = None) -> Optional[dict]:
     """Gereksinimin adım adım durumu. Gereksinim yoksa None."""
@@ -203,6 +223,7 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
 
     from conflict_resolution import conflict_records
     return {
+        "plan": _plan_card(conn, req_id),
         "conflicts": conflict_records(conn, req_id),
         "requirement": {"id": req_id, "text": text},
         "state": state,

@@ -16,6 +16,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -662,7 +663,7 @@ def _ready_analysis(say: Callable[[str], None]) -> Optional[str]:
     return raw
 
 
-def _raif_analysis(requirement: str, say: Callable[[str], None]) -> Optional[str]:
+def _raif_analysis(requirement: str, say: Callable[[str], None], info: Optional[dict] = None) -> Optional[str]:
     """shared/raif_local.json varsa analiz RAIF DGX'teki büyük modele GPU işi olarak yaptırılır
     (raif_client); yoksa ya da iş başarısız olursa None: Master kendi modeliyle planlar."""
     try:
@@ -671,16 +672,29 @@ def _raif_analysis(requirement: str, say: Callable[[str], None]) -> Optional[str
         return None
     if not raif_client.settings():
         return None
-    return raif_client.analysis_via_raif(requirement, say)
+    if info is not None:
+        info["tried"] = True
+    return raif_client.analysis_via_raif(requirement, say, info=info)
 
 
-def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Optional[dict]:
+def plan_from_analysis(llm, requirement: str, say: Callable[[str], None],
+                       planner: Optional[dict] = None) -> Optional[dict]:
     """Katmanlı plan: (1) analiz: tablolar, alanlar, işlemler, iş kuralları (modelin tek kısa
     cevabı, kodla doğrulanır); (2) parçalar ve endpoint'leri kodla; (3) Master planı gereksinime
     göre gözden geçirir, eksik işlem varsa eklenir; (4) belge seti (ortak sözleşme + database,
     backend, frontend, testing belgeleri) analizden kodla yazılır. Analiz çıkmazsa None."""
     analysis, raws = None, []
-    ready = _ready_analysis(say) or _raif_analysis(requirement, say)   # analiz DGX'te (hazır ya da otomatik)
+    planner = {} if planner is None else planner
+    ready = _ready_analysis(say)   # analiz başka yerde hazırlandı (dosya)
+    if ready:
+        planner.update(where="file", name=Path(os.environ.get("CM_ANALYSIS_FILE", "")).name)
+    else:
+        raif = {}
+        ready = _raif_analysis(requirement, say, raif)   # RAIF DGX (shared/raif_local.json)
+        if ready:
+            planner.update(where="raif", **{k: v for k, v in raif.items() if k != "tried"})
+        elif raif.get("tried"):
+            planner["raif_error"] = raif.get("error") or "DGX'ten analiz alınamadı"
     for _ in range(TRIES):
         try:
             raw = ready or _ask(llm, analysis_prompt(requirement))
@@ -781,9 +795,21 @@ def make_plan(llm, requirement: str, max_parts: int = MAX_PARTS,
     """Önce katmanlı plan (analiz → parçalar → gözden geçirme → detay); analiz çıkmazsa
     parça listesi + her parça için ayrı detaylandırma isteği."""
     say = on_step or (lambda _msg: None)
-    layered = plan_from_analysis(llm, requirement, say)
+    planner, began = {}, time.monotonic()
+
+    def with_planner(plan: dict) -> dict:
+        """Panelin Plan kartı: planı kim yaptı (RAIF DGX / yerel model / dosya), ne kadar sürdü."""
+        info = dict(planner)
+        info.setdefault("where", "local")
+        if info["where"] == "local":
+            info["model"] = getattr(llm, "model", None) or type(llm).__name__
+        info["total_seconds"] = round(time.monotonic() - began, 1)
+        plan["planner"] = info
+        return plan
+
+    layered = plan_from_analysis(llm, requirement, say, planner)
     if layered:
-        return layered
+        return with_planner(layered)
     names = None
     for _ in range(TRIES):
         try:
@@ -794,7 +820,7 @@ def make_plan(llm, requirement: str, max_parts: int = MAX_PARTS,
             break
     if not names:
         say("Plan: parça listesi çıkarılamadı; tek parçalık plan kullanılıyor")
-        return fallback_plan(requirement)
+        return with_planner(fallback_plan(requirement))
     say(f"Plan: {len(names)} parça — " + ", ".join(p["name"] for p in names))
 
     plan = {"requirement": requirement, "parts": [], "resources": {}}
@@ -820,14 +846,14 @@ def make_plan(llm, requirement: str, max_parts: int = MAX_PARTS,
         say(f"Plan: {number}. parça detaylandırıldı ({part['name']}: {eps})")
     if not any(p["endpoints"] for p in plan["parts"]):
         say("Plan: hiçbir parçada endpoint yok; tek parçalık plan kullanılıyor")
-        return fallback_plan(requirement)
+        return with_planner(fallback_plan(requirement))
     before = [len(p["endpoints"]) for p in plan["parts"]]
     rebalance(plan)
     after = [len(p["endpoints"]) for p in plan["parts"]]
     if after != before:
         say("Plan: endpoint'ler parçaların adına göre dağıtıldı (" +
             ", ".join(f"{p['no']}. parça: {n}" for p, n in zip(plan["parts"], after)) + ")")
-    return plan
+    return with_planner(plan)
 
 
 def plan_markdown(plan: dict) -> str:

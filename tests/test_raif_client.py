@@ -284,6 +284,25 @@ def test_master_plani_dgx_analiziyle_kurar(raif, tmp_path, monkeypatch):
     assert ("loans", "update") in ops and ("books", "delete") in ops
     assert not any("Analyse ONLY the requirement" in p for p in llm.prompts)
     assert fake.uploads
+    # panelin Plan kartı: planı RAIF DGX yaptı, iş numarası ve süre
+    planner = plan["planner"]
+    assert planner["where"] == "raif" and planner["job"] == 28 and planner["model"] == "qwen3:30b-a3b"
+    assert planner["seconds"] >= 0 and planner["total_seconds"] >= planner["seconds"]
+
+    import sqlite3
+    import progress
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE requirements (id INTEGER PRIMARY KEY, requirement_text TEXT, created_at TEXT)")
+    conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, task_id TEXT, requirement_id INTEGER, category TEXT, "
+                 "title TEXT, description TEXT, status TEXT)")
+    conn.execute("CREATE TABLE task_routing (id INTEGER PRIMARY KEY, task_id INTEGER, agent_id INTEGER, "
+                 "dispatch_status TEXT, sent_at TEXT, error_message TEXT)")
+    conn.execute("CREATE TABLE agents (id INTEGER PRIMARY KEY, agent_name TEXT, model_name TEXT)")
+    conn.execute("INSERT INTO requirements VALUES (1, ?, '2026-12-04 15:00:00')", (REQ,))
+    build_plan.save_plan(conn, 1, plan)
+    card = progress.requirement_progress(conn, 1)["plan"]
+    assert card["where"] == "raif" and card["job"] == 28
+    assert card["tables"] == ["books", "members", "loans"] and card["endpoints"] >= 7 and card["parts"]
 
 
 def test_dgx_ulasilamazsa_master_kendi_modeliyle_planlar(tmp_path, monkeypatch):
@@ -294,6 +313,9 @@ def test_dgx_ulasilamazsa_master_kendi_modeliyle_planlar(tmp_path, monkeypatch):
     notes = []
     assert build_plan._raif_analysis(REQ, notes.append) is None
     assert "ulaşılamadı" in notes[-1]
+    # tam planda: Master yerel modelle planlar, kart sebebini gösterir
+    plan = build_plan.make_plan(SadeceInceleme(), REQ)
+    assert plan["planner"]["where"] == "local" and "ulaşılamadı" in plan["planner"]["raif_error"]
 
 
 def test_sertifika_dogrulanir_kok_sertifikalar_certifiden():

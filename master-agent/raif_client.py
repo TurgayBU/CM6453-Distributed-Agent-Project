@@ -231,11 +231,22 @@ class RaifClient:
 
 
 def analysis_via_raif(requirement: str, say: Callable[[str], None] = print, conf: Optional[dict] = None,
-                      client: Optional[RaifClient] = None, sleep=time.sleep, clock=time.monotonic) -> Optional[str]:
-    """Analiz cevabı (modelin ham metni) ya da None. say: panele/rapora not."""
+                      client: Optional[RaifClient] = None, sleep=time.sleep, clock=time.monotonic,
+                      info: Optional[dict] = None) -> Optional[str]:
+    """Analiz cevabı (modelin ham metni) ya da None. say: panele/rapora not.
+    info: panel için doldurulur (model, job, seconds; başarısızsa error)."""
     conf = conf or settings()
     if not conf:
         return None
+    info = {} if info is None else info
+    info.update(model=conf["model"])
+    began = clock()
+    _say = say
+
+    def say(msg):   # noqa: F811  başarısızlık notu panelde de görünsün
+        if "Master kendi modeliyle" in msg or "kullanılamadı" in msg:
+            info["error"] = msg.replace("; Master kendi modeliyle planlıyor", "")
+        _say(msg)
     sys.path.insert(0, str(ROOT))
     import raif_hazirla   # noqa: E402  (build_plan'ı içe aktarır; burada zaten yüklü)
 
@@ -250,6 +261,7 @@ def analysis_via_raif(requirement: str, say: Callable[[str], None] = print, conf
         client.upload("workspace", script, code.encode("utf-8"))
         created.append(("workspace", f"workspace/{script}"))
         job = client.start(script)
+        info["job"] = job
         say(f"RAIF DGX: iş {job} başladı ({conf['model']})")
         deadline = clock() + float(conf["timeout_min"]) * 60
 
@@ -258,7 +270,8 @@ def analysis_via_raif(requirement: str, say: Callable[[str], None] = print, conf
             raw = client.download(f"outputs/{stem}.json")
             if raw is not None:
                 created.extend([("outputs", f"outputs/{stem}.json"), ("outputs", f"outputs/{stem}_bilgi.json")])
-                say(f"RAIF DGX: iş {job} bitti, analiz alındı")
+                info["seconds"] = round(clock() - began, 1)
+                say(f"RAIF DGX: iş {job} bitti, analiz alındı ({info['seconds']:.0f} sn)")
                 return "json", raw.decode("utf-8-sig")
             if client.download(f"outputs/{stem}_ham.txt") is not None:
                 created.extend([("outputs", f"outputs/{stem}_ham.txt"), ("outputs", f"outputs/{stem}_bilgi.json")])
