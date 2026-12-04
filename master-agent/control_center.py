@@ -1349,7 +1349,13 @@ class ControlCenter:
         from llm_client import OllamaClient
         client = OllamaClient(model=config.MASTER_MODEL, base_url=_master_host(),
                               think=getattr(config, "OLLAMA_THINK", None))
-        return {"ollama": client.health_check(), "model": config.MASTER_MODEL}
+        info = {"ollama": client.health_check(), "model": config.MASTER_MODEL}
+        try:   # plan analizi RAIF DGX'te mi (shared/raif_local.json)
+            import raif_client
+            info["plan"] = raif_client.label()
+        except Exception:  # noqa: BLE001
+            info["plan"] = ""
+        return info
 
     def _make_llm(self, mode: str):
         if self._llm_factory:

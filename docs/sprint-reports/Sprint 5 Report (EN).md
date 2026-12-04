@@ -87,6 +87,8 @@ The build was then run with **one model on the laptop** (`--kisi 1 --model qwen2
 
 The same command after this change: **done in 6:48, 39/39 tests, integration 5/5**. The backend took 3:06 instead of 6:22 and the model wrote 110 lines instead of 198. This is the fastest correct full build of the library so far, with a single 7B model in the laptop's memory.
 
+**Automatic DGX Master (#109).** The manual steps are now done by the Master itself (`master-agent/raif_client.py`). If `shared/raif_local.json` exists (RAIF user name, password and project; the file is in `.gitignore` and never committed, see `raif_local.example.json`), the plan's analysis step signs in to RAIF, uploads a job script with a unique name, starts the GPU job, waits for `/outputs/<name>.json`, downloads it and deletes the files it created. If anything fails (wrong password, RAIF unreachable, job failed or invalid JSON, 10-minute limit), the Master plans with its local model as before. The page structure was read from the real RAIF pages; the tests run against a fake RAIF server with the same forms. In team mode only the Master's computer needs the file; teammates join as before. The dashboard shows `plan: RAIF DGX qwen3:30b-a3b`; `tam_deneme.py --raif-yok` turns it off for one run.
+
 ## What We Did to Fix the Failures
 
 Every fix came from a real run and has a test that reproduces it. Grouped by where the failure was.

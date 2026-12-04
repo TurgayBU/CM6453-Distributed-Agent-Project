@@ -1,0 +1,10 @@
+{
+  "_not": "Bu dosyayı raif_local.json adıyla kopyalayıp kendi bilgilerinizi yazın. raif_local.json git'e girmez.",
+  "url": "https://raif.beykoz.edu.tr",
+  "username": "",
+  "password": "",
+  "project_id": 12,
+  "model": "qwen3:30b-a3b",
+  "timeout_min": 10,
+  "enabled": true
+}

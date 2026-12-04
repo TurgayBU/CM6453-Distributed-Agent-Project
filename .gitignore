@@ -224,3 +224,6 @@ projects/
 
 # RAIF için üretilen iş betiği (raif_hazirla.py çıktısı)
 raif_plan_job.py
+
+# RAIF DGX giriş bilgileri (kişisel; asla commit edilmez)
+shared/raif_local.json

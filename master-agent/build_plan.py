@@ -662,13 +662,25 @@ def _ready_analysis(say: Callable[[str], None]) -> Optional[str]:
     return raw
 
 
+def _raif_analysis(requirement: str, say: Callable[[str], None]) -> Optional[str]:
+    """shared/raif_local.json varsa analiz RAIF DGX'teki büyük modele GPU işi olarak yaptırılır
+    (raif_client); yoksa ya da iş başarısız olursa None: Master kendi modeliyle planlar."""
+    try:
+        import raif_client
+    except ImportError:
+        return None
+    if not raif_client.settings():
+        return None
+    return raif_client.analysis_via_raif(requirement, say)
+
+
 def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Optional[dict]:
     """Katmanlı plan: (1) analiz: tablolar, alanlar, işlemler, iş kuralları (modelin tek kısa
     cevabı, kodla doğrulanır); (2) parçalar ve endpoint'leri kodla; (3) Master planı gereksinime
     göre gözden geçirir, eksik işlem varsa eklenir; (4) belge seti (ortak sözleşme + database,
     backend, frontend, testing belgeleri) analizden kodla yazılır. Analiz çıkmazsa None."""
     analysis, raws = None, []
-    ready = _ready_analysis(say)   # başka bir bilgisayarda (ör. RAIF DGX) üretilmiş analiz
+    ready = _ready_analysis(say) or _raif_analysis(requirement, say)   # analiz DGX'te (hazır ya da otomatik)
     for _ in range(TRIES):
         try:
             raw = ready or _ask(llm, analysis_prompt(requirement))
