@@ -105,6 +105,8 @@ def main(argv=None) -> int:
     ap.add_argument("--master", help="Planı yapan Master modeli (varsayılan: shared/config.py MASTER_MODEL)")
     ap.add_argument("--analiz", help="Başka bir bilgisayarda hazırlanmış analiz cevabı (raif_hazirla.py)")
     ap.add_argument("--master-url", help="Master'ın Ollama adresi (ör. DGX tüneli: http://localhost:11500)")
+    ap.add_argument("--raif-yok", action="store_true",
+                    help="shared/raif_local.json olsa da planı RAIF DGX'e yaptırma")
     ap.add_argument("--parca", action="store_true",
                     help="Parça parça yapım: Master önce plan.md hazırlar, ajanlar dosyalarını "
                          "parça parça büyütür (varsayılan: tek seferde)")
@@ -129,6 +131,15 @@ def main(argv=None) -> int:
             say(f"Analiz dosyası yok: {hazir}")
             return 1
         os.environ["CM_ANALYSIS_FILE"] = str(hazir)
+    if args.raif_yok:
+        os.environ["CM_RAIF"] = "0"
+    try:
+        import raif_client
+        plan_on = "" if args.analiz else raif_client.label()
+    except ImportError:
+        plan_on = ""
+    if plan_on:
+        say(f"Plan analizi: {plan_on} (shared/raif_local.json; kapatmak için --raif-yok)")
     count = max(1, min(args.kisi, len(NAMES)))
     models = pick_models(installed, args.model or [], count)
 
@@ -168,7 +179,8 @@ def main(argv=None) -> int:
 
     report = [f"# Tam deneme {stamp}", "", f"- Gereksinim: {args.gereksinim}",
               f"- Ekip: " + ", ".join(f"{w.name} ({w.model})" for w in workers),
-              f"- Master modeli: {config.MASTER_MODEL}",
+              f"- Master modeli: {config.MASTER_MODEL}"
+              + (f" · plan analizi: {plan_on}" if plan_on else f" · plan analizi: dosyadan ({Path(args.analiz).name})" if args.analiz else ""),
               f"- Yapım biçimi: {'parça parça' if args.parca else 'tek seferde'}", ""]
     started = time.time()
     try:

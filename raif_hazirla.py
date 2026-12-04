@@ -50,6 +50,9 @@ REQUIREMENT = {requirement!r}
 PROMPT = {prompt!r}
 NUM_CTX = {num_ctx}
 NUM_PREDICT = {num_predict}
+OUT_JSON = {out_json!r}
+OUT_RAW = {out_raw!r}
+OUT_INFO = {out_info!r}
 
 
 def ask(model, prompt):
@@ -96,26 +99,30 @@ print(f"Süre: {{seconds:.0f}} sn · okunan {{result.get('prompt_eval_count', 0)
 
 out = Path("/outputs")
 try:
-    (out / ("analiz.json" if valid else "analiz_ham.txt")).write_text(answer, encoding="utf-8")
-    (out / "analiz_bilgi.json").write_text(json.dumps({{
+    (out / OUT_INFO).write_text(json.dumps({{
         "model": MODEL, "requirement": REQUIREMENT, "seconds": round(seconds, 1),
         "prompt_tokens": result.get("prompt_eval_count"), "output_tokens": result.get("eval_count"),
         "done_reason": result.get("done_reason"), "valid_json": valid,
     }}, ensure_ascii=False, indent=1), encoding="utf-8")
+    # sonuç en son yazılır: dosyanın görünmesi işin bittiğini gösterir (raif_client bunu bekler)
+    (out / (OUT_JSON if valid else OUT_RAW)).write_text(answer, encoding="utf-8")
     if valid:
-        print("Yazıldı: /outputs/analiz.json (geçerli JSON)")
+        print("Yazıldı: /outputs/" + OUT_JSON + " (geçerli JSON)")
     else:
-        print("UYARI: cevap geçerli JSON değil -> /outputs/analiz_ham.txt "
+        print("UYARI: cevap geçerli JSON değil -> /outputs/" + OUT_RAW + " "
               f"(bitme sebebi: {{result.get('done_reason')}})")
 except OSError as exc:
     print("/outputs yazılamadı:", exc)
 '''
 
 
-def build(requirement: str, model: str, num_ctx: int, num_predict: int) -> str:
+def build(requirement: str, model: str, num_ctx: int, num_predict: int, out_stem: str = "analiz") -> str:
+    """out_stem: çıktı dosyalarının adı (/outputs/<out_stem>.json); otomatik işler her plan için
+    ayrı ad kullanır (raif_client), elle çalıştırmada analiz.json."""
     return TEMPLATE.format(stamp=datetime.now().strftime("%Y-%m-%d %H:%M"), ollama=OLLAMA_URL,
                            model=model, requirement=requirement, prompt=analysis_prompt(requirement),
-                           num_ctx=num_ctx, num_predict=num_predict)
+                           num_ctx=num_ctx, num_predict=num_predict, out_json=out_stem + ".json",
+                           out_raw=out_stem + "_ham.txt", out_info=out_stem + "_bilgi.json")
 
 
 def main(argv=None) -> int:

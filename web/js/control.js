@@ -55,7 +55,7 @@ async function loadSystem() {
     const ollamaText = document.getElementById("llm-ollama-text");
     if (ollamaInput && ollamaText) {
         ollamaInput.disabled = !llm.ollama;
-        ollamaText.textContent = llm.model ? `Ollama (${llm.model})` : "Ollama";
+        ollamaText.textContent = (llm.model ? `Ollama (${llm.model})` : "Ollama") + (llm.plan ? ` · plan: ${llm.plan}` : "");
         document.getElementById("llm-ollama-label").title = llm.ollama
             ? "Gerçek LLM ile görev bölme (30-90 sn sürebilir)"
             : "Ollama çalışmıyor veya erişilemiyor";
@@ -101,7 +101,7 @@ function renderSystemStrip(agents) {
         chip(true, "server", "Panel çalışıyor"),
         agentChip,
         chip(llm.ollama ? true : null, "brain",
-            llm.ollama ? `Ollama hazır (${llm.model})` : "Ollama kapalı · sahte LLM kullanılır",
+            llm.ollama ? `Ollama hazır (${llm.model})` + (llm.plan ? ` · plan: ${llm.plan}` : "") : "Ollama kapalı · sahte LLM kullanılır",
             llm.ollama ? "" : "Gerçek LLM için Ollama'yı açın ve modeli indirin: ollama pull " + (llm.model || "")),
         chip(null, "database", "SQLite"),
     ].join("");
