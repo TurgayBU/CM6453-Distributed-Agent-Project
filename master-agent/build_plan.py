@@ -12,6 +12,7 @@ plan kendi içinde tutarlı kalsın. Her cevap kodla doğrulanır ve sadeleştir
     save_plan(conn, requirement_id, plan) / load_plan(conn, requirement_id)
 """
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -643,15 +644,35 @@ def review_prompt(requirement: str, plan: dict) -> str:
     ])
 
 
+def _ready_analysis(say: Callable[[str], None]) -> Optional[str]:
+    """CM_ANALYSIS_FILE ile verilen hazır analiz cevabı: planı başka bir bilgisayarda çalışan daha
+    büyük bir modele yaptırmak için (RAIF DGX Spark: GPU job içinde Ollama). Dosya okunamazsa
+    Master kendi modeliyle devam eder."""
+    path = os.environ.get("CM_ANALYSIS_FILE", "").strip()
+    if not path:
+        return None
+    try:
+        raw = Path(path).read_text(encoding="utf-8-sig").strip()
+    except OSError as exc:
+        say(f"hazır analiz okunamadı ({exc}); Master kendi modeliyle planlıyor")
+        return None
+    if not raw:
+        return None
+    say(f"hazır analiz kullanılıyor: {Path(path).name}")
+    return raw
+
+
 def plan_from_analysis(llm, requirement: str, say: Callable[[str], None]) -> Optional[dict]:
     """Katmanlı plan: (1) analiz: tablolar, alanlar, işlemler, iş kuralları (modelin tek kısa
     cevabı, kodla doğrulanır); (2) parçalar ve endpoint'leri kodla; (3) Master planı gereksinime
     göre gözden geçirir, eksik işlem varsa eklenir; (4) belge seti (ortak sözleşme + database,
     backend, frontend, testing belgeleri) analizden kodla yazılır. Analiz çıkmazsa None."""
     analysis, raws = None, []
+    ready = _ready_analysis(say)   # başka bir bilgisayarda (ör. RAIF DGX) üretilmiş analiz
     for _ in range(TRIES):
         try:
-            raw = _ask(llm, analysis_prompt(requirement))
+            raw = ready or _ask(llm, analysis_prompt(requirement))
+            ready = None   # yalnızca ilk denemede; geçmezse model yeniden dener
             raws.append(str(raw)[:6000])
             analysis = parse_analysis(raw, requirement)
         except Exception:  # noqa: BLE001

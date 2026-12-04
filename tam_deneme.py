@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -102,6 +103,7 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=8010)
     ap.add_argument("--sure", type=int, default=75, help="En fazla kaç dakika beklensin")
     ap.add_argument("--master", help="Planı yapan Master modeli (varsayılan: shared/config.py MASTER_MODEL)")
+    ap.add_argument("--analiz", help="Başka bir bilgisayarda hazırlanmış analiz cevabı (raif_hazirla.py)")
     ap.add_argument("--parca", action="store_true",
                     help="Parça parça yapım: Master önce plan.md hazırlar, ajanlar dosyalarını "
                          "parça parça büyütür (varsayılan: tek seferde)")
@@ -117,6 +119,12 @@ def main(argv=None) -> int:
             say(f"{args.master} yüklü değil: ollama pull {args.master}")
             return 1
         config.MASTER_MODEL = args.master
+    if args.analiz:   # plan RAIF DGX gibi başka bir bilgisayarda üretildi
+        hazir = Path(args.analiz).resolve()
+        if not hazir.is_file():
+            say(f"Analiz dosyası yok: {hazir}")
+            return 1
+        os.environ["CM_ANALYSIS_FILE"] = str(hazir)
     count = max(1, min(args.kisi, len(NAMES)))
     models = pick_models(installed, args.model or [], count)
 
