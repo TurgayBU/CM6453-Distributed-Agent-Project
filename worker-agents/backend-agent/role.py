@@ -382,6 +382,12 @@ def _advice(detail: str) -> str:
     if "sqlite3.Connection" in d and "attribute" in d:
         return ("conn bir bağlantıdır, imleç değil: cur = conn.execute(sql, params) yaz, sonra "
                 "cur.lastrowid / cur.rowcount / cur.fetchone() / cur.fetchall() kullan")
+    # proje 10: 'datetime tanımlı değil' -> öneri 'import datetime' idi; model onu yazınca
+    # datetime.now() bu kez "module 'datetime' has no attribute 'now'" verdi ve parça düştü
+    if "'datetime'" in d and ("is not defined" in d or "has no attribute" in d):
+        return ("tarih için: from datetime import datetime yaz (fonksiyonun içinde), sonra "
+                "datetime.now(); ya da hazır now() fonksiyonunu kullan. created_at'i INSERT'e koyma, "
+                "veritabanı doldurur")
     m = re.search(r"name '(\w+)' is not defined", d)
     if m:
         return (f"{m.group(1)} tanımlı değil: modül ise fonksiyonun İÇİNDE import et "

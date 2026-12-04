@@ -27,7 +27,7 @@ PORT = 9000
 ARGS = {"list": ["conn", "query"], "create": ["conn", "data"], "view": ["conn", "id"],
         "update": ["conn", "id", "data"], "delete": ["conn", "id"]}
 FRAMEWORK = ("db", "fail", "row_to_dict", "Handler", "ROUTES", "ENDPOINTS", "SCHEMA", "DB",
-             "MESSAGES", "check_body", "VALIDATION")
+             "MESSAGES", "check_body", "VALIDATION", "now")
 # Alan denetimleri sözleşmede alan + kontrol türüyle yazılı; iskelet bunları kodla yapar.
 # Tam deneme 20261204-152631 (DGX planı + qwen2.5-coder:7b): model 'Name is required' yerine
 # 'Name cannot be empty' yazdı, 3 denemede de düzeltemedi; 39 testten 2'si bu yüzden düştü.
@@ -94,7 +94,7 @@ def function_specs(contract: dict) -> list:
 
 
 def body_rules(contract: dict) -> dict:
-    """{"POST books": [[alan, kontrol, tür, sınır, bağlı tablo, mesaj], ...]}: sözleşmedeki alan
+    """{"POST books": [[alan, kontrol, tür, sınır, bağlı kayıt sorgusu, mesaj], ...]}: sözleşmedeki alan
     denetimleri, endpoint'teki sırasıyla. type için sınır yerine 'zorunlu mu' (1/0) yazılır."""
     ents = {e["name"]: e for e in contract["entities"]}
     errors = {e["id"]: e for e in contract.get("errors") or []}
@@ -111,7 +111,9 @@ def body_rules(contract: dict) -> dict:
                 continue
             limit = int(e.get("limit") or 0) if e["check"] == "max" else \
                 int(bool(f.get("required", True))) if e["check"] == "type" else 0
-            rules.append([f["name"], e["check"], f["type"], limit, f.get("references") or "", e["message"]])
+            # bağlı kaydın sorgusu hazır yazılır: kod incelemesi uygulamada birleştirilen SQL görmesin
+            link_sql = f"SELECT 1 FROM {f['references']} WHERE id = ?" if f.get("references") else ""
+            rules.append([f["name"], e["check"], f["type"], limit, link_sql, e["message"]])
         out[f"{ep['method']} {ep['entity']}"] = rules
     return out
 
@@ -158,6 +160,8 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         "- If you need a module (datetime ...), import it INSIDE the function that uses it.",
         "- Text can contain any language (e.g. Turkish letters); do not reject non-ASCII text.",
         "- row_to_dict(row) -> dict or None",
+        "- now() -> the current time as text 'YYYY-MM-DD HH:MM:SS' (datetime is also available). "
+        "Do NOT put created_at in an INSERT: the database fills it.",
         "- fail(status, message) -> (status, {\"error\": message})",
         "- Every function returns a tuple (status, body).",
         "",
@@ -298,6 +302,7 @@ def assemble(contract: dict, upto: Optional[str], functions: str) -> str:
     validation = body_rules(contract)
     return f'''"""{contract.get("app_name", "App")} backend: the framework below is generated from the
 contract; the functions in the FEATURES section are written by the backend agent."""
+import datetime as _dt
 import json
 import sqlite3
 import sys
@@ -314,7 +319,7 @@ ENDPOINTS = [
 MESSAGES = {json.dumps(messages, ensure_ascii=False)}
 FIELD_TYPES = {json.dumps(field_types, ensure_ascii=False)}
 FIELD_LIMITS = {json.dumps(field_limits, ensure_ascii=False)}
-VALIDATION = {json.dumps(validation, ensure_ascii=False)}  # "METHOD table": [field, check, type, limit, linked table, message]
+VALIDATION = {json.dumps(validation, ensure_ascii=False)}  # "METHOD table": [field, check, type, limit, query for the linked record, message]
 
 
 def db():
@@ -330,6 +335,15 @@ def row_to_dict(row):
 
 def fail(status, message):
     return status, {{"error": message}}
+
+
+class datetime(_dt.datetime):
+    """datetime.now() and datetime.datetime.now() both work without an import."""
+    datetime, date, time, timedelta, timezone = _dt.datetime, _dt.date, _dt.time, _dt.timedelta, _dt.timezone
+
+
+def now():
+    return _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _valid_type(value, kind):
@@ -356,7 +370,7 @@ def _valid_type(value, kind):
 
 def check_body(conn, method, table, data):
     """The contract's field checks, in the contract's order; the first failure is answered."""
-    for field, check, kind, limit, linked, message in VALIDATION.get(method + " " + table, []):
+    for field, check, kind, limit, link_sql, message in VALIDATION.get(method + " " + table, []):
         value = data.get(field)
         if check == "required" and (not isinstance(value, str) or not value.strip()):
             return fail(400, message)
@@ -366,8 +380,7 @@ def check_body(conn, method, table, data):
             return fail(400, message)
         if check == "type" and not (value is None and not limit) and not _valid_type(value, kind):
             return fail(400, message)
-        if check == "ref" and value is not None and conn.execute(
-                "SELECT 1 FROM " + linked + " WHERE id = ?", (value,)).fetchone() is None:
+        if check == "ref" and value is not None and conn.execute(link_sql, (value,)).fetchone() is None:
             return fail(400, message)
     for key, value in list(data.items()):
         if isinstance(value, str):

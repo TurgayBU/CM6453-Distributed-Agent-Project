@@ -262,8 +262,13 @@ def _schema_sql(contract: dict) -> str:
             cols.append(col)
             if f.get("references"):
                 fks.append(f"    FOREIGN KEY ({f['name']}) REFERENCES {f['references']}(id)")
-        cols.append("    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP")
+        # created_at veritabanının işi: model INSERT'e created_at = NULL koysa bile kayıt bozulmasın
+        # (proje 10: 'NOT NULL constraint failed: members.created_at', iki deneme gitti)
+        cols.append("    created_at TEXT DEFAULT CURRENT_TIMESTAMP")
         out.append(f"CREATE TABLE IF NOT EXISTS {ent['name']} (\n" + ",\n".join(cols + fks) + "\n);")
+        out.append(f"CREATE TRIGGER IF NOT EXISTS {ent['name']}_created_at AFTER INSERT ON {ent['name']}\n"
+                   f"WHEN NEW.created_at IS NULL BEGIN\n"
+                   f"    UPDATE {ent['name']} SET created_at = CURRENT_TIMESTAMP WHERE id = NEW.id;\nEND;")
     return "\n\n".join(out)
 
 

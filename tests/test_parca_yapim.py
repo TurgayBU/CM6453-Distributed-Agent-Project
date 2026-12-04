@@ -1755,3 +1755,44 @@ def test_canli_deneme_bozuk_arama_sorgusunu_liste_parcasinda_yakalar():
     assert problem and "?q=zq" in problem and "ORDER BY id DESC" in problem, problem
     good = backend.scaffold.assemble(c, None, "\n\n".join(NOTE_FUNCS.values()))
     assert backend.smoke_test(good, backend.parse_endpoints(good)) is None   # aramasız liste q'yu yok sayar
+
+
+@pytest.mark.parametrize("insert", [
+    # proje 10'daki gerçek denemeler (Add Class / Add Member)
+    'created_at = datetime.now().isoformat()\n    cur = conn.execute("INSERT INTO notes (content, created_at) VALUES (?, ?)", (content, created_at))',
+    'created_at = datetime.datetime.now().isoformat()\n    cur = conn.execute("INSERT INTO notes (content, created_at) VALUES (?, ?)", (content, created_at))',
+    'created_at = data.get("created_at")\n    cur = conn.execute("INSERT INTO notes (content, created_at) VALUES (?, ?)", (content, created_at))',
+    'cur = conn.execute("INSERT INTO notes (content, created_at) VALUES (?, ?)", (content, now()))',
+])
+def test_modelin_created_at_denemeleri_artik_cokmez(insert):
+    """Proje 10: ders ekleme 3 denemede de created_at yüzünden düştü (datetime import edilmemiş,
+    'import datetime' + datetime.now(), NOT NULL created_at = NULL). İskelet datetime ve now()
+    verir, şema boş created_at'i doldurur."""
+    plan = notes_plan()
+    c = plan["contract"]
+    funcs = dict(NOTE_FUNCS)
+    funcs["create_note"] = funcs["create_note"].replace(
+        'cur = conn.execute("INSERT INTO notes (content) VALUES (?)", (content,))', insert)
+    assert funcs["create_note"] != NOTE_FUNCS["create_note"]
+    app = backend.scaffold.assemble(c, None, "\n\n".join(funcs.values()))
+    assert backend.smoke_test(app, backend.parse_endpoints(app)) is None
+
+
+def test_datetime_hatasinda_dogru_satir_onerilir():
+    for detail in ("create_class: NameError(\"name 'datetime' is not defined\")",
+                   "create_class: AttributeError(\"module 'datetime' has no attribute 'now'\")"):
+        advice = backend._advice(detail)
+        assert "from datetime import datetime" in advice and "created_at" in advice, advice
+
+
+def test_iskeletin_bagli_kayit_sorgusu_incelemeye_takilmaz():
+    """Proje 10: kod incelemesi iskeletin check_body'sindeki birleştirilmiş SQL'i 'dinamik tablo adı'
+    diye uyardı; sorgu artık sözleşmeden hazır yazılıyor."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("review_role", ROOT / "worker-agents" / "review-agent" / "role.py")
+    review = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(review)
+    c = library_plan()["contract"]
+    app = backend.scaffold.assemble(c, None, "")
+    assert not [f for f in review.review_python("backend/app.py", app) if f.rule == "dynamic-sql"]
+    assert "SELECT 1 FROM books WHERE id = ?" in app
