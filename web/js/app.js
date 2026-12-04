@@ -267,8 +267,6 @@ function renderAgentCards(agents) {
     }));
     // Ekip modunda bilgisayarlar en üstteki "Ekip bilgisayarları" kartında; sayaçlar ve bu bölüm
     // gizlenen sabit ajanları saydığı için tekrar ve yanıltıcıydı
-    document.getElementById("kpi-row")?.classList.toggle("hidden", teamMode);
-    document.getElementById("agents-section")?.classList.toggle("hidden", teamMode);
     const shown = teamMode ? [...agents.filter((a) => a.category === "master"), ...members] : agents;
     const teamNote = teamMode && !members.length ? `
         <div class="sm:col-span-2 lg:col-span-2 glass-card rounded-xl p-5 flex items-start gap-3 text-sm text-gray-400">

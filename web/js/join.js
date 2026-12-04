@@ -47,10 +47,19 @@ function joinReadForm() {
     return form;
 }
 
+// Başka bir Master'ın ekibine katılmış bilgisayar yalnızca bağlantısını görür: Görev Ver, Mesaj
+// Akışı ve Yapım Master'ın işidir, burada boş ve yanıltıcıydı.
+function applyMemberView(st) {
+    const member = !!(st && st.active && !st.team_mode_here);
+    document.getElementById("master-area")?.classList.toggle("hidden", member);
+    document.getElementById("system-strip")?.classList.toggle("hidden", member);
+}
+
 function renderJoin() {
     const card = document.getElementById("join-card");
     if (!card) return;
     const st = join.state;
+    applyMemberView(st);
     if (!window.SYSTEM_MANAGED || !st) {
         card.classList.add("hidden");
         return;

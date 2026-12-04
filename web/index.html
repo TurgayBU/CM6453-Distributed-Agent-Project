@@ -293,6 +293,8 @@
             <!-- Ekibe katıl: bu bilgisayarı bir Master'ın ekibine ekler (join.js) -->
             <div id="join-card" class="hidden glass-card rounded-xl p-5 sm:p-6 mb-8"></div>
 
+            <!-- Ekibe katılmış bilgisayarda (Master değilse) yalnızca Ekibe katıl kartı görünür (join.js) -->
+            <div id="master-area">
             <!-- Görev ver + Mesaj akışı -->
             <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-8">
                 <div class="lg:col-span-3 glass-card rounded-xl p-5 sm:p-6">
@@ -380,77 +382,7 @@
                     </div>
                 </div>
             </div>
-
-            <!-- KPI Cards (yalnızca Yerel'de: ekip modunda bilgisayarlar en üstteki kartta) -->
-            <div id="kpi-row" class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-8">
-                <div class="glass-card rounded-xl p-4 sm:p-5 animate-slide-up transition-all duration-300" style="animation-delay:0.05s">
-                    <div class="flex items-center justify-between mb-3">
-                        <div class="w-10 h-10 rounded-lg bg-accent-purple/15 flex items-center justify-center">
-                            <i data-lucide="users" class="w-5 h-5 text-accent-purple"></i>
-                        </div>
-                        <span id="kpi-agent-category-tag" class="text-xs font-medium text-purple-400 bg-purple-400/10 px-2 py-0.5 rounded-full">Kayıtlı</span>
-                    </div>
-                    <p id="kpi-total-agents" class="text-2xl sm:text-3xl font-bold">6</p>
-                    <p class="text-xs text-gray-500 mt-1">Toplam Ajan</p>
-                </div>
-                <div class="glass-card rounded-xl p-4 sm:p-5 animate-slide-up transition-all duration-300" style="animation-delay:0.1s">
-                    <div class="flex items-center justify-between mb-3">
-                        <div class="w-10 h-10 rounded-lg bg-emerald-500/15 flex items-center justify-center">
-                            <i data-lucide="wifi" class="w-5 h-5 text-emerald-400"></i>
-                        </div>
-                        <span id="kpi-online-tag" class="text-xs font-medium text-emerald-400 bg-emerald-400/10 px-2 py-0.5 rounded-full">Aktif</span>
-                    </div>
-                    <p id="kpi-online" class="text-2xl sm:text-3xl font-bold text-emerald-400">4</p>
-                    <p class="text-xs text-gray-500 mt-1">Çevrimiçi / Meşgul</p>
-                </div>
-                <div class="glass-card rounded-xl p-4 sm:p-5 animate-slide-up transition-all duration-300" style="animation-delay:0.15s">
-                    <div class="flex items-center justify-between mb-3">
-                        <div class="w-10 h-10 rounded-lg bg-amber-500/15 flex items-center justify-center">
-                            <i data-lucide="loader" class="w-5 h-5 text-amber-400"></i>
-                        </div>
-                        <span id="kpi-busy-tag" class="text-xs font-medium text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full">İşlemde</span>
-                    </div>
-                    <p id="kpi-tasks" class="text-2xl sm:text-3xl font-bold text-amber-400">1</p>
-                    <p class="text-xs text-gray-500 mt-1">Meşgul Ajan / Görev</p>
-                </div>
-                <div class="glass-card rounded-xl p-4 sm:p-5 animate-slide-up transition-all duration-300" style="animation-delay:0.2s">
-                    <div class="flex items-center justify-between mb-3">
-                        <div class="w-10 h-10 rounded-lg bg-gray-500/15 flex items-center justify-center">
-                            <i data-lucide="wifi-off" class="w-5 h-5 text-gray-400"></i>
-                        </div>
-                        <span id="kpi-offline-tag" class="text-xs font-medium text-gray-400 bg-gray-500/10 px-2 py-0.5 rounded-full">Boşta</span>
-                    </div>
-                    <p id="kpi-completed" class="text-2xl sm:text-3xl font-bold text-gray-400">1</p>
-                    <p class="text-xs text-gray-500 mt-1">Çevrimdışı Ajan</p>
-                </div>
-            </div>
-
-            <!-- Agents Grid (yalnızca Yerel'de) -->
-            <div id="agents-section" class="mb-6">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                    <div class="flex items-center gap-3">
-                        <h2 class="text-lg font-semibold flex items-center gap-2">
-                            <i data-lucide="bot" class="w-5 h-5 text-accent-purple"></i>
-                            Ajan Durumları
-                        </h2>
-                        <span id="agent-count-badge" class="text-xs px-2.5 py-0.5 rounded-full bg-surface-700/80 text-gray-400 border border-surface-600/60">Yükleniyor...</span>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <span id="last-update-time" class="text-[11px] text-gray-500 hidden sm:inline"></span>
-                        <button id="btn-auto-refresh" onclick="toggleAutoRefresh()" title="Anlık izlemeyi durdur veya başlat" class="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg hover:bg-emerald-500/20 transition-colors">
-                            <i data-lucide="radio" class="w-3.5 h-3.5 animate-pulse"></i>
-                            <span id="auto-refresh-text">Canlı İzleme (2s)</span>
-                        </button>
-                        <button id="btn-refresh" onclick="refreshData()" class="flex items-center gap-1.5 text-xs text-gray-400 hover:text-white transition-colors px-3 py-1.5 rounded-lg bg-surface-700 hover:bg-surface-600">
-                            <i id="refresh-icon" data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-                            <span>Yenile</span>
-                        </button>
-                    </div>
-                </div>
-                <div id="agents-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <!-- Agent cards injected by JS -->
-                </div>
-            </div>
+            </div><!-- /master-area -->
 
         </section>
 
