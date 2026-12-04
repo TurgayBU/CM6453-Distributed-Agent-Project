@@ -52,6 +52,7 @@ Every run below is a full build with real models on one laptop (`tam_deneme.py`)
 | **Master qwen3.5:9b-q8_0** | appointments | ✅ done, 18/18, plan correct | 7:46 |
 | **Master qwen3.5:9b-q8_0** | library | ✅ done, 33/33, plan correct | 12:54 |
 | **Plan on the DGX (qwen3:30b-a3b), everything else qwen2.5-coder:7b** | library | plan correct; 37/39, a field-check message written differently (fixed by code, #107) | 10:28 |
+| **+ field checks in the scaffold (#107)** | library | ✅ done, 39/39, integration 5/5 | **6:48** |
 
 Model comparison on the same pipeline:
 
@@ -83,6 +84,8 @@ Beykoz University's RAIF facility gave the project a DGX Spark (128 GB) with a s
 The first job (job 28) answered in 55 s, but `qwen3:30b-a3b` ignored `think: false`, wrote its reasoning as plain text and hit the token limit inside the JSON. The job now forces JSON output (`format: json`, `/no_think`) and stores an invalid answer as `analiz_ham.txt` instead of `analiz.json` (#106). The second job gave a correct analysis: books, members and loans with all seven operations quoted correctly.
 
 The build was then run with **one model on the laptop** (`--kisi 1 --model qwen2.5-coder:7b --master qwen2.5-coder:7b`), so only one model was in memory. It took 10:28; all 8 parts were written and the live check passed. 37 of 39 tests passed: for "Add Member" the model answered `Name cannot be empty` where the document says `Name is required`, and did not change it in three attempts. Field checks (required, length, type, linked record exists) are fully described in the contract, so the backend scaffold now does them itself (`check_body`) with the exact messages, before the model's function is called; the model only writes the database work and the business rules (#107).
+
+The same command after this change: **done in 6:48, 39/39 tests, integration 5/5**. The backend took 3:06 instead of 6:22 and the model wrote 110 lines instead of 198. This is the fastest correct full build of the library so far, with a single 7B model in the laptop's memory.
 
 ## What We Did to Fix the Failures
 
