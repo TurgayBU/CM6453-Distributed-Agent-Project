@@ -382,6 +382,32 @@
                     </div>
                 </div>
             </div>
+            <!-- Ekip durumu: yalnızca ekip modunda (Master her bilgisayarı takip eder; app.js) -->
+            <div id="agents-section" class="hidden mb-6">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                    <div class="flex items-center gap-3">
+                        <h2 class="text-lg font-semibold flex items-center gap-2">
+                            <i data-lucide="bot" class="w-5 h-5 text-accent-purple"></i>
+                            Ekip Durumu
+                        </h2>
+                        <span id="agent-count-badge" class="text-xs px-2.5 py-0.5 rounded-full bg-surface-700/80 text-gray-400 border border-surface-600/60">Yükleniyor...</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <span id="last-update-time" class="text-[11px] text-gray-500 hidden sm:inline"></span>
+                        <button id="btn-auto-refresh" onclick="toggleAutoRefresh()" title="Anlık izlemeyi durdur veya başlat" class="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg hover:bg-emerald-500/20 transition-colors">
+                            <i data-lucide="radio" class="w-3.5 h-3.5 animate-pulse"></i>
+                            <span id="auto-refresh-text">Canlı İzleme (2s)</span>
+                        </button>
+                        <button id="btn-refresh" onclick="refreshData()" class="flex items-center gap-1.5 text-xs text-gray-400 hover:text-white transition-colors px-3 py-1.5 rounded-lg bg-surface-700 hover:bg-surface-600">
+                            <i id="refresh-icon" data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                            <span>Yenile</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="agents-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <!-- Agent cards injected by JS -->
+                </div>
+            </div>
             </div><!-- /master-area -->
 
         </section>

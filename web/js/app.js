@@ -184,28 +184,6 @@ async function loadDashboard(isSilent = false) {
         const tasks = await ApiService.getTasks();
         const activities = await ApiService.getActivities();
 
-        // Update KPIs
-        const total = agents.length;
-        const onlineCount = agents.filter((a) => a.status === "online").length;
-        const busyCount = agents.filter((a) => a.status === "busy").length;
-        const offlineCount = agents.filter((a) => a.status === "offline").length;
-
-        const totalEl = document.getElementById("kpi-total-agents");
-        const onlineEl = document.getElementById("kpi-online");
-        const busyEl = document.getElementById("kpi-tasks");
-        const offlineEl = document.getElementById("kpi-completed");
-
-        if (totalEl) totalEl.textContent = total;
-        if (onlineEl) onlineEl.textContent = `${onlineCount + busyCount}`;
-        if (busyEl) busyEl.textContent = `${busyCount}`;
-        if (offlineEl) offlineEl.textContent = `${offlineCount}`;
-
-        // Header badges
-        const countBadge = document.getElementById("agent-count-badge");
-        if (countBadge) {
-            countBadge.textContent = `${onlineCount + busyCount}/${total} Çevrimiçi`;
-        }
-
         const timeBadge = document.getElementById("last-update-time");
         if (timeBadge) {
             const now = new Date();
@@ -267,7 +245,16 @@ function renderAgentCards(agents) {
     }));
     // Ekip modunda bilgisayarlar en üstteki "Ekip bilgisayarları" kartında; sayaçlar ve bu bölüm
     // gizlenen sabit ajanları saydığı için tekrar ve yanıltıcıydı
-    const shown = teamMode ? [...agents.filter((a) => a.category === "master"), ...members] : agents;
+    // Kartlar yalnızca ekip modunda: Master her bilgisayarı (model, durum, görev) takip eder.
+    // Yerel modda sabit ajan kartları ve sayaçlar işe yaramadığı için kaldırıldı.
+    document.getElementById("agents-section")?.classList.toggle("hidden", !teamMode);
+    if (!teamMode) return;
+    const shown = [...agents.filter((a) => a.category === "master"), ...members];
+    const badge = document.getElementById("agent-count-badge");
+    if (badge) {
+        const up = members.filter((m) => m.status !== "offline").length;
+        badge.textContent = `${up}/${members.length} bilgisayar bağlı`;
+    }
     const teamNote = teamMode && !members.length ? `
         <div class="sm:col-span-2 lg:col-span-2 glass-card rounded-xl p-5 flex items-start gap-3 text-sm text-gray-400">
             <i data-lucide="users" class="w-5 h-5 text-accent-purple shrink-0 mt-0.5"></i>
