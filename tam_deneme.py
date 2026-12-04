@@ -104,6 +104,7 @@ def main(argv=None) -> int:
     ap.add_argument("--sure", type=int, default=75, help="En fazla kaç dakika beklensin")
     ap.add_argument("--master", help="Planı yapan Master modeli (varsayılan: shared/config.py MASTER_MODEL)")
     ap.add_argument("--analiz", help="Başka bir bilgisayarda hazırlanmış analiz cevabı (raif_hazirla.py)")
+    ap.add_argument("--master-url", help="Master'ın Ollama adresi (ör. DGX tüneli: http://localhost:11500)")
     ap.add_argument("--parca", action="store_true",
                     help="Parça parça yapım: Master önce plan.md hazırlar, ajanlar dosyalarını "
                          "parça parça büyütür (varsayılan: tek seferde)")
@@ -119,6 +120,9 @@ def main(argv=None) -> int:
             say(f"{args.master} yüklü değil: ollama pull {args.master}")
             return 1
         config.MASTER_MODEL = args.master
+    if args.master_url:   # plan başka bir bilgisayardaki modelle yapılır (ör. DGX, SSH tüneli)
+        os.environ["OLLAMA_MASTER_HOST"] = args.master_url
+        config.MASTER_OLLAMA_HOST = config._ollama_url(args.master_url)
     if args.analiz:   # plan RAIF DGX gibi başka bir bilgisayarda üretildi
         hazir = Path(args.analiz).resolve()
         if not hazir.is_file():

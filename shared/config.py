@@ -29,6 +29,10 @@ def _ollama_url(value: str) -> str:
 # OLLAMA_HOST ortam değişkeniyle değiştirilebilir
 # (ör. WSL'de Ollama Windows'taysa: export OLLAMA_HOST=http://192.168.176.1:11434)
 OLLAMA_HOST = _ollama_url(os.environ.get("OLLAMA_HOST", ""))
+# Planı yapan Master başka bir Ollama'ya bağlanabilir: OLLAMA_MASTER_HOST (ör. üniversitenin DGX
+# Spark'ına kurulan SSH tüneli → http://localhost:11500). Boşsa Master da bu bilgisayarınkini
+# kullanır; kodu yazan ajanlar her durumda OLLAMA_HOST'u kullanır.
+MASTER_OLLAMA_HOST = _ollama_url(os.environ.get("OLLAMA_MASTER_HOST", "")) or OLLAMA_HOST
 DEFAULT_MODEL = "llama3.2"
 
 # Master Agent settings (S1-05)
