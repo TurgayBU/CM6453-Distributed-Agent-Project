@@ -65,7 +65,10 @@ function renderJoin() {
     // Master, sağ üstten "Ekip"i seçen kişidir: ağda bulunan açık ekipler listelenir. Hatırlanan
     // adres artık açık bir ekip değilse (ör. Master başkası oldu) bulunan ekip seçilir.
     const masters = st.masters || [];
-    const savedOk = saved.master_url && (!masters.length || masters.some((m) => m.url === saved.master_url));
+    // Bu bilgisayar Master'sa (sağ üstte Ekip) kendi adresi kullanılır: tarayıcının hatırladığı eski
+    // bir Master adresi (ör. başka bir ekip) kullanılırsa ekip arkadaşı hiç bağlanamaz (20261204).
+    const savedOk = !st.team_mode_here && saved.master_url
+        && (!masters.length || masters.some((m) => m.url === saved.master_url));
     const master = active ? st.master_url : (savedOk ? saved.master_url : (st.default_master || ""));
     const models = st.models || [];
     // Sprint 5: kodu yazan ajanlar qwen2.5-coder:7b ile doğrulandı (iskelet, geri bildirim, testler);
