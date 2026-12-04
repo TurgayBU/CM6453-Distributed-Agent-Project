@@ -415,6 +415,27 @@ def _check_routes(port: int, endpoints: list, proc) -> Optional[str]:
             return f"{what} isteğinde sunucu çöktü: {_last_line(proc.stderr.read())}"
         return None
 
+    # Liste ?q= ile de cevap vermeli: arama yoksa parametre yok sayılır (200), varsa SQL'i kayıt
+    # olmadan da çalışmalı. Proje 9 (spor salonu): "... ORDER BY id DESC WHERE name LIKE ?" -> 500;
+    # arama testi kayıt eklemeyi beklediği için hata ancak integration'da görüldü.
+    for ep in endpoints:
+        method, path = str(ep.get("method", "")).upper(), str(ep.get("path", ""))
+        if method != "GET" or re.search(r"[<{:]", path):
+            continue
+        url = f"{path}?q=zq"
+        got = _request(port, "GET", url)
+        if got is None:
+            return crashed(f"GET {url}") or f"GET {url} isteğine cevap gelmedi"
+        status, body = got
+        if status >= 500:
+            try:
+                detail = (json.loads(body or b"{}") or {}).get("detail", "")
+            except ValueError:
+                detail = ""
+            return (f"GET {url} {status} döndü (hata: {detail}): arama parametresi (query['q']) "
+                    "verildiğinde liste çöküyor. SQL'i parça parça kur: SELECT ... FROM tablo, varsa "
+                    "WHERE ... LIKE ?, en sonda ORDER BY id DESC")
+
     for ep in endpoints:
         method, path = str(ep.get("method", "")).upper(), str(ep.get("path", ""))
         m = ID_PATH.match(path)

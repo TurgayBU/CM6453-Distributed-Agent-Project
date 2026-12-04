@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 sys.path.insert(0, str(ROOT / "master-agent"))
 
 import build_plan  # noqa: E402
+import spec_docs  # noqa: E402
 import plan_parts  # noqa: E402
 
 
@@ -1719,3 +1720,38 @@ def test_alan_denetimini_iskelet_yapar_mesaj_belgedeki_gibi():
     result = testing.run({"title": "Tests"}, ctx, Yok())
     failing = [n for n in result.get("failing_tests", []) if "member" in n]
     assert not failing, result.get("failing_tests")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Spor salonu uygulaması: üye ekle, listele, sil. Arayüz modern ve kullanışlı olsun.", False),
+    ("Araba kiralama: araç ekle, listele", False),
+    ("Not uygulaması: bulut yedeği olsun", False),
+    ("Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin", True),
+    ("Kitap ekle, listele, ara", True),
+    ("Kitaplar başlığa göre aranabilsin", True),
+    ("Search books by title", True),
+])
+def test_arama_kelimesi_fiil_olarak_aranir(text, expected):
+    """Proje 9: 'Arayüz' kelimesi 'ara' (search) sayıldı, istenmeyen arama SQL'i bozuk yazıldı."""
+    assert spec_docs.mentions(text, spec_docs.SEARCH_WORDS) is expected
+
+
+def test_canli_deneme_bozuk_arama_sorgusunu_liste_parcasinda_yakalar():
+    """Proje 9: '... ORDER BY id DESC WHERE name LIKE ?' -> 500. Arama testi kayıt eklemeyi
+    beklediği için hata integration'a kadar görünmedi; canlı deneme listeyi ?q= ile de çağırır."""
+    plan = notes_plan()
+    c = plan["contract"]
+    bad = dict(NOTE_FUNCS)
+    bad["list_notes"] = (
+        "def list_notes(conn, query):\n"
+        "    sql = \"SELECT id, content, created_at FROM notes ORDER BY id DESC\"\n"
+        "    params = []\n"
+        "    if query.get('q'):\n"
+        "        sql += \" WHERE content LIKE ?\"\n"
+        "        params.append('%' + query['q'] + '%')\n"
+        "    return 200, [row_to_dict(r) for r in conn.execute(sql, params).fetchall()]\n")
+    app = backend.scaffold.assemble(c, None, "\n\n".join(bad.values()))
+    problem = backend.smoke_test(app, backend.parse_endpoints(app))
+    assert problem and "?q=zq" in problem and "ORDER BY id DESC" in problem, problem
+    good = backend.scaffold.assemble(c, None, "\n\n".join(NOTE_FUNCS.values()))
+    assert backend.smoke_test(good, backend.parse_endpoints(good)) is None   # aramasız liste q'yu yok sayar

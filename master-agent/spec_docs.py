@@ -29,9 +29,25 @@ ALWAYS_OUT = (("user accounts, login or permissions", ("login", "giriş", "giris
               ("confirmation dialogs", ("confirm", "onay")))
 
 
+# Kısa Türkçe kökler yalnızca fiil biçimleriyle eşleşir: "ara" arasın/arayabilsin/arama'dır ama
+# "arayüz", "araba", "aralık" değildir (proje 9: "Arayüz modern olsun" aramayı açtı, arama SQL'i
+# bozuk yazıldı ve integration düştü); "bul" da "bulut" değildir.
+VERB_ENDINGS = ("", "ma", "mak", "ması", "sın", "sin", "sun", "yın", "ın", "un", "r", "ar", "ur", "nır",
+                "nsın", "nabil", "nabilsin", "abil", "abilsin", "yabil", "yabilsin", "abilir", "yabilir",
+                "unabil", "unabilsin", "unsun", "unur", "acak", "yacak", "yıp", "ıp", "up", "yan", "an",
+                "n", "nan", "yarak", "arak", "yor", "ıyor", "uyor", "dı", "du", "yalım", "alım")
+
+
+def _matches(word: str, key: str) -> bool:
+    if len(key) > 3:
+        return word.startswith(key)
+    return any(word == key + end for end in VERB_ENDINGS)
+
+
 def mentions(requirement: str, words) -> bool:
-    found = re.findall(r"[a-zçğıöşü]+", str(requirement or "").lower())
-    return any(w.startswith(k) for w in found for k in words)
+    text = str(requirement or "").replace("İ", "i").replace("I", "ı").lower()
+    found = re.findall(r"[a-zçğıöşü]+", text)
+    return any(_matches(w, k) for w in found for k in words)
 TYPE_CHECK = {"INTEGER": "an integer", "REAL": "a number", "BOOLEAN": "true or false",
               "DATE": "a date (YYYY-MM-DD)", "DATETIME": "a date and time (YYYY-MM-DD HH:MM:SS)"}
 EXAMPLE = {"TEXT": "\"Example\"", "INTEGER": "1", "REAL": "1.5", "BOOLEAN": "true",
