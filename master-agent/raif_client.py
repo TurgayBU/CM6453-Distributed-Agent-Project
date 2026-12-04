@@ -18,6 +18,7 @@ import http.cookiejar
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -102,6 +103,17 @@ def _parse(page: str) -> _Tables:
     return t
 
 
+def ssl_context() -> ssl.SSLContext:
+    """Sertifika her zaman doğrulanır. python.org'un macOS Python'u sistemin kök sertifikalarını
+    görmez (CERTIFICATE_VERIFY_FAILED, Turgay'ın Mac'i 20261204); requests ile gelen certifi
+    paketi varsa kök sertifikalar oradan alınır."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
 class RaifClient:
     """RAIF web arayüzü: bir oturum (çerez) ve bir DGX projesi."""
 
@@ -111,7 +123,8 @@ class RaifClient:
         self.project = str(project_id)
         self.timeout = timeout
         self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+            urllib.request.HTTPSHandler(context=ssl_context()))
 
     # ---------- HTTP ----------
     def _request(self, path: str, data: Optional[bytes] = None, headers: Optional[dict] = None):

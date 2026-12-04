@@ -294,3 +294,16 @@ def test_dgx_ulasilamazsa_master_kendi_modeliyle_planlar(tmp_path, monkeypatch):
     notes = []
     assert build_plan._raif_analysis(REQ, notes.append) is None
     assert "ulaşılamadı" in notes[-1]
+
+
+def test_sertifika_dogrulanir_kok_sertifikalar_certifiden():
+    """macOS python.org Python'u: CERTIFICATE_VERIFY_FAILED (20261204). Doğrulama kapanmaz,
+    kök sertifikalar certifi'den gelir."""
+    import ssl
+    ctx = raif_client.ssl_context()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+    certifi = pytest.importorskip("certifi")
+    assert ctx.get_ca_certs() or Path(certifi.where()).is_file()
+    client = raif_client.RaifClient("https://raif.beykoz.edu.tr", "u", "p", 12)
+    https = [h for h in client.opener.handlers if isinstance(h, __import__("urllib.request").request.HTTPSHandler)]
+    assert https and https[0]._context.verify_mode == ssl.CERT_REQUIRED
