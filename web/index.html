@@ -256,13 +256,13 @@
                     <button id="theme-toggle" onclick="toggleTheme()" title="Açık / koyu tema" aria-label="Temayı değiştir" class="p-2 rounded-lg text-gray-400 hover:text-white hover:bg-surface-700 transition-colors">
                         <i data-lucide="moon" class="w-4 h-4"></i>
                     </button>
-                    <button id="connection-badge" onclick="toggleApiMockMode()" title="Bağlantı durumunu değiştir (Canlı API / Mock)" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-700/60 border border-surface-600/50 cursor-pointer hover:border-accent-purple/50 transition-all">
+                    <div id="connection-badge" title="Panelin bağlantı durumu" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-700/60 border border-surface-600/50">
                         <span class="relative flex h-2 w-2">
                             <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                             <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
                         </span>
-                        <span class="text-xs text-emerald-300 font-medium">Canlı API</span>
-                    </button>
+                        <span class="text-xs text-emerald-300 font-medium">Bağlı</span>
+                    </div>
                     <!-- Mobile Menu Toggle -->
                     <button id="mobile-menu-btn" onclick="toggleMobileMenu()" class="md:hidden p-2 rounded-lg hover:bg-surface-700 transition-colors">
                         <i data-lucide="menu" class="w-5 h-5 text-gray-400"></i>
@@ -302,31 +302,24 @@
                             Görev Ver
                         </h2>
                         <button id="btn-reset" onclick="resetDemo()" class="flex items-center gap-1.5 text-xs text-gray-400 hover:text-white px-3 py-1.5 rounded-lg bg-surface-700 hover:bg-surface-600 transition-colors" title="Ajan kuyruklarını ve görev geçmişini temizler">
-                            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>Demo'yu sıfırla
+                            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>Sıfırla
                         </button>
                     </div>
                     <div id="run-disabled-note" class="hidden mb-4 text-sm text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-4 py-3">
                         Panel tek başına açılmış. Görev vermek için proje klasöründe <code class="font-mono">python3 start.py</code> çalıştırın.
                     </div>
                     <label for="requirement-input" class="block text-xs text-gray-400 mb-1.5">Gereksinim</label>
-                    <textarea id="requirement-input" rows="3" class="w-full rounded-lg bg-surface-800 border border-surface-600 focus:border-accent-purple focus:outline-none px-3 py-2.5 text-sm text-gray-100 placeholder-gray-500 resize-y">Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin, kütüphaneci iadeleri takip etsin</textarea>
+                    <textarea id="requirement-input" rows="3" class="w-full rounded-lg bg-surface-800 border border-surface-600 focus:border-accent-purple focus:outline-none px-3 py-2.5 text-sm text-gray-100 placeholder-gray-500 resize-y" placeholder="Örn. Library app: add, list and delete books; add and list members; lend a book and return it.">Gym app: add, list and delete members; add, list and update classes; enroll a member in a class and cancel an enrollment.</textarea>
+                    <p class="mt-1 text-[11px] text-gray-500">İngilizce yazmak en güvenlisi. Kayıt tutan uygulamalar: tablolar, ekle / listele / güncelle / sil, tablolar arası bağlar, basit kurallar.</p>
                     <p id="run-error" class="hidden mt-1.5 text-xs text-rose-400"></p>
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-3">
                         <div class="flex flex-wrap items-center gap-3 text-xs text-gray-300" role="radiogroup" aria-label="Görev bölme için LLM">
                             <label class="flex items-center gap-1.5 cursor-pointer">
                                 <input type="radio" name="llm-mode" value="mock" checked class="accent-violet-500"> Sahte LLM
-                                <span class="text-gray-500">(Ollama gerekmez)</span>
+                                <span class="text-gray-500">(deneme)</span>
                             </label>
                             <label id="llm-ollama-label" class="flex items-center gap-1.5 cursor-pointer">
                                 <input type="radio" name="llm-mode" value="ollama" class="accent-violet-500"> <span id="llm-ollama-text">Ollama</span>
-                            </label>
-                            <span class="text-gray-600">|</span>
-                            <span class="text-gray-500" title="Parça parça: Master önce plan.md hazırlar; ajanlar dosyalarını parça parça yazar, her parça hemen denenir">Yapım:</span>
-                            <label class="flex items-center gap-1.5 cursor-pointer">
-                                <input type="radio" name="build-mode" value="tek" class="accent-violet-500"> Tek seferde
-                            </label>
-                            <label class="flex items-center gap-1.5 cursor-pointer">
-                                <input type="radio" name="build-mode" value="parca" checked class="accent-violet-500"> Parça parça
                             </label>
                         </div>
                         <button id="btn-run" onclick="runRequirement()" class="flex items-center justify-center gap-2 text-sm font-semibold text-[#fff] px-5 py-2.5 rounded-lg bg-gradient-to-r from-accent-purple to-accent-blue hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed">
@@ -388,8 +381,8 @@
                 </div>
             </div>
 
-            <!-- KPI Cards -->
-            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-8">
+            <!-- KPI Cards (yalnızca Yerel'de: ekip modunda bilgisayarlar en üstteki kartta) -->
+            <div id="kpi-row" class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-8">
                 <div class="glass-card rounded-xl p-4 sm:p-5 animate-slide-up transition-all duration-300" style="animation-delay:0.05s">
                     <div class="flex items-center justify-between mb-3">
                         <div class="w-10 h-10 rounded-lg bg-accent-purple/15 flex items-center justify-center">
@@ -432,8 +425,8 @@
                 </div>
             </div>
 
-            <!-- Agents Grid -->
-            <div class="mb-6">
+            <!-- Agents Grid (yalnızca Yerel'de) -->
+            <div id="agents-section" class="mb-6">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                     <div class="flex items-center gap-3">
                         <h2 class="text-lg font-semibold flex items-center gap-2">
@@ -496,29 +489,6 @@
                     </table>
                 </div>
             </div>
-            <button onclick="switchView('requirements')" class="mt-4 w-full text-left glass-card rounded-xl p-4 sm:p-5 flex items-center gap-4 transition-all">
-                <div class="w-10 h-10 rounded-lg bg-accent-cyan/15 flex items-center justify-center shrink-0">
-                    <i data-lucide="git-branch" class="w-5 h-5 text-cyan-400"></i>
-                </div>
-                <div class="flex-1 min-w-0">
-                    <p class="text-sm font-semibold">Prompt hattı (S1-04)</p>
-                    <p class="text-xs text-gray-500 mt-0.5">Gereksinimi database → backend → frontend → integration sırasıyla bağımlı prompt'lara çevirir. Sprint 3'teki bağımlılık yönetiminde Görev Ver'e bağlanacak.</p>
-                </div>
-                <i data-lucide="chevron-right" class="w-4 h-4 text-gray-500 shrink-0"></i>
-            </button>
-        </section>
-
-        <!-- ====== REQUIREMENTS VIEW (S1-04) ====== -->
-        <!-- requirements.html sayfası burada gömülü açılır; ilk tıklamada yüklenir -->
-        <section id="view-requirements" class="hidden">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-                <button onclick="switchView('tasks')" class="flex items-center gap-1.5 text-sm text-gray-400 hover:text-white px-3 py-1.5 rounded-lg bg-surface-700 hover:bg-surface-600 transition-colors">
-                    <i data-lucide="arrow-left" class="w-4 h-4"></i>Görevler'e dön
-                </button>
-                <p class="text-xs text-gray-500">S1-04 · Gereksinimden sıralı prompt hattı üretir. Sprint 3'te görev bağımlılık sırası için Görev Ver'e bağlanacak.</p>
-            </div>
-            <iframe id="requirements-frame" title="Gereksinim Yükleme" data-src="requirements.html"
-                    class="w-full border-0 rounded-xl" style="height: 1200px; background: transparent;"></iframe>
         </section>
 
     </main>
