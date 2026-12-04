@@ -51,42 +51,37 @@ function updateConnectionBadge(info) {
     if (!badge) return;
 
     if (info.isMock) {
-        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/30 cursor-pointer hover:bg-amber-500/20 transition-all";
-        badge.title = "Şu anda Mock modundasınız. Gerçek API'ye geçmek için tıklayın.";
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/30";
+        badge.title = "Panel sunucusuna bağlı değil; örnek veri gösteriliyor.";
         badge.innerHTML = `
             <span class="relative flex h-2 w-2">
                 <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
             </span>
-            <span class="text-xs text-amber-300 font-medium">Mock Modu</span>
+            <span class="text-xs text-amber-300 font-medium">Örnek veri</span>
         `;
     } else if (info.isConnected) {
-        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 cursor-pointer hover:bg-emerald-500/20 transition-all";
-        badge.title = "Gerçek Agent API ve SQLite DB'ye bağlı. Mock moduna geçmek için tıklayın.";
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30";
+        badge.title = "Panel sunucusuna ve veritabanına bağlı.";
         badge.innerHTML = `
             <span class="relative flex h-2 w-2">
                 <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                 <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
             </span>
-            <span class="text-xs text-emerald-300 font-medium">Canlı API (8000)</span>
+            <span class="text-xs text-emerald-300 font-medium">Bağlı</span>
         `;
     } else {
-        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-500/10 border border-rose-500/30 cursor-pointer hover:bg-rose-500/20 transition-all";
-        badge.title = `API çevrimdışı (${info.lastError || "bağlantı yok"}). Yeniden denemek için tıklayın.`;
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-500/10 border border-rose-500/30";
+        badge.title = `Panel sunucusuna ulaşılamıyor (${info.lastError || "bağlantı yok"}); start.py çalışıyor mu?`;
         badge.innerHTML = `
             <span class="relative flex h-2 w-2">
                 <span class="relative inline-flex rounded-full h-2 w-2 bg-rose-400"></span>
             </span>
-            <span class="text-xs text-rose-300 font-medium">API Çevrimdışı (Mock)</span>
+            <span class="text-xs text-rose-300 font-medium">Bağlantı yok</span>
         `;
     }
 }
 
-function toggleApiMockMode() {
-    const currentMock = ApiService.isMockMode();
-    ApiService.setMockMode(!currentMock);
-    refreshData();
-}
 
 // ====== AUTO REFRESH (ANLIK İZLEME) ======
 function startAutoRefresh() {
@@ -118,11 +113,6 @@ function toggleAutoRefresh() {
 // ====== TEMA (açık varsayılan, koyu isteğe bağlı) ======
 function applyTheme(dark) {
     document.documentElement.classList.toggle("dark", dark);
-    // Gereksinim sayfası (iframe) aynı adreste; temasını da eşitle
-    const frame = document.getElementById("requirements-frame");
-    try {
-        frame?.contentDocument?.documentElement.classList.toggle("dark", dark);
-    } catch (e) { /* farklı origin ise yok say */ }
     const btn = document.getElementById("theme-toggle");
     if (btn) {
         btn.innerHTML = `<i data-lucide="${dark ? "sun" : "moon"}" class="w-4 h-4"></i>`;
@@ -156,7 +146,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 // ====== VIEW SWITCHING ======
 function switchView(view) {
     currentView = view;
-    const views = ["dashboard", "tasks", "requirements"];
+    const views = ["dashboard", "tasks"];
     views.forEach((v) => {
         const el = document.getElementById(`view-${v}`);
         if (el) el.classList.toggle("hidden", v !== view);
@@ -173,7 +163,6 @@ function switchView(view) {
     // Load data for the view
     if (view === "dashboard") loadDashboard();
     if (view === "tasks") loadTasks();
-    if (view === "requirements") loadRequirementsFrame();
 
     renderIcons();
 }
@@ -276,6 +265,10 @@ function renderAgentCards(agents) {
         current: m.current_task, done: m.done, failed: m.failed, avg: m.avg_seconds,
         last_heartbeat: m.last_seen_seconds != null ? new Date(Date.now() - m.last_seen_seconds * 1000).toISOString() : null,
     }));
+    // Ekip modunda bilgisayarlar en üstteki "Ekip bilgisayarları" kartında; sayaçlar ve bu bölüm
+    // gizlenen sabit ajanları saydığı için tekrar ve yanıltıcıydı
+    document.getElementById("kpi-row")?.classList.toggle("hidden", teamMode);
+    document.getElementById("agents-section")?.classList.toggle("hidden", teamMode);
     const shown = teamMode ? [...agents.filter((a) => a.category === "master"), ...members] : agents;
     const teamNote = teamMode && !members.length ? `
         <div class="sm:col-span-2 lg:col-span-2 glass-card rounded-xl p-5 flex items-start gap-3 text-sm text-gray-400">
@@ -498,21 +491,6 @@ function renderActivities(activities) {
 
     renderIcons();
 }
-
-// ====== REQUIREMENTS (S1-04) ======
-function loadRequirementsFrame() {
-    const frame = document.getElementById("requirements-frame");
-    if (frame && !frame.getAttribute("src")) frame.src = frame.dataset.src;
-}
-
-window.addEventListener("message", (event) => {
-    const data = event.data;
-    if (!data || data.type !== "requirements:height") return;
-    const frame = document.getElementById("requirements-frame");
-    if (frame && event.source === frame.contentWindow) {
-        frame.style.height = Math.max(400, Math.ceil(data.height)) + "px";
-    }
-});
 
 // ====== TASKS ======
 async function loadTasks() {
