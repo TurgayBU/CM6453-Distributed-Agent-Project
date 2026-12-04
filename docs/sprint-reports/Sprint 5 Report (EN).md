@@ -51,7 +51,7 @@ Every run below is a full build with real models on one laptop (`tam_deneme.py`)
 | Master qwen3.5:4b | appointments | plan lost a table | 6:17 |
 | **Master qwen3.5:9b-q8_0** | appointments | ✅ done, 18/18, plan correct | 7:46 |
 | **Master qwen3.5:9b-q8_0** | library | ✅ done, 33/33, plan correct | 12:54 |
-| **Plan on the DGX (qwen3:30b-a3b), everything else qwen2.5-coder:7b** | library | plan correct; 37/39, a field-check message written differently (fixed by code, #108) | 10:28 |
+| **Plan on the DGX (qwen3:30b-a3b), everything else qwen2.5-coder:7b** | library | plan correct; 37/39, a field-check message written differently (fixed by code, #107) | 10:28 |
 
 Model comparison on the same pipeline:
 
@@ -82,7 +82,7 @@ Beykoz University's RAIF facility gave the project a DGX Spark (128 GB) with a s
 
 The first job (job 28) answered in 55 s, but `qwen3:30b-a3b` ignored `think: false`, wrote its reasoning as plain text and hit the token limit inside the JSON. The job now forces JSON output (`format: json`, `/no_think`) and stores an invalid answer as `analiz_ham.txt` instead of `analiz.json` (#106). The second job gave a correct analysis: books, members and loans with all seven operations quoted correctly.
 
-The build was then run with **one model on the laptop** (`--kisi 1 --model qwen2.5-coder:7b --master qwen2.5-coder:7b`), so only one model was in memory. It took 10:28; all 8 parts were written and the live check passed. 37 of 39 tests passed: for "Add Member" the model answered `Name cannot be empty` where the document says `Name is required`, and did not change it in three attempts. Field checks (required, length, type, linked record exists) are fully described in the contract, so the backend scaffold now does them itself (`check_body`) with the exact messages, before the model's function is called; the model only writes the database work and the business rules (#108).
+The build was then run with **one model on the laptop** (`--kisi 1 --model qwen2.5-coder:7b --master qwen2.5-coder:7b`), so only one model was in memory. It took 10:28; all 8 parts were written and the live check passed. 37 of 39 tests passed: for "Add Member" the model answered `Name cannot be empty` where the document says `Name is required`, and did not change it in three attempts. Field checks (required, length, type, linked record exists) are fully described in the contract, so the backend scaffold now does them itself (`check_body`) with the exact messages, before the model's function is called; the model only writes the database work and the business rules (#107).
 
 ## What We Did to Fix the Failures
 
@@ -109,7 +109,7 @@ Every fix came from a real run and has a test that reproduces it. Grouped by whe
 | malformed analysis JSON: tables inside the operation list, without operations | all table/operation objects are collected wherever they are; a table without operations gets them from its own quote (#92, #94) |
 | a linking table had no `book_id` / `member_id` | prompt states that a record connecting others links to each (#89) |
 | 4B Master still unreliable | Master is `qwen3.5:9b-q8_0` |
-| the model wrote field-check messages in its own words (`Name cannot be empty`) | field checks are done by the backend scaffold with the contract's messages (#108) |
+| the model wrote field-check messages in its own words (`Name cannot be empty`) | field checks are done by the backend scaffold with the contract's messages (#107) |
 
 **Backend (model-written functions)**
 
