@@ -93,3 +93,39 @@ def test_master_ayri_ollama_adresi_kullanir(monkeypatch):
     monkeypatch.delenv("OLLAMA_MASTER_HOST")
     config_module = importlib.reload(config_module)
     assert config_module.MASTER_OLLAMA_HOST == config_module.OLLAMA_HOST   # verilmezse aynı
+
+
+def test_job_ciktiyi_json_a_zorlar():
+    """Job 28: qwen3:30b-a3b think=False'u yok sayıp düz metin akıl yürüttü, JSON yarım kaldı."""
+    kod = raif_hazirla.build(REQ, "qwen3:30b-a3b", 16384, 8000)
+    assert '"format": "json"' in kod
+    assert "/no_think" in kod
+    assert "analiz_ham.txt" in kod   # geçersiz cevap analiz.json diye yazılmaz
+
+
+def test_job_cevabi_dogru_ayiklar(tmp_path, monkeypatch):
+    """Üretilen betik gerçekten çalıştırılır; Ollama isteği sahte bir cevapla değiştirilir."""
+    import io
+    import urllib.request
+    kod = raif_hazirla.build(REQ, "qwen3:30b-a3b", 16384, 8000).replace('Path("/outputs")', repr(str(tmp_path)).join(("Path(", ")")))
+
+    class Cevap(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    gonderilen = {}
+
+    def sahte_urlopen(req, timeout=0):
+        gonderilen.update(json.loads(req.data))
+        return Cevap(json.dumps({"response": "<think>x</think>\n" + ANALYSIS,
+                                 "done_reason": "stop", "eval_count": 10}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", sahte_urlopen)
+    exec(compile(kod, "raif_plan_job.py", "exec"), {"__name__": "__main__"})
+    assert gonderilen["format"] == "json" and gonderilen["prompt"].endswith("/no_think")
+    assert json.loads((tmp_path / "analiz.json").read_text(encoding="utf-8"))["app_name"] == "Library"
+    bilgi = json.loads((tmp_path / "analiz_bilgi.json").read_text(encoding="utf-8"))
+    assert bilgi["valid_json"] is True
