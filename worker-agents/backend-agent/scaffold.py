@@ -27,7 +27,11 @@ PORT = 9000
 ARGS = {"list": ["conn", "query"], "create": ["conn", "data"], "view": ["conn", "id"],
         "update": ["conn", "id", "data"], "delete": ["conn", "id"]}
 FRAMEWORK = ("db", "fail", "row_to_dict", "Handler", "ROUTES", "ENDPOINTS", "SCHEMA", "DB",
-             "MESSAGES")
+             "MESSAGES", "check_body", "VALIDATION")
+# Alan denetimleri sözleşmede alan + kontrol türüyle yazılı; iskelet bunları kodla yapar.
+# Tam deneme 20261204-152631 (DGX planı + qwen2.5-coder:7b): model 'Name is required' yerine
+# 'Name cannot be empty' yazdı, 3 denemede de düzeltemedi; 39 testten 2'si bu yüzden düştü.
+BODY_CHECKS = ("required", "max", "type", "ref")
 
 
 def function_name(endpoint: dict, entity: dict) -> str:
@@ -59,15 +63,14 @@ def function_specs(contract: dict) -> list:
                 lines.append(f"query is a dict of the URL parameters. If query.get('q') is given, add "
                              f"WHERE {' OR '.join(t + ' LIKE ?' for t in ep['search'])} with '%' + q + '%'.")
         if ep["action"] in ("create", "update"):
-            lines.append("data is the JSON body (already a dict). Check in this order and return at the first "
-                         "failure:")
-            n = 0
-            for e in checks:
-                if e["status"] == 404:
-                    continue
-                n += 1
+            lines.append("data is the JSON body (a dict). The framework has ALREADY checked it (required "
+                         "fields, lengths, types, linked records exist) and stripped spaces of text; do NOT "
+                         "check these again. Optional fields may be missing: use data.get(name).")
+            rest = [e for e in checks if e["status"] != 404 and e.get("check") not in BODY_CHECKS]
+            if rest:
+                lines.append("Then check in this order and return at the first failure:")
+            for n, e in enumerate(rest, 1):
                 lines.append(f"  {n}. {e['when']} -> return fail({e['status']}, \"{e['message']}\")")
-            lines.append("Strip spaces of text fields before saving. Optional text fields default to ''.")
         if ep["action"] in ("view", "update", "delete"):
             nf = next(e for e in checks if e["status"] == 404)
             lines.append(f"id is an int. No row with this id -> return fail(404, \"{nf['message']}\").")
@@ -87,6 +90,29 @@ def function_specs(contract: dict) -> list:
                              f"return fail({e['status']}, \"{e['message']}\").")
         out.append({"name": name, "args": ARGS[ep["action"]], "endpoint": ep, "entity": ent["name"],
                     "part": ep["part"], "doc": lines})
+    return out
+
+
+def body_rules(contract: dict) -> dict:
+    """{"POST books": [[alan, kontrol, tür, sınır, bağlı tablo, mesaj], ...]}: sözleşmedeki alan
+    denetimleri, endpoint'teki sırasıyla. type için sınır yerine 'zorunlu mu' (1/0) yazılır."""
+    ents = {e["name"]: e for e in contract["entities"]}
+    errors = {e["id"]: e for e in contract.get("errors") or []}
+    out = {}
+    for ep in contract["endpoints"]:
+        if ep["method"] not in ("POST", "PUT"):
+            continue
+        fields = {f["name"]: f for f in ents[ep["entity"]]["fields"]}
+        rules = []
+        for hid in ep.get("errors", []):
+            e = errors.get(hid) or {}
+            f = fields.get(e.get("field"))
+            if e.get("check") not in BODY_CHECKS or f is None:
+                continue
+            limit = int(e.get("limit") or 0) if e["check"] == "max" else \
+                int(bool(f.get("required", True))) if e["check"] == "type" else 0
+            rules.append([f["name"], e["check"], f["type"], limit, f.get("references") or "", e["message"]])
+        out[f"{ep['method']} {ep['entity']}"] = rules
     return out
 
 
@@ -269,6 +295,7 @@ def assemble(contract: dict, upto: Optional[str], functions: str) -> str:
                 "server": msg.get(contract.get("server_error"), "Server error"),
                 "not_found": {t: msg.get(h, "Not found") for t, h in (contract.get("not_found") or {}).items()}}
     schema = contract.get("schema_sql", "")
+    validation = body_rules(contract)
     return f'''"""{contract.get("app_name", "App")} backend: the framework below is generated from the
 contract; the functions in the FEATURES section are written by the backend agent."""
 import json
@@ -287,6 +314,7 @@ ENDPOINTS = [
 MESSAGES = {json.dumps(messages, ensure_ascii=False)}
 FIELD_TYPES = {json.dumps(field_types, ensure_ascii=False)}
 FIELD_LIMITS = {json.dumps(field_limits, ensure_ascii=False)}
+VALIDATION = {json.dumps(validation, ensure_ascii=False)}  # "METHOD table": [field, check, type, limit, linked table, message]
 
 
 def db():
@@ -302,6 +330,49 @@ def row_to_dict(row):
 
 def fail(status, message):
     return status, {{"error": message}}
+
+
+def _valid_type(value, kind):
+    import datetime
+    if kind == "INTEGER":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "REAL":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "BOOLEAN":
+        return isinstance(value, bool)
+    if kind in ("DATE", "DATETIME"):
+        if not isinstance(value, str) or len(value) < (10 if kind == "DATE" else 16):
+            return False
+        try:
+            if kind == "DATE":
+                datetime.date.fromisoformat(value)
+            else:
+                datetime.datetime.fromisoformat(value)
+        except ValueError:
+            return False
+        return kind == "DATETIME" or len(value) == 10
+    return True
+
+
+def check_body(conn, method, table, data):
+    """The contract's field checks, in the contract's order; the first failure is answered."""
+    for field, check, kind, limit, linked, message in VALIDATION.get(method + " " + table, []):
+        value = data.get(field)
+        if check == "required" and (not isinstance(value, str) or not value.strip()):
+            return fail(400, message)
+        if check == "max" and isinstance(value, str) and len(value.strip()) > limit:
+            return fail(400, message)
+        if check == "max" and value is not None and not isinstance(value, str):
+            return fail(400, message)
+        if check == "type" and not (value is None and not limit) and not _valid_type(value, kind):
+            return fail(400, message)
+        if check == "ref" and value is not None and conn.execute(
+                "SELECT 1 FROM " + linked + " WHERE id = ?", (value,)).fetchone() is None:
+            return fail(400, message)
+    for key, value in list(data.items()):
+        if isinstance(value, str):
+            data[key] = value.strip()
+    return None
 
 
 # ==== FEATURES (written by the backend agent) ====
@@ -347,7 +418,7 @@ class Handler(BaseHTTPRequestHandler):
         for route_method, table, with_id, action, name in ROUTES:
             if route_method != method or len(parts) != (3 if with_id else 2) or parts[:2] != ["api", table]:
                 continue
-            args = []
+            args, data = [], None
             if with_id:
                 if not parts[2].isdigit():
                     return self.send_json(404, {{"error": MESSAGES["not_found"].get(table, MESSAGES["unknown"])}})
@@ -361,7 +432,11 @@ class Handler(BaseHTTPRequestHandler):
                 args.append(query)
             conn = db()
             try:
-                result = globals()[name](conn, *args)
+                result = None
+                if data is not None:
+                    result = check_body(conn, method, table, data)
+                if result is None:
+                    result = globals()[name](conn, *args)
                 status, body = result
                 status = int(status)
                 if status < 400:

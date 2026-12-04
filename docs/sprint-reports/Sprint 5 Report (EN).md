@@ -51,6 +51,7 @@ Every run below is a full build with real models on one laptop (`tam_deneme.py`)
 | Master qwen3.5:4b | appointments | plan lost a table | 6:17 |
 | **Master qwen3.5:9b-q8_0** | appointments | ✅ done, 18/18, plan correct | 7:46 |
 | **Master qwen3.5:9b-q8_0** | library | ✅ done, 33/33, plan correct | 12:54 |
+| **Plan on the DGX (qwen3:30b-a3b), everything else qwen2.5-coder:7b** | library | plan correct; 37/39, a field-check message written differently (fixed by code, #108) | 10:28 |
 
 Model comparison on the same pipeline:
 
@@ -58,6 +59,7 @@ Model comparison on the same pipeline:
 | --- | --- | --- |
 | Master | qwen3.5:4b | the analysis JSON was often malformed (tables placed inside the operation list), so whole tables were lost |
 | Master | qwen3.5:9b-q8_0 | valid JSON in one try, every operation with a correct quote; ~2.5 min instead of ~1 min |
+| Master (analysis on the DGX) | qwen3:30b-a3b | all 7 operations with a correct quote, return modelled as an update of the loan; 55 s on the university's DGX Spark |
 | Code | qwen2.5-coder:7b | ~15 tokens/s; mistakes are caught per feature and fixed with feedback |
 | Code | qwen2.5-coder:14b | no rejected attempt, but ~5 tokens/s (3× slower) |
 
@@ -69,6 +71,18 @@ The two Master models were then measured with the Sprint 2 benchmark (`model_eva
 | qwen3.5:9b-q8_0 | 67 | **90** | **93** | 9.7 |
 
 **Chosen setup:** the larger model where a mistake cannot be repaired later (the plan), the small fast model where every mistake is caught and fixed (the code).
+
+### Plan on the university's DGX Spark (RAIF)
+
+Beykoz University's RAIF facility gave the project a DGX Spark (128 GB) with a shared Ollama (`qwen3:8b`, `qwen3:30b-a3b`). SSH to the DGX is only reachable inside the campus network, but GPU jobs are started from the RAIF web page, so the plan can still be made there from home:
+
+1. `raif_hazirla.py "<requirement>"` writes `raif_plan_job.py` (the Master's own analysis prompt, one request to the shared Ollama, nothing installed).
+2. The file is uploaded to the project workspace and started as a GPU job; it writes `/outputs/analiz.json`.
+3. `tam_deneme.py --analiz analiz.json` builds the plan from that file; the rest of the build runs locally. With `--master-url` the Master can instead use the DGX live through an SSH tunnel (on campus).
+
+The first job (job 28) answered in 55 s, but `qwen3:30b-a3b` ignored `think: false`, wrote its reasoning as plain text and hit the token limit inside the JSON. The job now forces JSON output (`format: json`, `/no_think`) and stores an invalid answer as `analiz_ham.txt` instead of `analiz.json` (#106). The second job gave a correct analysis: books, members and loans with all seven operations quoted correctly.
+
+The build was then run with **one model on the laptop** (`--kisi 1 --model qwen2.5-coder:7b --master qwen2.5-coder:7b`), so only one model was in memory. It took 10:28; all 8 parts were written and the live check passed. 37 of 39 tests passed: for "Add Member" the model answered `Name cannot be empty` where the document says `Name is required`, and did not change it in three attempts. Field checks (required, length, type, linked record exists) are fully described in the contract, so the backend scaffold now does them itself (`check_body`) with the exact messages, before the model's function is called; the model only writes the database work and the business rules (#108).
 
 ## What We Did to Fix the Failures
 
@@ -94,7 +108,8 @@ Every fix came from a real run and has a test that reproduces it. Grouped by whe
 | `"İade al"` did not match `"iade"` (Python lowercases `İ` to `i` + a combining dot) | Turkish-aware lowercase (#91) |
 | malformed analysis JSON: tables inside the operation list, without operations | all table/operation objects are collected wherever they are; a table without operations gets them from its own quote (#92, #94) |
 | a linking table had no `book_id` / `member_id` | prompt states that a record connecting others links to each (#89) |
-| 4B Master still unreliable | Master is `qwen3.5:9b-q8_0` (this PR) |
+| 4B Master still unreliable | Master is `qwen3.5:9b-q8_0` |
+| the model wrote field-check messages in its own words (`Name cannot be empty`) | field checks are done by the backend scaffold with the contract's messages (#108) |
 
 **Backend (model-written functions)**
 
@@ -165,8 +180,9 @@ Then open the generated project: `cd projects/tam_deneme/<time>/projects/1 && py
 | Backend-only and plan evaluation tools | `test_backend_deneme.py`, `test_master_plan_eval.py` |
 | Progress and result state | `test_progress.py` |
 | Model assignments | `test_model_score_import.py` |
+| Plan on the DGX (job script, analysis file, separate Master address) | `test_raif.py` |
 
-Result: `python3 -m pytest -q` → **647 passed, 6 skipped**. Real model answers that once broke the plan (malformed JSON, split quotes, capital `İ`) are kept as test fixtures.
+Result: `python3 -m pytest -q` → **671 passed, 6 skipped**. Real model answers that once broke the plan (malformed JSON, split quotes, capital `İ`) are kept as test fixtures.
 
 ## Team and Contributions
 
@@ -193,5 +209,5 @@ Based on the pull requests and commit history of this sprint. The team could not
 - **Scope:** record-keeping applications (tables, add/list/update/delete, links between tables, field checks). No login, computed reports, file upload or payments.
 - **Business rules:** rule tests are written by the model, but no real run has had an explicit rule in its requirement yet (e.g. "a book on loan cannot be borrowed again").
 - **Action words:** an operation is accepted only if its quote contains a known action word (add, list, delete, return, mark …); an unusual verb may be dropped.
-- **Hardware:** the 9B Master needs 16 GB of memory; on 8 GB only the 7B models fit.
+- **Hardware:** the 9B Master needs 16 GB of memory; on 8 GB only the 7B models fit. The plan can be made on the university's DGX instead (GPU job from home, or live over SSH on campus).
 - **Team mode** with the new pipeline has been tried on one computer (`ekip_deneme.py`-style), not yet with all members.
