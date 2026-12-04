@@ -1389,13 +1389,15 @@ def test_H14_post_loans(self):
     assert result["failed"] == 0 and result["passed"] == len(c["tests"]), result
     assert len(llm.prompts) == 1 and "test_H14_post_loans" in llm.prompts[0]   # yalnızca kural testi
     assert result["generated_tests"] == len(c["tests"]) - 1
-    # backend bir kuralı yanlış uygularsa kodla yazılan test yakalar (bulgu olarak kalır)
+    # Bağlı kayıt denetimi artık iskelette (check_body): modelin yanlış yazdığı denetime hiç
+    # ulaşılmaz, cevap sözleşmedeki gibi kalır (tam deneme 20261204-152631: mesajı model yazınca
+    # 'Name cannot be empty' gibi farklı metinler çıkıyordu)
     wrong = LIB_FUNCS.replace('return fail(400, "Book does not exist")', 'return fail(404, "Book does not exist")') \
         if 'return fail(400, "Book does not exist")' in LIB_FUNCS else LIB_FUNCS.replace(
             'return fail(400, f"{what} does not exist")', 'return fail(404, f"{what} does not exist")')
     ctx["files"]["backend/app.py"] = backend.scaffold.assemble(c, None, wrong)
     bad = testing.run({"title": "Tests"}, ctx, RuleOnly())
-    assert bad["failed"] >= 4, bad
+    assert bad["failed"] == 0, bad
 
 
 def test_not_uygulamasinda_testing_modeli_hic_cagirmaz():
@@ -1531,26 +1533,24 @@ def test_canli_deneme_sozlesme_turu_ve_var_olani_silerken_404():
 
 
 def test_backend_parcasi_sozlesme_testleriyle_duzeltilir():
-    """Uzunluk denetimi unutulmuş ekleme: canlı deneme geçer, sözleşme testi (H3) geçmez; model
-    test adıyla ve hata satırıyla geri çağrılır, ikinci cevapta düzeltir."""
+    """Kaydı yanlış değerle saklayan ekleme: canlı deneme geçer, sözleşme testi (gönderilen değer
+    kayıtta) geçmez; model test adıyla ve hata satırıyla geri çağrılır, ikinci cevapta düzeltir.
+    (Önceden örnek unutulan uzunluk denetimiydi; alan denetimleri artık iskelette.)"""
     plan = notes_plan()
     ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
            "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
-    no_limit = NOTE_FUNCS["create_note"].replace(
-        '    if len(content) > 1000:\n        return fail(400, "Content must be at most 1000 characters")\n', "")
-    assert no_limit != NOTE_FUNCS["create_note"]
-    llm = FuncLLM(bad={"create_note": no_limit})
+    wrong = NOTE_FUNCS["create_note"].replace("(content,))", "(content.upper(),))")
+    assert wrong != NOTE_FUNCS["create_note"]
+    llm = FuncLLM(bad={"create_note": wrong})
     result = backend.run(TASK, ctx, llm)
     assert result["status"] == "done", result
-    assert any("sözleşme testleri geçmedi" in p and "test_H3_post_notes" in p for p in llm.prompts), llm.prompts[-1][-600:]
-    assert "at most 1000 characters" in result["files"]["backend/app.py"]
+    assert any("sözleşme testleri geçmedi" in p and "test_E2_creates" in p for p in llm.prompts), llm.prompts[-1][-600:]
+    assert "content.upper()" not in result["files"]["backend/app.py"]
     # model düzeltmezse parça düşmez, bulgu olarak kalır
-    llm = FuncLLM(bad={"create_note": no_limit})
-    llm.bad = {"create_note": no_limit}
 
     class Stubborn(FuncLLM):
         def generate(self, prompt, json_mode=True):
-            self.bad = {"create_note": no_limit}
+            self.bad = {"create_note": wrong}
             return super().generate(prompt, json_mode)
     result = backend.run(TASK, ctx, Stubborn())
     assert result["status"] == "done" and any("sözleşme testi geçmiyor" in k for k in result.get("known_issues", []))
@@ -1693,3 +1693,29 @@ def test_alansiz_tablo_tanimlayici_alan_alir():
     # yalnızca bağlantı alanı olan tabloya ad eklenmez: bağlı kayıtların adıyla gösterilir
     assert [f["name"] for f in a["entities"]["loans"]] == ["member_id", "book_id"]
     assert "at least one field that says which record it is" in build_plan.analysis_prompt(r)
+
+
+def test_alan_denetimini_iskelet_yapar_mesaj_belgedeki_gibi():
+    """Tam deneme 20261204-152631: model üye eklemede 'Name cannot be empty' yazdı, belge 'Name is
+    required' diyordu; 3 denemede de düzeltemedi. Alan denetimi artık iskelette, model yazmaz."""
+    plan = library_plan()
+    c = plan["contract"]
+    # modelin kendi (yanlış mesajlı) denetimi: iskelet önce cevap verdiği için hiç çalışmaz
+    funcs = LIB_FUNCS.replace("def create_member(conn, data):",
+                              "def create_member(conn, data):\n"
+                              "    if not str(data.get('name') or '').strip():\n"
+                              "        return fail(400, 'Name cannot be empty')", 1)
+    app = backend.scaffold.assemble(c, None, funcs)
+    assert "def check_body(" in app and "VALIDATION = " in app
+    spec = next(s for s in backend.scaffold.function_specs(c) if s["name"] == "create_member")
+    assert "ALREADY checked" in "\n".join(spec["doc"])
+    assert not any("is required" in d for d in spec["doc"])   # mesajlar modele ezberletilmez
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": c["schema_sql"], "backend/app.py": app}}
+
+    class Yok:
+        def generate(self, prompt, json_mode=True, max_tokens=None):
+            return "```python\n```"
+    result = testing.run({"title": "Tests"}, ctx, Yok())
+    failing = [n for n in result.get("failing_tests", []) if "member" in n]
+    assert not failing, result.get("failing_tests")
