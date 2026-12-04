@@ -1,0 +1,127 @@
+"""RAIF DGX Spark için plan işi hazırlar (Sprint 5).
+
+Planı (analiz) üniversitenin DGX Spark sunucusundaki daha büyük bir modele yaptırmak için
+tek dosyalık bir GPU job betiği üretir. RAIF'te Ollama merkezi olarak çalışıyor
+(http://document-ai-ollama:11434), bu yüzden job içinde kurulum gerekmez.
+
+    python3 raif_hazirla.py "Kütüphane uygulaması: kitap ekle, listele, sil; ..."
+    python3 raif_hazirla.py --model qwen3:8b "..."
+
+Üretilen raif_plan_job.py dosyası RAIF'te Project Files > workspace altına yüklenir ve
+Jobs sayfasından çalıştırılır. İş bitince /outputs/analiz.json indirilir ve:
+
+    python3 tam_deneme.py --parca --analiz analiz.json --gereksinim "<aynı gereksinim>"
+
+Plan bu analizden kurulur; belgeler, backend, frontend ve testler normal akışta üretilir.
+"""
+import argparse
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "master-agent"))
+sys.path.insert(0, str(ROOT))
+
+from build_plan import analysis_prompt  # noqa: E402
+
+OLLAMA_URL = "http://document-ai-ollama:11434"
+DEFAULT_MODEL = "qwen3:30b-a3b"
+OUT_FILE = ROOT / "raif_plan_job.py"
+
+TEMPLATE = '''"""RAIF GPU job: proje planının analiz adımı (CM6453).
+
+Bu dosyayı RAIF'te Project Files > workspace altına yükleyip Jobs sayfasından çalıştırın.
+Sonuç: /outputs/analiz.json (ve job log'u). Dosya yalnızca merkezi Ollama'ya istek atar;
+hiçbir şey indirmez, kurmaz ve paylaşılan model deposuna dokunmaz.
+
+Üreten: raif_hazirla.py · {stamp}
+"""
+import json
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+OLLAMA = {ollama!r}
+MODEL = {model!r}
+REQUIREMENT = {requirement!r}
+PROMPT = {prompt!r}
+NUM_CTX = {num_ctx}
+NUM_PREDICT = {num_predict}
+
+
+def ask(model, prompt):
+    payload = {{"model": model, "prompt": prompt, "stream": False, "think": False,
+               "options": {{"num_ctx": NUM_CTX, "num_predict": NUM_PREDICT}}}}
+    request = urllib.request.Request(
+        OLLAMA + "/api/generate",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={{"Content-Type": "application/json"}})
+    with urllib.request.urlopen(request, timeout=900) as response:
+        return json.load(response)
+
+
+print("CM6453 · plan analizi")
+print("Model:", MODEL)
+print("Gereksinim:", REQUIREMENT)
+print("-" * 60, flush=True)
+
+start = time.time()
+try:
+    result = ask(MODEL, PROMPT)
+except urllib.error.URLError as exc:
+    print("Ollama'ya ulaşılamadı:", exc)
+    print("Adres job içinden erişilebilir olmalı:", OLLAMA)
+    raise SystemExit(1)
+
+seconds = time.time() - start
+answer = result.get("response", "")
+print(answer)
+print("-" * 60)
+print(f"Süre: {{seconds:.0f}} sn · okunan {{result.get('prompt_eval_count', 0)}} token · "
+      f"yazılan {{result.get('eval_count', 0)}} token")
+
+out = Path("/outputs")
+try:
+    (out / "analiz.json").write_text(answer, encoding="utf-8")
+    (out / "analiz_bilgi.json").write_text(json.dumps({{
+        "model": MODEL, "requirement": REQUIREMENT, "seconds": round(seconds, 1),
+        "prompt_tokens": result.get("prompt_eval_count"), "output_tokens": result.get("eval_count"),
+        "done_reason": result.get("done_reason"),
+    }}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("Yazıldı: /outputs/analiz.json")
+except OSError as exc:
+    print("/outputs yazılamadı:", exc)
+'''
+
+
+def build(requirement: str, model: str, num_ctx: int, num_predict: int) -> str:
+    return TEMPLATE.format(stamp=datetime.now().strftime("%Y-%m-%d %H:%M"), ollama=OLLAMA_URL,
+                           model=model, requirement=requirement, prompt=analysis_prompt(requirement),
+                           num_ctx=num_ctx, num_predict=num_predict)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="RAIF DGX için plan analizi işi hazırlar")
+    ap.add_argument("gereksinim", help="Uygulamanın gereksinimi (tam_deneme.py ile aynı metin)")
+    ap.add_argument("--model", default=DEFAULT_MODEL, help=f"RAIF'teki Ollama modeli (varsayılan: {DEFAULT_MODEL})")
+    ap.add_argument("--ctx", type=int, default=16384, help="num_ctx")
+    ap.add_argument("--cikti", type=int, default=4000, help="num_predict")
+    ap.add_argument("--dosya", type=Path, default=OUT_FILE)
+    args = ap.parse_args(argv)
+
+    args.dosya.write_text(build(args.gereksinim, args.model, args.ctx, args.cikti), encoding="utf-8")
+    print(f"Hazır: {args.dosya}")
+    print(f"  model: {args.model} · {OLLAMA_URL}")
+    print("\nSırasıyla:")
+    print(f"  1. {args.dosya.name} dosyasını RAIF > Project Files > workspace altına yükle")
+    print("  2. Jobs sayfasından çalıştır, bitince /outputs/analiz.json dosyasını indir")
+    print(f"  3. python3 tam_deneme.py --parca --analiz analiz.json "
+          f"--gereksinim {json.dumps(args.gereksinim, ensure_ascii=False)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
