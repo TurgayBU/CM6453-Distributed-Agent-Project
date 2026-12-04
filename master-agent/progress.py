@@ -83,9 +83,11 @@ def _plan_card(conn, req_id: int) -> Optional[dict]:
         plan = json.loads(row[0])
     except (ValueError, TypeError):
         return None
+    if not plan.get("planner"):
+        return None   # bu bilgi eklenmeden önceki plan: kimin yaptığı bilinmiyor, kart gösterilmez
     contract = plan.get("contract") or {}
     tables = [e.get("name") for e in contract.get("entities") or []] or list(plan.get("resources") or {})
-    return {**(plan.get("planner") or {"where": "local"}),
+    return {**plan["planner"],
             "tables": [t for t in tables if t],
             "parts": [p.get("name") for p in plan.get("parts") or []],
             "endpoints": len(contract.get("endpoints") or [])}
