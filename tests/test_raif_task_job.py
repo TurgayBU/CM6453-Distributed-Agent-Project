@@ -21,8 +21,8 @@ import test_parca_yapim as parca  # noqa: E402
 
 
 class FakeOllama:
-    def __init__(self, llm):
-        self.llm, self.requests = llm, []
+    def __init__(self, llm, think=False):
+        self.llm, self.requests, self.think = llm, [], think
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -32,10 +32,14 @@ class FakeOllama:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.requests.append(body)
+                # qwen3: ham ChatML, cevap boş düşünce bloğuyla başlatılmış (düşünme kapalı)
+                head, tail = "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
                 prompt = body["prompt"]
-                assert prompt.endswith("\n/no_think") and body["think"] is False
-                text = fake.llm.generate(prompt[: -len("\n/no_think")], body.get("format") == "json")
-                data = json.dumps({"response": "<think>\n\n</think>\n\n" + text, "eval_count": 120,
+                assert body.get("raw") is True and prompt.startswith(head) and prompt.endswith(tail)
+                text = fake.llm.generate(prompt[len(head):-len(tail)], body.get("format") == "json")
+                if fake.think:   # model yine de düşünürse (kapanmamış <think>) kod bloğu korunur
+                    text = "<think>Let me plan the function first. " * 5 + "\n" + text
+                data = json.dumps({"response": text, "eval_count": 120, "done_reason": "stop",
                                    "prompt_eval_count": 900, "eval_duration": 2e9,
                                    "prompt_eval_duration": 5e8}).encode()
                 self.send_response(200)
@@ -80,6 +84,7 @@ def test_backend_gorevi_dgx_isinde_calisir(tmp_path):
     app = result["files"]["backend/app.py"]
     assert "def list_notes(conn, query):" in app and "<think>" not in app
     assert result["llm_usage"]["calls"] == len(fake.requests) >= 3
+    assert result["llm_usage"]["cut_off"] == 0 and result["llm_usage"]["per_call"][0]["done"] == "stop"
     assert result["raif"]["model"] == "qwen3:30b-a3b"
     assert all(r["model"] == "qwen3:30b-a3b" for r in fake.requests)
 
@@ -202,3 +207,21 @@ def test_raif_backend_dene_betigi(tmp_path, monkeypatch):
     passed, run = map(int, re.search(r"Testler: \*\*(\d+)/(\d+)\*\*", text).groups())
     assert run > 0 and passed == run, text
     assert (report.parent / "app.py").exists() and not fake.files
+
+
+def test_model_dusunse_de_kod_blogu_alinir(tmp_path):
+    """Deneme 20261205-094946: qwen3 kod yazmadan önce düşündü; kapanmamış <think> metni
+    atılır, kod bloğu kalır."""
+    plan = parca.notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    task = {"task_id": "t-3", "category": "backend", "title": "API", "description": "", "weights": {}}
+    fake = FakeOllama(parca.FuncLLM(), think=True)
+    try:
+        code = raif_task_job.build("backend", task, ctx, "qwen3:30b-a3b", "cm_task_t3")
+        proc, out = run_job(code, tmp_path, fake.url)
+    finally:
+        fake.server.shutdown()
+    result = json.loads((out / "cm_task_t3.json").read_text(encoding="utf-8"))
+    assert result["status"] == "done", result
+    assert [p["attempts"] for p in result["parts"]] == [1, 1, 1]
