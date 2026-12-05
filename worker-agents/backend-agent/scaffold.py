@@ -417,14 +417,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length") or 0)
         try:
-            data = json.loads(self.rfile.read(length))  # empty body is not a JSON object either
+            data = json.loads(self.raw_body)  # empty body is not a JSON object either
         except ValueError:
             return None
         return data if isinstance(data, dict) else None
 
     def dispatch(self, method):
+        # Read the whole body before any answer: replying early (404 for "abc") and closing with
+        # unread bytes makes macOS reset the connection (build 15: ConnectionResetError).
+        length = int(self.headers.get("Content-Length") or 0)
+        self.raw_body = self.rfile.read(length) if length > 0 else b""
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip("/").split("/")
         query = {{k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}}

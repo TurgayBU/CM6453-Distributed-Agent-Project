@@ -922,7 +922,7 @@ def test_iskelette_bos_govde_gecersiz_json():
     code = backend.scaffold.assemble(plan["contract"], None, "\n\n\n".join(NOTE_FUNCS.values()))
     port = backend.free_port() if hasattr(backend, "free_port") else None
     assert backend.smoke_test(code, backend.parse_endpoints(code)) is None
-    assert "json.loads(self.rfile.read(length))" in code   # b"" -> ValueError -> 400 Invalid JSON
+    assert "json.loads(self.raw_body)" in code   # b"" -> ValueError -> 400 Invalid JSON
     assert "test_OPTIONS_preflight" in plan["spec"]["04-testing.md"] and "http.client" in plan["spec"]["04-testing.md"]
     assert 'b\\"not json\\"' in plan["spec"]["04-testing.md"] or 'b"not json"' in plan["spec"]["04-testing.md"]
 
@@ -1876,3 +1876,38 @@ def test_kanitsiz_kural_atilir_kisitlama_ifadesi_gerekir():
     assert build_plan.restriction_quote("ödünçteki kitap silinemez", "Kütüphane: kitap ekle, sil; ödünçteki kitap silinemez")
     assert not build_plan.restriction_quote("kitap ekle", "Kütüphane: kitap ekle, sil; ödünçteki kitap silinemez")
     assert not build_plan.restriction_quote("cannot delete", req)   # gereksinimde geçmiyor
+
+
+def test_iskelet_erken_cevapta_bile_govdeyi_okur_baglanti_sifirlanmaz(tmp_path):
+    """Yapım 15 (Mac): PUT /api/classes/abc gövde okunmadan 404 döndü; okunmamış baytlarla kapanan
+    bağlantıyı macOS sıfırladı (ConnectionResetError). İskelet artık önce gövdeyi okur."""
+    import socket
+    import subprocess
+    import time
+    plan = library_plan()
+    c = plan["contract"]
+    app = backend.scaffold.assemble(c, None, LIB_FUNCS)
+    (tmp_path / "app.py").write_text(app, encoding="utf-8")
+    port = backend._free_port()
+    proc = subprocess.Popen([sys.executable, "-I", "-c", backend._LAUNCHER, str(tmp_path / "app.py"), str(port)],
+                            cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        body = json.dumps({"title": "x" * 2_000_000, "author": "a"}).encode()
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.sendall(b"PUT /api/loans/abc HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                      b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n")
+            time.sleep(0.2)        # eski iskelet bu sırada 404 verip kapatırdı
+            s.sendall(body)        # eski iskelette: BrokenPipe/ConnectionReset
+            reply = b""
+            while chunk := s.recv(4096):
+                reply += chunk
+        assert b" 404 " in reply.split(b"\r\n")[0] and b"Loan not found" in reply, reply[:200]
+    finally:
+        proc.terminate()
+        proc.wait(5)
