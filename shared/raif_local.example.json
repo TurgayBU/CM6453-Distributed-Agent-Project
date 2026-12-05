@@ -6,5 +6,10 @@
   "project_id": 12,
   "model": "qwen3:30b-a3b",
   "timeout_min": 10,
-  "enabled": true
+  "enabled": true,
+  "tasks": [
+    "backend"
+  ],
+  "task_timeout_min": 20,
+  "_not_tasks": "Ekip modunda DGX'in üstlendiği görevler. [] yazılırsa DGX yalnızca planı yapar."
 }

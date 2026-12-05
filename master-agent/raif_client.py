@@ -32,7 +32,9 @@ from typing import Callable, Optional
 ROOT = Path(__file__).resolve().parent.parent
 SETTINGS_FILE = ROOT / "shared" / "raif_local.json"
 DEFAULTS = {"url": "https://raif.beykoz.edu.tr", "model": "qwen3:30b-a3b", "timeout_min": 10,
-            "poll_sn": 5, "enabled": True, "num_ctx": 16384, "num_predict": 8000}
+            "poll_sn": 5, "enabled": True, "num_ctx": 16384, "num_predict": 8000,
+            # ekip modunda DGX'in üstlendiği görevler ([] = yalnızca plan) ve bir görevin süre sınırı
+            "tasks": ["backend"], "task_timeout_min": 20}
 FINISHED = {"completed", "failed", "error", "cancelled", "canceled", "stopped", "succeeded",
             "success", "finished", "killed", "timeout"}
 
@@ -230,52 +232,49 @@ class RaifClient:
                                            "relative_path": folder, "target_path": path})
 
 
-def analysis_via_raif(requirement: str, say: Callable[[str], None] = print, conf: Optional[dict] = None,
-                      client: Optional[RaifClient] = None, sleep=time.sleep, clock=time.monotonic,
-                      info: Optional[dict] = None) -> Optional[str]:
-    """Analiz cevabı (modelin ham metni) ya da None. say: panele/rapora not.
-    info: panel için doldurulur (model, job, seconds; başarısızsa error)."""
-    conf = conf or settings()
-    if not conf:
-        return None
+def run_job(conf: dict, code: str, stem: str, say: Callable[[str], None], *, what: str = "sonuç",
+            fallback: str = "", timeout_min: Optional[float] = None, client: Optional[RaifClient] = None,
+            sleep=time.sleep, clock=time.monotonic, info: Optional[dict] = None,
+            extra_outputs: tuple = ("_bilgi.json",)) -> Optional[str]:
+    """Bir iş betiğini RAIF'te çalıştırır: giriş -> workspace/<stem>.py yükle -> GPU işi ->
+    /outputs/<stem>.json'u bekle -> indir -> oluşturulan dosyaları sil. Betik başarısızlıkta
+    /outputs/<stem>_ham.txt yazabilir. Döner: <stem>.json'un metni ya da None (sebebi say ile
+    söylenir; fallback notun sonuna eklenir: '; Master kendi modeliyle planlıyor' gibi).
+    info: job, seconds, error doldurulur."""
     info = {} if info is None else info
-    info.update(model=conf["model"])
     began = clock()
-    _say = say
+    tail_note = f"; {fallback}" if fallback else ""
 
-    def say(msg):   # noqa: F811  başarısızlık notu panelde de görünsün
-        if "Master kendi modeliyle" in msg or "kullanılamadı" in msg:
-            info["error"] = msg.replace("; Master kendi modeliyle planlıyor", "")
-        _say(msg)
-    sys.path.insert(0, str(ROOT))
-    import raif_hazirla   # noqa: E402  (build_plan'ı içe aktarır; burada zaten yüklü)
+    def fail(msg):
+        info["error"] = msg
+        say(msg + tail_note)
+        return None
 
-    stem = "cm_plan_" + time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:4]
     script = stem + ".py"
     client = client or RaifClient(conf["url"], conf["username"], conf["password"], conf["project_id"])
     created = []
     try:
         client.login()
-        code = raif_hazirla.build(requirement, conf["model"], int(conf["num_ctx"]), int(conf["num_predict"]),
-                                  out_stem=stem)
         client.upload("workspace", script, code.encode("utf-8"))
         created.append(("workspace", f"workspace/{script}"))
         job = client.start(script)
         info["job"] = job
         say(f"RAIF DGX: iş {job} başladı ({conf['model']})")
-        deadline = clock() + float(conf["timeout_min"]) * 60
+        limit = float(timeout_min if timeout_min is not None else conf["timeout_min"])
+        deadline = clock() + limit * 60
+        extras = [("outputs", f"outputs/{stem}{suffix}") for suffix in extra_outputs]
 
         def result():
             """İşin sonucu: ('json', metin), ('ham', None) ya da None (henüz yok)."""
             raw = client.download(f"outputs/{stem}.json")
             if raw is not None:
-                created.extend([("outputs", f"outputs/{stem}.json"), ("outputs", f"outputs/{stem}_bilgi.json")])
+                created.extend([("outputs", f"outputs/{stem}.json"), *extras])
                 info["seconds"] = round(clock() - began, 1)
-                say(f"RAIF DGX: iş {job} bitti, analiz alındı ({info['seconds']:.0f} sn)")
+                say(f"RAIF DGX: iş {job} bitti, {what} alındı ({info['seconds']:.0f} sn)")
                 return "json", raw.decode("utf-8-sig")
             if client.download(f"outputs/{stem}_ham.txt") is not None:
-                created.extend([("outputs", f"outputs/{stem}_ham.txt"), ("outputs", f"outputs/{stem}_bilgi.json")])
-                say(f"RAIF DGX: iş {job} geçerli JSON üretmedi; Master kendi modeliyle planlıyor")
+                created.extend([("outputs", f"outputs/{stem}_ham.txt"), *extras])
+                fail(f"RAIF DGX: iş {job} geçerli JSON üretmedi")
                 return "ham", None
             return None
 
@@ -291,21 +290,37 @@ def analysis_via_raif(requirement: str, say: Callable[[str], None] = print, conf
                 if got:
                     return got[1]
                 tail = client.log(job)[-300:].replace("\n", " ")
-                say(f"RAIF DGX: iş {job} '{status}' ile bitti, analiz yok ({tail}); Master kendi modeliyle planlıyor")
-                return None
+                return fail(f"RAIF DGX: iş {job} '{status}' ile bitti, {what} yok ({tail})")
             sleep(float(conf["poll_sn"]))
-        say(f"RAIF DGX: iş {job} {conf['timeout_min']} dk içinde bitmedi (durum: {status or '?'}); "
-            "Master kendi modeliyle planlıyor")
-        return None
+        return fail(f"RAIF DGX: iş {job} {limit:g} dk içinde bitmedi (durum: {status or '?'})")
     except RaifError as exc:
-        say(f"RAIF DGX kullanılamadı: {exc}; Master kendi modeliyle planlıyor")
-        return None
+        return fail(f"RAIF DGX kullanılamadı: {exc}")
     finally:
-        for folder, path in created:   # yalnızca bu planın yüklediği/ürettiği dosyalar
+        for folder, path in created:   # yalnızca bu işin yüklediği/ürettiği dosyalar
             try:
                 client.delete(folder, path)
             except RaifError:
                 pass
+
+
+def analysis_via_raif(requirement: str, say: Callable[[str], None] = print, conf: Optional[dict] = None,
+                      client: Optional[RaifClient] = None, sleep=time.sleep, clock=time.monotonic,
+                      info: Optional[dict] = None) -> Optional[str]:
+    """Analiz cevabı (modelin ham metni) ya da None. say: panele/rapora not.
+    info: panel için doldurulur (model, job, seconds; başarısızsa error)."""
+    conf = conf or settings()
+    if not conf:
+        return None
+    info = {} if info is None else info
+    info.update(model=conf["model"])
+    sys.path.insert(0, str(ROOT))
+    import raif_hazirla   # noqa: E402  (build_plan'ı içe aktarır; burada zaten yüklü)
+
+    stem = "cm_plan_" + time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:4]
+    code = raif_hazirla.build(requirement, conf["model"], int(conf["num_ctx"]), int(conf["num_predict"]),
+                              out_stem=stem)
+    return run_job(conf, code, stem, say, what="analiz", fallback="Master kendi modeliyle planlıyor",
+                   client=client, sleep=sleep, clock=clock, info=info)
 
 
 def main(argv=None) -> int:

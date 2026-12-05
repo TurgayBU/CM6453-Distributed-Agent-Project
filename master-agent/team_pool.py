@@ -103,8 +103,10 @@ class TeamPool:
         return self._clock() - m["last_seen"] <= self.offline_after
 
     def touch(self, name: str, model: str, ip: Optional[str] = None,
-              platform: Optional[str] = None) -> dict:
-        """Bilgisayar sordukça çağrılır: kaydeder ya da bilgilerini tazeler."""
+              platform: Optional[str] = None, kinds: Optional[list] = None) -> dict:
+        """Bilgisayar sordukça çağrılır: kaydeder ya da bilgilerini tazeler.
+        kinds: yalnızca bu görev türlerini alan üye (ör. RAIF DGX: ["backend"]); bu türlerde
+        boştaysa öncelik onundur."""
         name = clean_name(name)
         if not name:
             raise ValueError("Cihaz adı boş olamaz")
@@ -120,7 +122,7 @@ class TeamPool:
                 m = self.members[name] = {"name": name, "outbox": [], "running": None,
                                           "done": 0, "failed": 0, "joined_at": self._clock()}
             m.update(model=str(model), ip=ip, platform=platform, last_seen=self._clock(),
-                     skills=self.skills_for(model))
+                     skills=self.skills_for(model), kinds=sorted(set(kinds)) if kinds else None)
         if new:
             self._event("system", f"Ekibe katıldı: {name} ({model}{', ' + ip if ip else ''})",
                         agent=MEMBER_PREFIX + name)
@@ -182,14 +184,23 @@ class TeamPool:
         """Bu bilgisayar bu görevi alabilir mi? Görevi daha önce kaybeden bilgisayar, görevi
         alabilecek başka bağlı bilgisayar varsa seçilmez (yalnız kendisi kaldıysa yine alır,
         yoksa görev sonsuza kadar beklerdi)."""
+        if not self._accepts_kind(m, payload):
+            return False
         lost = self.lost_by.get(payload.get("task_id")) or set()
         if m["name"] in lost:
             others = [o for o in self.members.values()
                       if o is not m and o["name"] not in lost and self._active(o)
-                      and self._accepts_fix(o, payload)]
+                      and self._accepts_kind(o, payload) and self._accepts_fix(o, payload)]
             if others:
                 return False
         return self._accepts_fix(m, payload)
+
+    def _accepts_kind(self, m: dict, payload: dict) -> bool:
+        """Yalnızca belirli türleri alan üye (RAIF DGX) başka türü ve sahte LLM görevini almaz."""
+        if not m.get("kinds"):
+            return True
+        ctx = payload.get("context") if isinstance(payload.get("context"), dict) else {}
+        return self._kind(payload) in m["kinds"] and ctx.get("llm") != "mock"
 
     def _accepts_fix(self, m: dict, payload: dict) -> bool:
         """Düzeltme görevi kuralı: düzeltme, ilk kodu yazan bilgisayara gider
@@ -216,6 +227,10 @@ class TeamPool:
         if not idle:
             return None
         weights, kind = payload.get("weights"), self._kind(payload)
+        # bu türe özel üye (RAIF DGX: backend) boştaysa görev onundur: bilgisayarlar serin kalsın
+        special = [m for m in idle if m.get("kinds") and kind in m["kinds"]]
+        if special:
+            idle = special
         scored = [(self._score(m["skills"], weights), m) for m in idle]
         best = max(score for score, _ in scored)
         close = [(score, m) for score, m in scored if score >= best - SCORE_TOLERANCE]
@@ -334,6 +349,25 @@ class TeamPool:
                 m["running"] = None
             m["done" if ok else "failed"] += 1
 
+    def give_back(self, name: str, task_id: str, reason: str = "") -> bool:
+        """Üye görevi yapamadı (ör. RAIF işi başarısız): görev ortak sıranın başına döner ve
+        başka bir bilgisayar alır; bu üye, başka bağlı bilgisayar varken aynı görevi bir daha
+        almaz (lost_by)."""
+        name = clean_name(str(name).replace(MEMBER_PREFIX, "", 1))
+        with self._lock:
+            m = self.members.get(name)
+            payload = m["running"] if m and m["running"] and m["running"].get("task_id") == task_id else None
+            if payload is not None:
+                m["running"] = None
+                m["failed"] += 1
+                self._lost(name, payload)
+                self.waiting.insert(0, payload)
+        if payload is not None:
+            self._event("error", f"{name}: '{payload.get('title')}' yapılamadı"
+                                 f"{' (' + reason + ')' if reason else ''}; görev ekipteki başka "
+                                 "bilgisayara verilecek", agent=MEMBER_PREFIX + name, task_id=task_id)
+        return payload is not None
+
     def release(self, name: str, task_id: str) -> None:
         """Sonucu artık gerekmeyen (görevi başka bilgisayar bitirmiş) bilgisayarı serbest bırakır;
         biten/başarısız sayısına eklemez."""
@@ -363,6 +397,7 @@ class TeamPool:
                 members.append({
                     "name": m["name"], "agent_name": MEMBER_PREFIX + m["name"],
                     "model": m["model"], "ip": m["ip"], "platform": m["platform"],
+                    "kinds": m.get("kinds"),
                     "status": ("busy" if (running or m["outbox"]) else "online") if active else "offline",
                     "current_task": ({"task_id": running.get("task_id"), "title": running.get("title"),
                                       "category": running.get("task_type") or running.get("category")}

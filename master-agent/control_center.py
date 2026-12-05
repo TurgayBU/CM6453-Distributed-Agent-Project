@@ -284,6 +284,7 @@ class ControlCenter:
         self._sync_lock = threading.Lock()
         # Bu panelin kendisi bir ekibe katıldıysa (pool_worker.py)
         self.pool_worker = None
+        self.raif_worker = None   # ekip modunda RAIF DGX üyesi (sync_raif_member)
         self.poll_interval = poll_interval
         self.events = EventLog()
         self.local: dict[str, LocalAgent] = {}
@@ -467,12 +468,13 @@ class ControlCenter:
             conn.commit()
 
     def pool_next(self, name: str, model: str, ip: Optional[str] = None,
-                  platform: Optional[str] = None, busy: Optional[bool] = None) -> dict:
+                  platform: Optional[str] = None, busy: Optional[bool] = None,
+                  kinds: Optional[list] = None) -> dict:
         """Katılan bilgisayar soruyor: 'bana iş var mı?'. Aynı zamanda varlık sinyalidir."""
         if self.network != "team":
             return {"team_mode": False, "task": None,
                     "message": "Master ekip modunda değil; panelde sağ üstten 'Ekip' seçilmeli."}
-        member = self.pool.touch(name, model, ip=ip, platform=platform)
+        member = self.pool.touch(name, model, ip=ip, platform=platform, kinds=kinds)
         payload, from_queue = self.pool.next_for(member["name"], busy=busy)
         if payload is not None and from_queue:
             self.events.add("assign", f"TASK_ASSIGN → {MEMBER_PREFIX}{member['name']}: "
@@ -493,6 +495,33 @@ class ControlCenter:
 
     def pool_leave(self, name: str) -> None:
         self.pool.leave(name)
+
+    def pool_giveback(self, name: str, task_id: str, reason: str = "") -> bool:
+        """Üye görevi yapamadı (RAIF işi başarısız): görev ekipteki başka bilgisayara gider."""
+        return self.pool.give_back(name, task_id, reason)
+
+    # ---------- RAIF DGX ekip üyesi (raif_worker.py) ----------
+    def sync_raif_member(self) -> None:
+        """Ekip modunda ve shared/raif_local.json varsa RAIF DGX ekibe katılır (backend gibi
+        büyük işleri o yapar); değilse durdurulur. RAIF'e ulaşılamazsa üye kendiliğinden
+        katılmaz, sistem eskisi gibi akar."""
+        conf = None
+        if self.network == "team":
+            try:
+                import raif_client
+                conf = raif_client.settings()
+            except ImportError:
+                conf = None
+        if conf and conf.get("tasks"):
+            if self.raif_worker is None or not self.raif_worker.running:
+                from raif_worker import RaifWorker
+                self.raif_worker = RaifWorker(self, conf)
+                self.raif_worker.start()
+                self.events.add("system", f"RAIF DGX ekip üyesi açıldı ({conf['model']}; "
+                                          f"üstlendiği görevler: {', '.join(conf['tasks'])})")
+        elif self.raif_worker is not None:
+            self.raif_worker.stop()
+            self.raif_worker = None
 
     # ---------- bu panelin ekibe katılması (pool_worker.py) ----------
     def join_status(self, refresh: bool = False) -> dict:
@@ -568,6 +597,7 @@ class ControlCenter:
                  "team": "Ekip (katılan bilgisayarlar)"}.get(mode, "Yerel (bu bilgisayar)")
         self.events.add("system", f"Ağ modu: {label}")
         self.start_local_agents()
+        self.sync_raif_member()
         self.poll_once()
         return self.network_info()
 
@@ -1493,3 +1523,6 @@ class ControlCenter:
         if self.pool_worker is not None:
             self.pool_worker.stop()
             self.pool_worker = None
+        if self.raif_worker is not None:
+            self.raif_worker.stop()
+            self.raif_worker = None
