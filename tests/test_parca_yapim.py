@@ -1796,3 +1796,18 @@ def test_iskeletin_bagli_kayit_sorgusu_incelemeye_takilmaz():
     app = backend.scaffold.assemble(c, None, "")
     assert not [f for f in review.review_python("backend/app.py", app) if f.rule == "dynamic-sql"]
     assert "SELECT 1 FROM books WHERE id = ?" in app
+
+
+def test_backend_beklenmeden_yazilan_frontend_kullandigi_endpointleri_sozlesmeden_sayar():
+    """Yapım 13: frontend backend'i beklemeden yazıldı; özette 'kullanılan endpoint'ler: -'."""
+    plan = notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+
+    class Empty:
+        def generate(self, prompt, json_mode=True, max_tokens=None):
+            return "```js\n```"
+    result = frontend.run({"title": "UI"}, ctx, Empty())
+    assert result["status"] == "done", result
+    assert set(result["endpoints_used"]) == {f"{e['method']} {e['path']}" for e in plan["contract"]["endpoints"]}
+    assert "kullanılan endpoint'ler: -" not in result["summary"]
