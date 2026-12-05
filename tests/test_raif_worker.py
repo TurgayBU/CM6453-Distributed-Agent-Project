@@ -247,3 +247,19 @@ def test_dgx_backend_onceligini_korur_bosta_kalinca_diger_isleri_de_alir():
     # yalnızca kinds verilmiş eski ayar: hepsi öncelikli sayılır
     pool.touch("raif-dgx", "qwen3:30b-a3b", kinds=["backend"])
     assert pool.members["raif-dgx"]["prefer"] == ["backend"]
+
+
+def test_bir_turu_hic_yapmamis_uye_o_turde_bir_kez_denenir():
+    """Yapım 17: DGX testing yapmamıştı; backend/database süreleri sayıldı, testing Mac'e gitti."""
+    import team_pool
+    pool = team_pool.TeamPool(model_scores={"qwen3:30b-a3b": {"coding": 79, "reasoning": 80, "context": 80},
+                                            "qwen2.5-coder:7b": {"coding": 79, "reasoning": 73, "context": 73}})
+    pool.touch("raif-dgx", "qwen3:30b-a3b", kinds=["backend", "testing"], prefer=["backend"])
+    pool.touch("mac", "qwen2.5-coder:7b")
+    pool.members["raif-dgx"]["times"] = {"backend": [120.0], "database": [60.0]}
+    pool.members["mac"]["times"] = {"testing": [40.0]}
+    task = {"task_id": "te", "category": "testing", "title": "Tests", "context": {},
+            "weights": {"coding": 1, "reasoning": 0, "context": 0}}
+    assert pool.pick(task) == "raif-dgx"
+    pool.members["raif-dgx"]["times"]["testing"] = [90.0]   # artık ölçüldü: hızlı olan seçilir
+    assert pool.pick(task) == "mac"

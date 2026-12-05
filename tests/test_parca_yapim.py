@@ -1924,3 +1924,30 @@ def test_metin_ornekleri_sinirda_kirpilir_ve_alan_adina_uyar():
         for n in (1, 7, 123):
             v = eval(expr, {"n": n})
             assert ok(v), (field, v)
+
+
+def test_model_testi_sozlesmede_olmayan_alani_ve_farkli_mesaji_kullanamaz():
+    """Yapım 17: kural testlerinde 'date'+'time' yerine 'date_time' uyduruldu (KeyError) ve hata
+    mesajı sözleşmedekinden farklı yazıldı; iki test backend doğruyken düştü."""
+    import testing_scaffold as ts
+    c = library_plan()["contract"]
+    helpers = {f"{k}_{e['singular']}" for e in ts.creatable(c) for k in ("create", "valid")}
+    ok = '''```python
+def test_H14_post_loans(self):
+    body = self.valid_loan()
+    status, _ = self.request("POST", "/api/loans", body)
+    self.assertEqual(status, 201)
+    status, data = self.request("POST", "/api/loans", self.valid_loan(book_id=body["book_id"]))
+    self.assertEqual((status, data["error"]), (409, "Book is already on loan"))
+```'''
+    names = ["test_H14_post_loans"]
+    assert ts.extract_methods(ok, names, helpers, c)[1] is None
+    invented = ok.replace('self.valid_loan(book_id=body["book_id"])',
+                          '{"book_id": body["book_id"], "loan_date_time": "x"}')
+    problem = ts.extract_methods(invented, names, helpers, c)[1]
+    assert "loan_date_time" in problem and "book_id" in problem
+    assert "KeyError" not in problem and "Book is already on loan" not in problem
+    reworded = ok.replace('"Book is already on loan"', '"Book already loaned"')
+    assert '"Book is already on loan"' in ts.extract_methods(reworded, names, helpers, c)[1]
+    prompt = ts.prompt_part(c, "P6", [])
+    assert "- loans: book_id (INTEGER), member_id (INTEGER), returned (BOOLEAN)" in prompt
