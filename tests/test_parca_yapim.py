@@ -1811,3 +1811,23 @@ def test_backend_beklenmeden_yazilan_frontend_kullandigi_endpointleri_sozlesmede
     assert result["status"] == "done", result
     assert set(result["endpoints_used"]) == {f"{e['method']} {e['path']}" for e in plan["contract"]["endpoints"]}
     assert "kullanılan endpoint'ler: -" not in result["summary"]
+
+
+def test_ayrilmis_kelime_parametre_adi_node_olmadan_yakalanir(monkeypatch):
+    """Proje 13 (Gym, Mac'te node yok): model 'function renderClass(class)' yazdı, fonksiyonların
+    script'i tarayıcıda 'Unexpected token class' ile düştü; kontrol yapılamadığı için kabul edilmişti."""
+    import shutil as _shutil
+    fs = frontend.frontend_scaffold
+    monkeypatch.setattr(_shutil, "which", lambda name: None)   # Mac'teki gibi: node yok
+    bad = ("```javascript\nfunction renderClass(class) {\n  return el('div', {class: 'card'}, "
+           "el('h3', {text: class.name}));\n}\n```")
+    code, problem = fs.extract_functions(bad, ["renderClass"])
+    assert code == "" and "'class'" in problem and "item" in problem
+    good = bad.replace("(class)", "(item)").replace("class.name", "item.name")
+    code, problem = fs.extract_functions(good, ["renderClass"])
+    assert problem is None and "{class: 'card'}" in code   # nesne anahtarı olarak 'class' serbest
+    for js in ("const delete = 1;", "let new = 2;", "items.map(class => class.name)",
+               "function f(a, default) {}", "const f = (x, class) => x;"):
+        assert fs.reserved_word_problem(js), js
+    for js in ("item.class", "const klass = 1;", "el('p', {class: 'meta'})", "function f(item, index) {}"):
+        assert fs.reserved_word_problem(js) is None, js

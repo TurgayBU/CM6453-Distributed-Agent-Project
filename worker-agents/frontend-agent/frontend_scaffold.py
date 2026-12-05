@@ -493,6 +493,30 @@ def syntax_error(js: str) -> Optional[str]:
     return lines[0].strip() if lines else "JavaScript sözdizimi hatası"
 
 
+JS_RESERVED = frozenset("""break case catch class const continue debugger default delete do else enum
+export extends false finally for function if implements import in instanceof interface let new null package
+private protected public return static super switch this throw true try typeof var void while with yield
+await""".split())
+
+
+def reserved_word_problem(js: str) -> Optional[str]:
+    """Ayrılmış kelime değişken ya da parametre adı olarak kullanılmış mı (Node.js gerekmez).
+    Proje 13: model 'function renderClass(class)' yazdı; Mac'te node olmadığı için sözdizimi
+    kontrolü yapılamadı, fonksiyonların script'i tarayıcıda tamamen düştü (sayfa varsayılan
+    görünümle kaldı)."""
+    names = []
+    for params in re.findall(r"function\s*[\w$]*\s*\(([^)]*)\)", js) + re.findall(r"\(([^()]*)\)\s*=>", js):
+        names += [re.split(r"[=\s]", p.strip().lstrip("."), maxsplit=1)[0] for p in params.split(",")]
+    names += re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=>", js)
+    names += re.findall(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)", js)
+    names += re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)", js)
+    bad = sorted({n for n in names if n in JS_RESERVED})
+    if bad:
+        return (f"'{bad[0]}' JavaScript'te ayrılmış bir kelime, değişken ya da parametre adı olamaz; "
+                "parametre için item (ya da record) kullan")
+    return None
+
+
 def extract_functions(raw: str, names: list) -> tuple:
     text = str(raw or "")
     blocks = FENCE.findall(text)
@@ -511,7 +535,7 @@ def extract_functions(raw: str, names: list) -> tuple:
     for pattern, why in FORBIDDEN:
         if re.search(pattern, code):
             return "", f"fonksiyon {why}"
-    error = syntax_error(code)
+    error = reserved_word_problem(code) or syntax_error(code)
     if error:
         return "", f"JavaScript derlenmiyor: {error}"
     return code, None
