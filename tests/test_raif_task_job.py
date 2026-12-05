@@ -157,3 +157,48 @@ def test_raif_uyesi_uctan_uca_sahte_raif_sunucusunda(tmp_path):
     assert not fake.files   # RAIF'te iz kalmaz
     assert any("iş 28 başladı" in m for _, m in control.events.items)
     assert any("backend sonucu alındı" in m for _, m in control.events.items)
+
+
+def test_raif_backend_dene_betigi(tmp_path, monkeypatch):
+    """raif_backend_dene.py: plan (DGX) -> backend (DGX işi, gerçekten çalıştırılır) ->
+    sözleşme testleri burada modelsiz -> rapor."""
+    import build_plan
+    import raif_client
+    import test_raif_client as trc
+    import raif_backend_dene as dene
+
+    fake_ollama = FakeOllama(parca.FuncLLM())
+
+    class RunningRaif(trc.FakeRaif):
+        def advance(self, no):
+            job = self.jobs[no]
+            if job["status"] != "Running":
+                return
+            out = tmp_path / f"out{no}"
+            out.mkdir()
+            script = tmp_path / job["script"]
+            script.write_bytes(self.files[f"workspace/{job['script']}"])
+            env = {**os.environ, "CM_OUTPUTS": str(out), "CM_OLLAMA": fake_ollama.url}
+            subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, timeout=300)
+            for f in out.iterdir():
+                self.files[f"outputs/{f.name}"] = f.read_bytes()
+            job["status"] = "Completed"
+
+    fake = RunningRaif()
+    plan = parca.notes_plan()
+    plan["planner"] = {"where": "raif", "model": "qwen3:30b-a3b", "job": 27}
+    monkeypatch.setattr(raif_client, "settings", lambda *a: fake.conf())
+    monkeypatch.setattr(build_plan, "make_plan", lambda llm, req, on_step=None: plan)
+    monkeypatch.setattr(dene, "OUT_ROOT", tmp_path / "projects" / "raif_deneme")
+    try:
+        assert dene.main(["Not uygulaması"]) == 0
+    finally:
+        fake.server.shutdown()
+        fake_ollama.server.shutdown()
+    report, = (tmp_path / "projects" / "raif_deneme").glob("*/rapor.md")
+    text = report.read_text(encoding="utf-8")
+    assert "Sonuç: **done**" in text and "| 1 | " in text
+    import re
+    passed, run = map(int, re.search(r"Testler: \*\*(\d+)/(\d+)\*\*", text).groups())
+    assert run > 0 and passed == run, text
+    assert (report.parent / "app.py").exists() and not fake.files
