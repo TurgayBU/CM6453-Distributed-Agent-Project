@@ -59,6 +59,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -107,8 +108,20 @@ class DgxLLM:
         req = urllib.request.Request(OLLAMA + "/api/generate", data=json.dumps(payload).encode(),
                                      headers={{"Content-Type": "application/json"}})
         t0 = time.time()
-        with urllib.request.urlopen(req, timeout=900) as resp:
-            data = json.load(resp)
+        for wait in (10, 20, None):   # ortak Ollama geçici olarak 500 dönebiliyor (iş 42)
+            try:
+                with urllib.request.urlopen(req, timeout=900) as resp:
+                    data = json.load(resp)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500 or wait is None:
+                    raise
+                print(f"  Ollama {{exc.code}} döndü, {{wait}} sn sonra yeniden", flush=True)
+            except urllib.error.URLError:
+                if wait is None:
+                    raise
+                print(f"  Ollama'ya ulaşılamadı, {{wait}} sn sonra yeniden", flush=True)
+            time.sleep(wait)
         ns = 1e9
         text = prefill + (data.get("response") or "")
         if "<think>" in text:   # yine de düşündüyse: düşünceyi at (kapanmamışsa ilk kod bloğuna kadar)

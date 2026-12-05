@@ -654,9 +654,10 @@ LIBRARY = json.dumps({"app_name": "Library", "entities": [
                    {"entity": "loans", "action": "list", "title": "Track loans"},
                    {"entity": "loans", "action": "delete", "title": "istenmedi: atılır"}],
     "rules": [{"entity": "loans", "action": "create", "rule": "A book that is on loan cannot be borrowed again",
-               "error": "Book is already on loan"},
+               "source": "ödünçteki kitap tekrar ödünç alınamaz", "error": "Book is already on loan"},
               {"entity": "books", "action": "delete", "rule": "işlem yok: atılır"}]})
-LIB_REQ = "Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin, kütüphaneci iadeleri takip etsin"
+LIB_REQ = ("Online kütüphane sistemi: üyeler kitap arayıp ödünç alabilsin, kütüphaneci iadeleri takip etsin; "
+           "ödünçteki kitap tekrar ödünç alınamaz")
 
 
 def library_plan():
@@ -1858,3 +1859,20 @@ def test_iskelet_tasarimi_sekmeler_filtre_siralama_silme_onayi(tmp_path):
             js = tmp_path / "page.js"
             js.write_text(page.split("<script>")[2].split("</script>")[0], encoding="utf-8")
             assert subprocess.run(["node", "--check", str(js)], capture_output=True).returncode == 0
+
+
+def test_kanitsiz_kural_atilir_kisitlama_ifadesi_gerekir():
+    """Yapım 14: DGX'e ulaşılamadı, planı yerel 7B yaptı; gereksinimde olmayan 'unique email' ve
+    'aynı anda tek ders' kurallarını, kanıt olarak 'a member' yazarak ekledi (3 test 409 ile düştü)."""
+    req = ("Gym app: add, list and delete members; add, list and update classes; "
+           "enroll a member in a class and cancel an enrollment.")
+    invented = [{"entity": "members", "action": "create", "rule": "A member must have a unique email address",
+                 "source": "a member", "error": "Email address must be unique"},
+                {"entity": "enrollments", "action": "create", "rule": "only one class at a time",
+                 "source": "enroll a member in a class", "error": "Already enrolled"}]
+    assert not any(build_plan.restriction_quote(r["source"], req) for r in invented)
+    stated = req[:-1] + ". A member cannot enroll in the same class twice."
+    assert build_plan.restriction_quote("cannot enroll in the same class twice", stated)
+    assert build_plan.restriction_quote("ödünçteki kitap silinemez", "Kütüphane: kitap ekle, sil; ödünçteki kitap silinemez")
+    assert not build_plan.restriction_quote("kitap ekle", "Kütüphane: kitap ekle, sil; ödünçteki kitap silinemez")
+    assert not build_plan.restriction_quote("cannot delete", req)   # gereksinimde geçmiyor

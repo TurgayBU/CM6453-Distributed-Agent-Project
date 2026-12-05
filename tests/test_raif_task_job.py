@@ -331,3 +331,41 @@ def test_model_dusunse_de_kod_blogu_alinir(tmp_path):
     result = json.loads((out / "cm_task_t3.json").read_text(encoding="utf-8"))
     assert result["status"] == "done", result
     assert [p["attempts"] for p in result["parts"]] == [1, 1, 1]
+
+
+def test_dgx_ollama_gecici_500_donerse_yeniden_denenir(tmp_path, monkeypatch):
+    """İş 42: DGX'teki ortak Ollama 'HTTP Error 500' döndü, plan yerel 7B'ye düştü. İş betiği artık
+    5xx'te iki kez daha dener (bekleme testte kısaltıldı)."""
+    plan = parca.notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    task = {"task_id": "t-5", "category": "backend", "title": "API", "description": "", "weights": {}}
+    fake = FakeOllama(parca.FuncLLM())
+    fails = {"n": 2}
+    orig = fake.server.RequestHandlerClass.do_POST
+
+    def flaky(self):
+        if fails["n"]:
+            fails["n"] -= 1
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(500)
+            self.end_headers()
+            return
+        orig(self)
+    fake.server.RequestHandlerClass.do_POST = flaky
+    try:
+        code = raif_task_job.build("backend", task, ctx, "qwen3:30b-a3b", "cm_task_t5")
+        code = code.replace("time.sleep(wait)", "time.sleep(0)")
+        proc, out = run_job(code, tmp_path, fake.url)
+    finally:
+        fake.server.shutdown()
+    result = json.loads((out / "cm_task_t5.json").read_text(encoding="utf-8"))
+    assert result["status"] == "done", proc.stdout[-800:]
+    assert "Ollama 500 döndü" in proc.stdout and fails["n"] == 0
+
+
+def test_plan_isi_de_500de_yeniden_dener():
+    import raif_hazirla
+    code = raif_hazirla.build("Kütüphane: kitap ekle", "qwen3:30b-a3b", 16384, 8000)
+    compile(code, "plan_job", "exec")
+    assert "for wait in (10, 20, None):" in code and "exc.code < 500" in code
