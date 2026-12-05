@@ -43,6 +43,7 @@ RUN_PY = '''"""Üretilen uygulamayı başlatır: backend'i çalıştırır, aray
 Kapatmak için Ctrl+C. CM6453 Agent Platform tarafından üretildi.
 """
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -52,6 +53,28 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE / "backend" / "app.py"
 FRONTEND = HERE / "frontend" / "index.html"
+DB_FILE = HERE / "backend" / "app.db"
+SCHEMA = HERE / "database" / "schema.sql"
+SAMPLES = HERE / "database" / "seed.sql"
+
+
+def load_samples():
+    """İlk çalıştırmada örnek kayıtları ekler (database/seed.sql); veritabanı varsa dokunmaz."""
+    if DB_FILE.exists() or not SAMPLES.exists() or not SCHEMA.exists():
+        return 0
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+            before = conn.total_changes
+            conn.executescript(SAMPLES.read_text(encoding="utf-8"))
+            added = conn.total_changes - before
+        print(f"Örnek veriler eklendi ({added} kayıt)")
+        return added
+    except sqlite3.Error as exc:
+        DB_FILE.unlink(missing_ok=True)   # yarım kalan veritabanı bırakılmaz: uygulama boş başlar
+        print(f"Örnek veriler eklenemedi ({exc}); uygulama boş başlıyor")
+        return 0
 PORT = 9000  # Backend Agent'ın varsayılan portu; arayüz API_BASE ile buna bağlanır
 
 
@@ -75,6 +98,7 @@ def main():
                      "O pencerede Ctrl+C ile kapatıp yeniden deneyin.")
     except OSError:
         pass
+    load_samples()
     server = subprocess.Popen([sys.executable, BACKEND.name], cwd=BACKEND.parent)
     try:
         if not wait_for_port(PORT):
@@ -203,6 +227,9 @@ def build_readme(progress: dict, files: dict) -> str:
         "",
         "Backend `http://localhost:9000` adresinde açılır, arayüz tarayıcıda açılır.",
     ]
+    if "database/seed.sql" in files:
+        lines += ["", "İlk çalıştırmada `database/seed.sql`'deki örnek kayıtlar eklenir; baştan başlamak için "
+                      "`backend/app.db`'yi silin."]
     if "testing/test_app.py" in files:
         lines += [
             "",

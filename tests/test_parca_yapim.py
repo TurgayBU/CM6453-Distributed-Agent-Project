@@ -1951,3 +1951,73 @@ def test_H14_post_loans(self):
     assert '"Book is already on loan"' in ts.extract_methods(reworded, names, helpers, c)[1]
     prompt = ts.prompt_part(c, "P6", [])
     assert "- loans: book_id (INTEGER), member_id (INTEGER), returned (BOOLEAN)" in prompt
+
+
+SAMPLE_OK = '''```sql
+INSERT INTO books (id, title, author) VALUES (1, 'Sefiller', 'Victor Hugo');
+INSERT INTO books (id, title, author) VALUES (2, 'Suç ve Ceza', 'Fyodor Dostoyevski');
+INSERT INTO members (id, name) VALUES (1, 'Ayşe Demir');
+INSERT INTO members (id, name) VALUES (2, 'Mehmet Kaya');
+INSERT INTO loans (id, book_id, member_id, returned) VALUES (1, 1, 2, 0);
+```'''
+
+
+def test_database_gercekci_ornek_veri_yazar_hatalisini_sebebiyle_geri_gonderir():
+    """Kullanıcı: 'kütüphane yaptıracaksak niye boş kitap olsun'. Şemadan sonra model örnek kayıt
+    yazar; kod bunları şemaya ve sözleşmeye karşı çalıştırır, hatalıysa sebebiyle geri gönderir."""
+    plan = library_plan()
+    ctx = {"requirement": LIB_REQ, "build_mode": "parca", "plan": plan, "files": {}}
+    bad = SAMPLE_OK.replace("VALUES (1, 1, 2, 0)", "VALUES (1, 7, 2, 0)")   # olmayan kitap
+
+    class Llm:
+        def __init__(self):
+            self.prompts = []
+            self.answers = ["```sql\n" + plan["contract"]["schema_sql"] + "\n```", bad, SAMPLE_OK]
+
+        def generate(self, prompt, json_mode=True):
+            self.prompts.append(prompt)
+            return self.answers.pop(0)
+    llm = Llm()
+    result = database.run({"title": "DB"}, ctx, llm)
+    assert result["status"] == "done", result
+    seed = result["files"]["database/seed.sql"]
+    assert "Sefiller" in seed and seed.count("INSERT INTO") == 5
+    assert "5 örnek kayıt" in result["summary"]
+    assert "loans.book_id (id 1) refers to a missing books row 7" in llm.prompts[2]
+    assert "A book that is on loan cannot be borrowed again" in llm.prompts[1]   # kurallar da istemde
+    # örnek veri yazılamazsa yapım sürer, yalnızca boş başlar
+    llm2 = Llm()
+    llm2.answers = [llm2.answers[0], "```sql\nDELETE FROM books;\n```", "nope"]
+    result = database.run({"title": "DB"}, ctx, llm2)
+    assert result["status"] == "done" and "database/seed.sql" not in result["files"]
+    assert "örnek veri eklenmedi" in result["summary"]
+
+
+def test_ornek_veri_alan_kurallari():
+    plan = library_plan()
+    ctx = {"plan": plan}
+    schema = plan["contract"]["schema_sql"]
+    check = database.check_samples
+    assert check(SAMPLE_OK.strip("`sql\n"), schema, ctx).ok
+    assert "CHECK constraint" in check("INSERT INTO books (id, title, author) VALUES (1, '  ', 'X');\n"
+                               "INSERT INTO members (id, name) VALUES (1, 'A');\n"
+                               "INSERT INTO loans (id, book_id, member_id) VALUES (1, 1, 1);", schema, ctx).reason
+    assert "CHECK constraint" in check("INSERT INTO books (id, title, author) VALUES (1, '" + "x" * 201 + "', 'X');",
+                                      schema, ctx).reason
+    assert "has no rows" in check("INSERT INTO books (id, title, author) VALUES (1, 'T', 'X');", schema, ctx).reason
+
+
+def test_run_py_ilk_acilista_ornek_verileri_yukler(tmp_path):
+    import runpy
+    import project_writer
+    plan = library_plan()
+    (tmp_path / "database").mkdir()
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "database" / "schema.sql").write_text(plan["contract"]["schema_sql"], encoding="utf-8")
+    (tmp_path / "database" / "seed.sql").write_text(SAMPLE_OK.strip("`sql\n"), encoding="utf-8")
+    (tmp_path / "run.py").write_text(project_writer.RUN_PY, encoding="utf-8")
+    mod = runpy.run_path(str(tmp_path / "run.py"), run_name="run_test")
+    assert mod["load_samples"]() == 5
+    with sqlite3.connect(tmp_path / "backend" / "app.db") as conn:
+        assert conn.execute("SELECT title FROM books WHERE id = 1").fetchone()[0] == "Sefiller"
+    assert mod["load_samples"]() == 0     # veritabanı varsa dokunmaz (kullanıcının kayıtları silinmez)
