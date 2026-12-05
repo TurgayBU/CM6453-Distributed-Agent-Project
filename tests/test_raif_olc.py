@@ -53,3 +53,22 @@ def test_olcum_sonuc_dosyasina_eklenir_ve_havuz_modeli_esler(tmp_path):
     assert pool.is_measured("qwen3:30b-a3b")
     assert pool.skills_for("qwen3:30b-a3b") == {"coding": 88.0, "reasoning": 81.0, "context": 90.0}
     assert len(json.loads(path.read_text(encoding="utf-8"))) == 2
+
+
+def test_olcumde_cevap_sinirli_ve_pencere_ajanlarla_ayni(tmp_path):
+    """İş 48: sınırsız cevap + 4096 pencere -> Ollama durmadan yazdı, iş 20 dk'da bitmedi."""
+    fake = FakeOllama(SayOK())
+
+    def do_get(self):
+        data = json.dumps({"models": [{"name": "qwen3:30b-a3b"}]}).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(data)
+    fake.server.RequestHandlerClass.do_GET = do_get
+    try:
+        proc, out = run_job(raif_olc.build("qwen3:30b-a3b", "cm_olc_s"), tmp_path, fake.url)
+    finally:
+        fake.server.shutdown()
+    opts = [r["options"] for r in fake.requests]
+    assert opts and all(o["num_predict"] == 3000 and o["num_ctx"] == 16384 for o in opts)
+    assert "çağrı:" in proc.stdout and "zaman aşımı" not in proc.stdout
