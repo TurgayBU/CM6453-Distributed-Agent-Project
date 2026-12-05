@@ -5,9 +5,10 @@ Tam denemede sayfa çalışıyordu ama sıkıcıydı (başlık, tam genişlikte 
 frontend en uzun adımdı (3 çağrı, 3.015 token, ~5 dk). Model serbest bırakıldığında tasarıma
 emek vermiyor, kalıp kısımları da (XSS, gövdesiz cevap, öğe kimlikleri) bozabiliyor.
 
-Burada sayfayı ve tasarımı sözleşmeden KOD yazar: üst çubuk, kartlar, form, liste, boş durum,
-hata bildirimi, kayıt sayısı, "kaydediliyor" durumu, telefon ve koyu tema uyumu; vurgu rengi
-uygulamanın adından türetilir. Bütün istekleri, listeyi yeniden yüklemeyi, silmeyi ve
+Burada sayfayı ve tasarımı sözleşmeden KOD yazar: tablolar arası sekmeler (kayıt sayılarıyla),
+sabit form, filtre + sıralama, baş harfli avatar, bağlı kayıt sayısı, iki adımlı silme, düzenlemede
+İptal/Esc, başarı/hata bildirimleri, boş alan işareti, açık/koyu tema düğmesi, telefon uyumu; vurgu
+rengi uygulamanın adından türetilir. Bütün istekleri, listeyi yeniden yüklemeyi, silmeyi ve
 düzenlemeyi de iskelet yapar. Model her parçada yalnızca küçük fonksiyonlar yazar:
 
     renderNote(note)        -> bir kaydın kartta nasıl görüneceği (DOM düğümü, el() ile)
@@ -97,61 +98,138 @@ def function_specs(contract: dict) -> list:
 
 
 # ------------------------------------------------------------------ tasarım (kodla, her projede aynı kalite)
+# Sprint 5 tasarım turu: sekmelerle tablolar arası geçiş (kayıt sayılarıyla), solda sabit form,
+# sağda filtre + sıralama + satır listesi, baş harfli avatar, bağlı kayıt sayısı, iki adımlı silme,
+# düzenlemede İptal/Esc, başarı ve hata bildirimleri, boş alan işareti, açık/koyu tema düğmesi,
+# '/' ile filtre. Hareket yalnızca kullanıcının işine cevap olarak (yeni satır vurgusu, silme onayı).
 CSS = """
-:root { --h: %(hue)d; --accent: hsl(var(--h) 58%% 46%%); --accent-soft: hsl(var(--h) 80%% 95%%);
-  --bg: #f5f6f8; --card: #fff; --text: #1d2330; --muted: #6b7280; --line: #e5e7eb;
-  --danger: #dc2626; --radius: 14px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 4px 16px rgba(16,24,40,.06); }
-@media (prefers-color-scheme: dark) { :root { --bg: #0f1218; --card: #171b23; --text: #e6e8ee; --muted: #9aa3b2;
-  --line: #262c38; --accent-soft: hsl(var(--h) 40%% 18%%); } }
+:root { --h: %(hue)d; --accent: hsl(var(--h) 62%% 42%%); --accent-ink: #fff;
+  --accent-soft: hsl(var(--h) 75%% 95%%); --accent-line: hsl(var(--h) 55%% 82%%);
+  --bg: #f3f5f8; --surface: #fff; --ink: #172033; --muted: #5b6577; --line: #dce1e8; --row: #f8f9fb;
+  --danger: #c2272d; --danger-soft: #fdecec; --ok: #1d7a4f; --ok-soft: #e7f5ee;
+  --r-lg: 16px; --r-md: 10px; --r-sm: 7px;
+  --shadow: 0 1px 1px rgba(23,32,51,.04), 0 6px 24px -8px rgba(23,32,51,.12); color-scheme: light; }
+:root[data-theme=dark] { --accent: hsl(var(--h) 70%% 66%%); --accent-ink: #0d1117; --accent-soft: hsl(var(--h) 35%% 20%%);
+  --accent-line: hsl(var(--h) 30%% 32%%); --bg: #151a22; --surface: #1c222c; --ink: #e7eaf0; --muted: #97a1b2;
+  --line: #2b3340; --row: #212835; --danger: #f0767b; --danger-soft: #3a2124; --ok: #5fd39a; --ok-soft: #173327;
+  --shadow: 0 1px 1px rgba(0,0,0,.2), 0 8px 28px -10px rgba(0,0,0,.5); color-scheme: dark; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --accent: hsl(var(--h) 70%% 66%%);
+  --accent-ink: #0d1117; --accent-soft: hsl(var(--h) 35%% 20%%); --accent-line: hsl(var(--h) 30%% 32%%);
+  --bg: #151a22; --surface: #1c222c; --ink: #e7eaf0; --muted: #97a1b2; --line: #2b3340; --row: #212835;
+  --danger: #f0767b; --danger-soft: #3a2124; --ok: #5fd39a; --ok-soft: #173327;
+  --shadow: 0 1px 1px rgba(0,0,0,.2), 0 8px 28px -10px rgba(0,0,0,.5); color-scheme: dark; } }
 * { box-sizing: border-box; }
-body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background: var(--bg); color: var(--text); }
-.appbar { position: sticky; top: 0; z-index: 5; background: var(--accent); color: #fff;
-  box-shadow: 0 2px 10px rgba(0,0,0,.12); }
-.appbar .wrap { display: flex; align-items: center; gap: 10px; padding-top: 14px; padding-bottom: 14px; }
-.appbar h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: .2px; }
-.logo { width: 30px; height: 30px; border-radius: 9px; background: rgba(255,255,255,.2);
-  display: grid; place-items: center; font-weight: 700; }
-.wrap { max-width: 760px; margin: 0 auto; padding-left: 16px; padding-right: 16px; }
-main.wrap { padding-top: 24px; padding-bottom: 48px; display: grid; gap: 24px; }
-.panel { display: grid; gap: 14px; }
-.panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.panel-head h2 { margin: 0; font-size: 18px; }
-.count { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 10px;
-  font-size: 13px; font-weight: 600; }
-.search { margin-left: auto; min-width: 180px; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
-  box-shadow: var(--shadow); padding: 16px; }
-form.card { display: grid; gap: 10px; }
 [hidden] { display: none !important; }
-.field { display: grid; gap: 4px; }
-.field label { font-size: 13px; color: var(--muted); font-weight: 600; }
-input, textarea, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
-  border-radius: 10px; padding: 10px 12px; width: 100%%; }
-input[type=checkbox] { width: auto; }
-textarea { min-height: 84px; resize: vertical; }
-input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
-button { font: inherit; border: 0; border-radius: 10px; padding: 10px 16px; cursor: pointer; font-weight: 600; }
-.primary { background: var(--accent); color: #fff; justify-self: start; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.55 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
+.wrap { max-width: 1120px; margin: 0 auto; padding-left: 20px; padding-right: 20px; }
+.appbar { background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+.appbar .top { display: flex; align-items: center; gap: 12px; padding-top: 16px; padding-bottom: 12px; }
+.logo { width: 34px; height: 34px; border-radius: 10px; background: var(--accent); color: var(--accent-ink);
+  display: grid; place-items: center; font-weight: 750; font-size: 16px; }
+.appbar h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+.theme { margin-left: auto; }
+.tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 0; scrollbar-width: none; }
+.tab { display: flex; align-items: baseline; gap: 10px; padding: 8px 14px 12px; border: 0; background: none;
+  color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; border-bottom: 3px solid transparent;
+  border-radius: 0; white-space: nowrap; }
+.tab .count { font-size: 22px; font-weight: 750; letter-spacing: -.02em; color: var(--ink); opacity: .55;
+  font-variant-numeric: tabular-nums; background: none; padding: 0; }
+.tab:hover { color: var(--ink); }
+.tab[aria-selected=true] { color: var(--ink); border-bottom-color: var(--accent); }
+.tab[aria-selected=true] .count { color: var(--accent); opacity: 1; }
+main.wrap { padding-top: 28px; padding-bottom: 64px; }
+.panel { display: grid; grid-template-columns: minmax(280px, 340px) 1fr; gap: 28px; align-items: start; }
+.panel.no-form { grid-template-columns: 1fr; }
+.panel + .panel { margin-top: 40px; }
+.tabbed .panel + .panel { margin-top: 0; }
+.side { position: sticky; top: calc(var(--bar, 120px) + 20px); display: grid; gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: var(--shadow); padding: 20px; }
+form.card { display: grid; gap: 14px; }
+.form-title { margin: 0; font-size: 16px; font-weight: 700; }
+.form-actions { display: flex; gap: 8px; align-items: center; }
+.field { display: grid; gap: 6px; }
+.field label { font-size: 13px; font-weight: 600; color: var(--muted); }
+input, textarea, select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+  border-radius: var(--r-md); padding: 10px 12px; width: 100%%; transition: border-color .15s, background .15s; }
+input:hover, textarea:hover, select:hover { border-color: var(--accent-line); }
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft); }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+[aria-invalid=true] { border-color: var(--danger) !important; background: var(--danger-soft) !important; }
+textarea { min-height: 96px; resize: vertical; }
+button { font: inherit; border: 0; border-radius: var(--r-md); padding: 10px 16px; cursor: pointer; font-weight: 650;
+  display: inline-flex; align-items: center; gap: 7px; }
+button:focus-visible, .tab:focus-visible { outline: 3px solid var(--accent-line); outline-offset: 2px; }
+.primary { background: var(--accent); color: var(--accent-ink); }
+.primary:hover { filter: brightness(1.06); }
 .primary:disabled { opacity: .6; cursor: wait; }
-.ghost { background: transparent; color: var(--muted); padding: 6px 10px; }
-.ghost:hover { background: var(--accent-soft); color: var(--accent); }
-.ghost.danger:hover { background: #fee2e2; color: var(--danger); }
-.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.list > li { display: flex; gap: 12px; align-items: flex-start; animation: in .18s ease-out; }
+.ghost { background: transparent; color: var(--muted); padding: 7px 10px; font-weight: 600; }
+.ghost:hover { background: var(--accent-soft); color: var(--ink); }
+.ghost.danger:hover, .ghost.confirm { background: var(--danger-soft); color: var(--danger); }
+.icon { width: 16px; height: 16px; flex: none; }
+.list-area { display: grid; gap: 12px; min-width: 0; }
+.panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.panel-head h2 { margin: 0 auto 0 0; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.tools { display: flex; gap: 8px; }
+.search { width: 220px; padding-left: 34px; background-image: url("data:image/svg+xml,%%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%%2397a1b2' stroke-width='2' stroke-linecap='round'%%3E%%3Ccircle cx='11' cy='11' r='7'/%%3E%%3Cpath d='m20 20-3.5-3.5'/%%3E%%3C/svg%%3E");
+  background-repeat: no-repeat; background-position: 11px center; background-size: 16px; }
+.sort { width: auto; }
+.list { list-style: none; margin: 0; padding: 6px; display: grid; gap: 0; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow); }
+.list:empty { display: none; }
+.list > li, .list > li.card { display: flex; gap: 14px; align-items: flex-start; padding: 14px 12px;
+  border: 0; border-radius: var(--r-md); box-shadow: none; background: transparent; }
+.list > li + li { box-shadow: 0 -1px 0 var(--line); }
+.list > li:hover + li, .list > li.fresh + li { box-shadow: none; }
+.list > li:hover { background: var(--row); }
+.list > li.fresh { animation: fresh 1.6s ease-out; }
+.avatar { width: 38px; height: 38px; border-radius: 50%%; flex: none; display: grid; place-items: center;
+  font-weight: 700; font-size: 15px; color: hsl(var(--ah) 45%% 30%%); background: hsl(var(--ah) 70%% 90%%); }
+:root[data-theme=dark] .avatar { color: hsl(var(--ah) 70%% 82%%); background: hsl(var(--ah) 30%% 24%%); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .avatar { color: hsl(var(--ah) 70%% 82%%);
+  background: hsl(var(--ah) 30%% 24%%); } }
 .list > li .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.list > li h3 { margin: 0 0 4px; font-size: 16px; }
-.list > li p { margin: 0 0 4px; }
-.list > li .meta, .meta { color: var(--muted); font-size: 13px; }
-.actions { display: flex; gap: 4px; }
-.empty { text-align: center; color: var(--muted); padding: 28px 16px; border: 1px dashed var(--line);
-  border-radius: var(--radius); }
+.list > li h3 { margin: 0 0 2px; font-size: 15.5px; font-weight: 650; }
+.fields { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.when { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.list > li p { margin: 0 0 2px; }
+.meta { color: var(--muted); font-size: 13px; }
+.links { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.chip { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft);
+  color: var(--accent); }
+.actions { display: flex; gap: 2px; flex: none; }
+.empty { text-align: center; color: var(--muted); padding: 40px 20px; border: 1.5px dashed var(--line);
+  border-radius: var(--r-lg); }
+.empty strong { display: block; color: var(--ink); font-size: 15px; margin-bottom: 4px; }
+.loading { color: var(--muted); padding: 18px 4px; }
 .details { border-left: 4px solid var(--accent); }
-.toast { position: fixed; left: 50%%; bottom: 20px; transform: translateX(-50%%); background: var(--danger);
-  color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); max-width: 90vw; z-index: 10; }
-@keyframes in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-@media (max-width: 520px) { .search { margin-left: 0; width: 100%%; } .list > li { flex-direction: column; } }
+.toasts { position: fixed; right: 20px; bottom: 20px; display: grid; gap: 8px; z-index: 20; max-width: min(380px, 90vw); }
+.toast { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--r-md);
+  background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); font-weight: 550; }
+.toast.error { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+.toast.ok { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+@keyframes fresh { from { background: var(--accent-soft); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@media (max-width: 860px) { .panel { grid-template-columns: 1fr; } .side { position: static; }
+  .tools, .search { width: 100%%; } .tools .search { flex: 1; } }
+@media (max-width: 520px) { .list > li { flex-wrap: wrap; } .actions { width: 100%%; justify-content: flex-end; }
+  .toasts { left: 16px; right: 16px; max-width: none; } }
 """
+
+ICONS = {
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "edit": '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+    "trash": '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    "eye": '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    "moon": '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
+}
+
+
+def icon(name: str) -> str:
+    return (f'<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+            f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{ICONS[name]}</svg>')
 
 
 def _input_html(ent: dict, f: dict, contract: dict) -> str:
@@ -175,26 +253,42 @@ def _input_html(ent: dict, f: dict, contract: dict) -> str:
 def _entity_html(ent: dict, contract: dict) -> str:
     s, n = kebab(ent["singular"]), kebab(ent["name"])
     acts = _actions(contract, ent["name"])
-    search = any(e.get("search") for e in contract["endpoints"] if e["entity"] == ent["name"])
-    lines = [f'  <section class="panel" id="{n}-section">',
-             f'    <div class="panel-head"><h2>{label(ent["name"])}</h2>'
-             f'<span class="count" id="{n}-count">0</span>'
-             + (f'<input id="{n}-search" class="search" type="search" placeholder="Search {ent["name"].replace("_", " ")}">'
-                if search else "") + "</div>"]
-    if "create" in acts or "update" in acts:
+    plural = ent["name"].replace("_", " ")
+    has_form = "create" in acts or "update" in acts
+    lines = [f'  <section class="panel{"" if has_form else " no-form"}" id="{n}-section" data-tab="{n}" '
+             f'aria-labelledby="{n}-tab">']
+    if has_form:
         # Ekleme yoksa form yalnızca bir kayıt düzenlenirken görünür (tam deneme 192241: ödünç
         # ekleme backend'de yokken "Add" düğmesi görünüyor, basınca hata veriyordu)
         hidden = "" if "create" in acts else " hidden"
         button = "Add" if "create" in acts else "Save"
+        title = f'Add {label(ent["singular"]).lower()}' if "create" in acts else f'Edit {label(ent["singular"]).lower()}'
+        lines.append('    <div class="side">')
         lines.append(f'    <form id="{s}-form" class="card" novalidate{hidden}>')
+        lines.append(f'      <h3 class="form-title" id="{s}-form-title">{title}</h3>')
         lines += [_input_html(ent, f, contract) for f in ent["fields"]]
-        lines.append(f'      <button id="{s}-submit" class="primary" type="submit">{button}</button>')
+        lines.append(f'      <div class="form-actions"><button id="{s}-submit" class="primary" type="submit">{button}</button>'
+                     f'<button id="{s}-cancel" class="ghost" type="button" hidden>Cancel</button></div>')
         lines.append("    </form>")
-    if "view" in acts:
+        if "view" in acts:
+            lines.append(f'    <div id="{s}-details" class="card details" hidden></div>')
+        lines.append("    </div>")
+    elif "view" in acts:
         lines.append(f'    <div id="{s}-details" class="card details" hidden></div>')
+    lines.append('    <div class="list-area">')
+    lines.append(f'      <div class="panel-head"><h2>{label(ent["name"])}</h2>'
+                 + ('<div class="tools">'
+                    f'<input id="{n}-search" class="search" type="search" placeholder="Filter {plural}" '
+                    f'aria-label="Filter {plural}">'
+                    f'<select id="{n}-sort" class="sort" aria-label="Sort {plural}">'
+                    '<option value="new">Newest</option><option value="old">Oldest</option>'
+                    '<option value="az">A–Z</option></select></div>' if "list" in acts else "")
+                 + "</div>")
     if "list" in acts:
-        lines += [f'    <ul id="{n}-list" class="list"></ul>',
-                  f'    <div id="{n}-empty" class="empty" hidden>No {ent["name"].replace("_", " ")} yet</div>']
+        lines += [f'      <div id="{n}-loading" class="loading">Loading {plural}…</div>',
+                  f'      <ul id="{n}-list" class="list"></ul>',
+                  f'      <div id="{n}-empty" class="empty" hidden></div>']
+    lines.append("    </div>")
     lines.append("  </section>")
     return "\n".join(lines)
 
@@ -204,49 +298,72 @@ def _entity_js(ent: dict, contract: dict) -> str:
     acts = _actions(contract, ent["name"])
     base = f"/api/{ent['name']}"
     search = any(e.get("search") for e in contract["endpoints"] if e["entity"] == ent["name"])
+    one = label(ent["singular"])
+    plural = ent["name"].replace("_", " ")
     out = []
     if "list" in acts:
         actions = []
         if "view" in acts:
-            actions.append(f'''      actions.append(el("button", {{class: "ghost {s}-view", type: "button", text: "Show",
-        onclick: () => show{cs}(item.id)}}));''')
+            actions.append(f'''      actions.append(el("button", {{class: "ghost {s}-view", type: "button", title: "Show",
+        "aria-label": "Show", onclick: () => show{cs}(item.id)}}, svgIcon("eye")));''')
         if "update" in acts:
-            actions.append(f'''      actions.append(el("button", {{class: "ghost {s}-edit", type: "button", text: "Edit",
-        onclick: () => edit{cs}(item)}}));''')
+            actions.append(f'''      actions.append(el("button", {{class: "ghost {s}-edit", type: "button", title: "Edit",
+        "aria-label": "Edit", onclick: () => edit{cs}(item)}}, svgIcon("edit")));''')
         if "delete" in acts:
-            actions.append(f'''      actions.append(el("button", {{class: "ghost danger {s}-delete", type: "button", text: "Delete",
-        onclick: () => delete{cs}(item.id)}}));''')
+            actions.append(f'''      actions.append(el("button", {{class: "ghost danger {s}-delete", type: "button", title: "Delete",
+        "aria-label": "Delete", onclick: (event) => confirmThen(event.currentTarget, () => delete{cs}(item.id))}},
+        svgIcon("trash")));''')
+        # Arama backend'de varsa ?q= ile, yoksa yüklenen kayıtlar içinde (her listede filtre var)
         q = (f' + (document.getElementById("{n}-search").value.trim() ? "?q=" + '
              f'encodeURIComponent(document.getElementById("{n}-search").value.trim()) : "")') if search else ""
         out.append(f'''async function load{c}() {{
   try {{
     const items = await api("GET", "{base}"{q});
-    const list = document.getElementById("{n}-list");
-    list.replaceChildren();
-    for (const item of items) {{
-      const body = call("render{cs}", [item], () => el("div", {{}}, ...Object.entries(item).filter(([k]) => k !== "id").map(
-        ([k, v]) => el("p", {{class: "meta", text: k.replace(/_id$/, "").replace(/_/g, " ") + ": " +
-          (REF_FIELDS["{ent['name']}"]?.[k] ? refName(REF_FIELDS["{ent['name']}"][k], v) : (/date|_at$/.test(k) ? formatDate(v) : v))}}))));
-      body.classList.add("body");
-      const actions = el("div", {{class: "actions"}});
-{chr(10).join(actions)}
-      list.append(el("li", {{class: "{s} card", "data-id": item.id}}, body, actions));
-    }}
-    document.getElementById("{n}-count").textContent = items.length;
-    document.getElementById("{n}-empty").hidden = items.length > 0;
     LOADED["{ent['name']}"] = items;
     refreshChoices("{ent['name']}", items);
+    document.getElementById("{n}-count").textContent = items.length;
+    draw{c}();
   }} catch (err) {{
     showError(err.message === "Failed to fetch" ? "Cannot reach the server" : err.message);
+  }} finally {{
+    document.getElementById("{n}-loading").hidden = true;
   }}
+}}
+
+function draw{c}() {{
+  const all = LOADED["{ent['name']}"] || [];
+  const filter = document.getElementById("{n}-search").value.trim().toLowerCase();
+  const items = sortItems("{ent['name']}", {"all" if search else 'all.filter((item) => matches("' + ent['name'] + '", item, filter))'},
+                          document.getElementById("{n}-sort").value);
+  const list = document.getElementById("{n}-list");
+  list.replaceChildren();
+  for (const item of items) {{
+    const body = call("render{cs}", [item], () => defaultBody("{ent['name']}", item));
+    body.classList.add("body");
+    const links = linkedCounts("{ent['name']}", item.id);
+    if (links.length) body.append(el("div", {{class: "links"}}, ...links.map((t) => el("span", {{class: "chip", text: t}}))));
+    const actions = el("div", {{class: "actions"}});
+{chr(10).join(actions)}
+    const li = el("li", {{class: "{s} card", "data-id": item.id}}, avatarFor("{ent['name']}", item), body, actions);
+    if (String(item.id) === FRESH["{ent['name']}"]) li.classList.add("fresh");
+    list.append(li);
+  }}
+  const empty = document.getElementById("{n}-empty");
+  empty.hidden = items.length > 0;
+  empty.replaceChildren(...(filter
+    ? [el("strong", {{text: "No {plural} match “" + filter + "”"}}), "Try a shorter filter."]
+    : [el("strong", {{text: "No {plural} yet"}}), {'"Add the first one with the form."' if "create" in acts else '"They will appear here."'}]));
 }}''')
         if search:
             out.append(f'''document.getElementById("{n}-search").addEventListener("input", () => {{
   clearTimeout(window.__{n}Search); window.__{n}Search = setTimeout(load{c}, 250);
 }});''')
+        else:
+            out.append(f'''document.getElementById("{n}-search").addEventListener("input", draw{c});''')
+        out.append(f'''document.getElementById("{n}-sort").addEventListener("change", draw{c});''')
     if "delete" in acts:
         out.append(f'''async function delete{cs}(id) {{
-  try {{ await api("DELETE", "{base}/" + id); clearError(); await reloadAll(); }}
+  try {{ await api("DELETE", "{base}/" + id); showNotice("{one} deleted"); await reloadAll(); }}
   catch (err) {{ showError(err.message); await reloadAll(); }}
 }}''')
     if "view" in acts:
@@ -261,6 +378,8 @@ def _entity_js(ent: dict, contract: dict) -> str:
     if "create" in acts or "update" in acts:
         default_read = ", ".join(f'"{f["name"]}": readField("{s}-{kebab(f["name"])}", "{f["type"]}")'
                                  for f in ent["fields"])
+        idle = "Add" if "create" in acts else "Save"
+        add_title = f"Add {one.lower()}" if "create" in acts else f"Edit {one.lower()}"
         edit = ""
         if "update" in acts:
             fills = "\n".join(f'  setField("{s}-{kebab(f["name"])}", item["{f["name"]}"]);' for f in ent["fields"])
@@ -270,24 +389,43 @@ def _entity_js(ent: dict, contract: dict) -> str:
   form.dataset.editing = item.id;
   form.hidden = false;
   document.getElementById("{s}-submit").textContent = "Save";
+  document.getElementById("{s}-form-title").textContent = "Edit {one.lower()}";
+  document.getElementById("{s}-cancel").hidden = false;
   form.scrollIntoView({{behavior: "smooth", block: "center"}});
+  form.querySelector("input, textarea, select")?.focus();
 }}'''
         put = (f'form.dataset.editing ? api("PUT", "{base}/" + form.dataset.editing, data) : ' if "update" in acts else "")
         post = f'api("POST", "{base}", data)' if "create" in acts else "Promise.reject(new Error(\"Choose a record to edit\"))"
         hide_after = "" if "create" in acts else " form.hidden = true;"
-        idle = "Add" if "create" in acts else "Save"
-        out.append(f'''document.getElementById("{s}-form").addEventListener("submit", async (event) => {{
+        out.append(f'''function reset{cs}Form() {{
+  const form = document.getElementById("{s}-form");
+  form.reset(); delete form.dataset.editing;{hide_after}
+  form.querySelectorAll("[aria-invalid]").forEach((x) => x.removeAttribute("aria-invalid"));
+  document.getElementById("{s}-submit").textContent = "{idle}";
+  document.getElementById("{s}-form-title").textContent = "{add_title}";
+  document.getElementById("{s}-cancel").hidden = true;
+}}
+document.getElementById("{s}-cancel").addEventListener("click", reset{cs}Form);
+document.getElementById("{s}-form").addEventListener("keydown", (event) => {{
+  if (event.key === "Escape" && event.currentTarget.dataset.editing) reset{cs}Form();
+}});
+document.getElementById("{s}-form").addEventListener("submit", async (event) => {{
   event.preventDefault();
   const form = event.target, button = document.getElementById("{s}-submit");
+  const editing = Boolean(form.dataset.editing);
   let data;
   try {{ data = call("read{cs}Form", [], () => ({{{default_read}}})); }}
-  catch (err) {{ showError(err.message); return; }}
+  catch (err) {{ markEmpty(form); showError(err.message); return; }}
   button.disabled = true; button.textContent = "Saving…";
   try {{
-    await ({put}{post});
-    form.reset(); delete form.dataset.editing;{hide_after} clearError(); await reloadAll();
-  }} catch (err) {{ showError(err.message === "Failed to fetch" ? "Cannot reach the server" : err.message); }}
-  finally {{ button.disabled = false; button.textContent = "{idle}"; }}
+    const saved = await ({put}{post});
+    if (saved && saved.id !== undefined) {{
+      FRESH["{ent['name']}"] = String(saved.id);
+      setTimeout(() => {{ delete FRESH["{ent['name']}"]; }}, 1700);   // vurgu yalnızca bir kez
+    }}
+    reset{cs}Form(); showNotice(editing ? "{one} saved" : "{one} added"); await reloadAll();
+  }} catch (err) {{ markEmpty(form); showError(err.message === "Failed to fetch" ? "Cannot reach the server" : err.message); }}
+  finally {{ button.disabled = false; if (!form.dataset.editing) button.textContent = "{idle}"; }}
 }});''' + ("\n" + edit if edit else ""))
     return "\n\n".join(out)
 
@@ -298,6 +436,7 @@ def assemble(contract: dict, functions: str = "") -> str:
         app = app.title()   # "library_manager" → "Library Manager"
     entities = [e for e in contract["entities"] if _actions(contract, e["name"])]
     loads = [f"load{camel(e['name'])}" for e in entities if "list" in _actions(contract, e["name"])]
+    draws = [f"draw{camel(e['name'])}" for e in entities if "list" in _actions(contract, e["name"])]
     refs = {}
     for e in entities:
         for f in e["fields"]:
@@ -310,7 +449,24 @@ def assemble(contract: dict, functions: str = "") -> str:
                              "id") for e in contract["entities"]}
     ref_fields = {e["name"]: {f["name"]: f["references"] for f in e["fields"] if f.get("references")}
                   for e in entities}
+    # bağlı kayıt sayısı: üye kartında "2 enrollments" (bu tabloya bağlanan listelenen tablolar)
+    backlinks = {}
+    for e in entities:
+        if "list" not in _actions(contract, e["name"]):
+            continue
+        for fname, target in ref_fields.get(e["name"], {}).items():
+            backlinks.setdefault(target, []).append({"table": e["name"], "field": fname,
+                                                     "label": e["name"].replace("_", " ")})
+    bools = {e["name"]: [f["name"] for f in e["fields"] if f["type"] == "BOOLEAN"] for e in entities}
     later = {f"load{camel(e['name'])}" for e in entities if ref_fields.get(e["name"])}
+    listed = [e for e in entities if "list" in _actions(contract, e["name"])]
+    tabbed = len(entities) > 1
+    tabs = "".join(
+        f'<button class="tab" role="tab" id="{kebab(e["name"])}-tab" data-tab="{kebab(e["name"])}" '
+        f'aria-controls="{kebab(e["name"])}-section" aria-selected="false" type="button">'
+        f'<span>{label(e["name"])}</span>'
+        + (f'<span class="count" id="{kebab(e["name"])}-count">0</span>' if e in listed else "")
+        + "</button>" for e in entities)
     body = "\n".join(_entity_html(e, contract) for e in entities)
     entity_js = "\n\n".join(_entity_js(e, contract) for e in entities)
     css = CSS % {"hue": hue(app)}
@@ -323,11 +479,18 @@ def assemble(contract: dict, functions: str = "") -> str:
 <style>{css}</style>
 </head>
 <body>
-<header class="appbar"><div class="wrap"><div class="logo">{app[:1].upper()}</div><h1>{app}</h1></div></header>
-<main class="wrap">
-<div id="error-message" class="toast" role="alert" hidden></div>
+<header class="appbar"><div class="wrap">
+  <div class="top"><div class="logo" aria-hidden="true">{app[:1].upper()}</div><h1>{app}</h1>
+    <button id="theme-toggle" class="ghost theme" type="button" aria-label="Switch light or dark theme" title="Theme">{icon("moon")}</button></div>
+  <nav class="tabs" role="tablist" aria-label="Sections"{"" if tabbed else " hidden"}>{tabs}</nav>
+</div></header>
+<main class="wrap{" tabbed" if tabbed else ""}">
 {body}
 </main>
+<div class="toasts" aria-live="polite">
+  <div id="notice" class="toast ok" role="status" hidden></div>
+  <div id="error-message" class="toast error" role="alert" hidden></div>
+</div>
 <script>
 // ==== FEATURES (written by the frontend agent; a mistake here cannot break the page) ====
 {functions.strip()}
@@ -338,7 +501,11 @@ const API_BASE = "{API_BASE}";
 const REFERENCES = {json.dumps(refs)};
 const NAMES = {json.dumps(names)};
 const REF_FIELDS = {json.dumps(ref_fields)};
+const BACKLINKS = {json.dumps(backlinks)};
+const BOOL_FIELDS = {json.dumps(bools)};
+const ICONS = {json.dumps(ICONS)};
 const LOADED = {{}};
+const FRESH = {{}};
 
 async function api(method, path, body) {{
   const res = await fetch(API_BASE + path, {{
@@ -367,6 +534,16 @@ function el(tag, props = {{}}, ...children) {{
   return node;
 }}
 
+function svgIcon(name) {{
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({{class: "icon", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+    "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true"}})) svg.setAttribute(k, v);
+  const holder = new DOMParser().parseFromString(
+    '<svg xmlns="http://www.w3.org/2000/svg">' + ICONS[name] + "</svg>", "image/svg+xml").documentElement;
+  svg.append(...holder.childNodes);
+  return svg;
+}}
+
 function formatDate(value) {{
   if (!value) return "";
   const text = String(value);
@@ -380,6 +557,62 @@ function refName(table, id) {{
   const item = (LOADED[table] || []).find((x) => String(x.id) === String(id));
   const show = NAMES[table];
   return item ? String(item[show] ?? ("#" + item.id)) : (id == null ? "" : "#" + id);
+}}
+
+function titleOf(table, item) {{
+  const v = item[NAMES[table]];
+  if (v !== undefined && v !== null && v !== "" && NAMES[table] !== "id") return String(v);
+  const ref = Object.entries(REF_FIELDS[table] || {{}})[0];   // başlık alanı yoksa: bağlı kaydın adı (ödünç → kitap)
+  return ref ? refName(ref[1], item[ref[0]]) : "#" + item.id;
+}}
+
+function showValue(table, key, value) {{
+  if ((REF_FIELDS[table] || {{}})[key]) return refName(REF_FIELDS[table][key], value);
+  if ((BOOL_FIELDS[table] || []).includes(key)) return value ? "Yes" : "No";
+  if (/date|_at$/.test(key)) return formatDate(value);
+  return value === null || value === undefined || value === "" ? "—" : String(value);
+}}
+
+function defaultBody(table, item) {{   // modelin render fonksiyonu yoksa ya da çalışmazsa
+  const titleKey = NAMES[table] !== "id" ? NAMES[table] : Object.keys(REF_FIELDS[table] || {{}})[0];
+  const rest = Object.keys(item).filter((k) => !["id", "created_at", titleKey].includes(k));
+  return el("div", {{}},
+    el("h3", {{text: titleOf(table, item)}}),
+    el("div", {{class: "fields"}}, ...rest.map((k) => el("span", {{class: "meta",
+      text: k.replace(/_id$/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) + ": " + showValue(table, k, item[k])}}))),
+    item.created_at ? el("div", {{class: "when", text: "Added " + formatDate(item.created_at)}}) : null);
+}}
+
+function avatarFor(table, item) {{
+  const title = titleOf(table, item);
+  let h = 0;
+  for (const ch of title) h = (h * 31 + ch.codePointAt(0)) % 360;
+  const letters = title.startsWith("#") ? title.slice(0, 3) : title.split(/\\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+  const a = el("span", {{class: "avatar", "aria-hidden": "true", text: letters}});
+  a.style.setProperty("--ah", h);
+  return a;
+}}
+
+function matches(table, item, filter) {{
+  if (!filter) return true;
+  const refs = REF_FIELDS[table] || {{}};
+  const text = Object.entries(item).map(([k, v]) => refs[k] ? refName(refs[k], v) : v).join(" ").toLowerCase();
+  return text.includes(filter);
+}}
+
+function sortItems(table, items, how) {{
+  const list = [...items];
+  if (how === "old") list.sort((a, b) => a.id - b.id);
+  else if (how === "az") list.sort((a, b) => titleOf(table, a).localeCompare(titleOf(table, b)));
+  else list.sort((a, b) => b.id - a.id);
+  return list;
+}}
+
+function linkedCounts(table, id) {{
+  return (BACKLINKS[table] || []).map((link) => {{
+    const n = (LOADED[link.table] || []).filter((x) => String(x[link.field]) === String(id)).length;
+    return n ? n + " " + (n === 1 ? link.label.replace(/s$/, "") : link.label) : null;
+  }}).filter(Boolean);
 }}
 
 function call(name, args, fallback) {{
@@ -402,13 +635,39 @@ function setField(id, value) {{
   if (input.type === "checkbox") input.checked = Boolean(value); else input.value = value ?? "";
 }}
 
-let errorTimer;
+function markEmpty(form) {{
+  let first = null;
+  form.querySelectorAll("[required]").forEach((input) => {{
+    const empty = !String(input.value || "").trim();
+    if (empty) {{ input.setAttribute("aria-invalid", "true"); first = first || input; }}
+    else input.removeAttribute("aria-invalid");
+  }});
+  first?.focus();
+}}
+document.addEventListener("input", (event) => event.target.removeAttribute?.("aria-invalid"));
+
+function confirmThen(button, action) {{
+  if (button.dataset.confirm) {{ action(); return; }}
+  button.dataset.confirm = "1";
+  button.classList.add("confirm");
+  button.append(el("span", {{text: "Confirm delete"}}));
+  setTimeout(() => {{ delete button.dataset.confirm; button.classList.remove("confirm");
+    button.querySelector("span")?.remove(); }}, 4000);
+}}
+
+let errorTimer, noticeTimer;
 function showError(message) {{
   const box = document.getElementById("error-message");
   box.textContent = message; box.hidden = false;
   clearTimeout(errorTimer); errorTimer = setTimeout(clearError, 6000);
 }}
 function clearError() {{ document.getElementById("error-message").hidden = true; }}
+function showNotice(message) {{
+  clearError();
+  const box = document.getElementById("notice");
+  box.textContent = message; box.hidden = false;
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => {{ box.hidden = true; }}, 2500);
+}}
 
 function refreshChoices(table, items) {{
   for (const ref of REFERENCES[table] || []) {{
@@ -423,7 +682,45 @@ function refreshChoices(table, items) {{
 async function reloadAll() {{
   await Promise.all([{", ".join(f"{fn}()" for fn in loads if fn not in later)}]);   // bağlanılan tablolar önce
   await Promise.all([{", ".join(f"{fn}()" for fn in loads if fn in later)}]);       // refName için
+  [{", ".join(draws)}].forEach((draw) => draw());   // bağlı kayıt sayıları güncel olsun
 }}
+
+// ---- sekmeler ve tema (tercihler bu tarayıcıda hatırlanır)
+function remember(key, value) {{ try {{ localStorage.setItem(key, value); }} catch (e) {{}} }}
+function recall(key) {{ try {{ return localStorage.getItem(key); }} catch (e) {{ return null; }} }}
+
+function showTab(name) {{
+  const tabs = [...document.querySelectorAll(".tab")];
+  if (!tabs.length) return;
+  if (!tabs.some((t) => t.dataset.tab === name)) name = tabs[0].dataset.tab;
+  for (const t of tabs) t.setAttribute("aria-selected", String(t.dataset.tab === name));
+  for (const p of document.querySelectorAll(".panel")) p.hidden = p.dataset.tab !== name;
+  remember("tab:" + document.title, name);
+}}
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
+document.querySelector(".tabs").addEventListener("keydown", (event) => {{
+  const tabs = [...document.querySelectorAll(".tab")], i = tabs.indexOf(document.activeElement);
+  if (i < 0 || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  const next = tabs[(i + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+  next.focus(); showTab(next.dataset.tab);
+}});
+document.getElementById("theme-toggle").addEventListener("click", () => {{
+  const dark = document.documentElement.dataset.theme === "dark" ||
+    (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  remember("theme", document.documentElement.dataset.theme);
+}});
+if (recall("theme")) document.documentElement.dataset.theme = recall("theme");
+function fitBar() {{   // sabit form üst çubuğun altında dursun (sekmeli/sekmesiz yükseklik farklı)
+  document.documentElement.style.setProperty("--bar", document.querySelector(".appbar").offsetHeight + "px");
+}}
+fitBar(); addEventListener("resize", fitBar);
+document.addEventListener("keydown", (event) => {{   // '/' görünen listenin filtresine
+  if (event.key !== "/" || /input|textarea|select/i.test(document.activeElement.tagName)) return;
+  const box = [...document.querySelectorAll(".panel:not([hidden]) .search")][0];
+  if (box) {{ event.preventDefault(); box.focus(); }}
+}});
+{"showTab(recall('tab:' + document.title));" if tabbed else ""}
 
 {entity_js}
 

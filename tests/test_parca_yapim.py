@@ -1831,3 +1831,30 @@ def test_ayrilmis_kelime_parametre_adi_node_olmadan_yakalanir(monkeypatch):
         assert fs.reserved_word_problem(js), js
     for js in ("item.class", "const klass = 1;", "el('p', {class: 'meta'})", "function f(item, index) {}"):
         assert fs.reserved_word_problem(js) is None, js
+
+
+def test_iskelet_tasarimi_sekmeler_filtre_siralama_silme_onayi(tmp_path):
+    """Tasarım turu: tablolar arası sekmeler (sayılarla), her listede filtre + sıralama, bağlı kayıt
+    sayısı, iki adımlı silme, düzenlemede İptal, başarı/hata bildirimi, tema düğmesi; tek tablolu
+    uygulamada sekme yok. Modelin fonksiyon sözleşmesi ve öğe kimlikleri aynı."""
+    import shutil
+    import subprocess
+    fs = frontend.frontend_scaffold
+    lib = fs.assemble(library_plan()["contract"], "")
+    for needle in ['role="tablist"', 'id="books-tab"', 'id="books-count"', 'id="loans-search"', 'id="members-sort"',
+                   'const BACKLINKS = {"books": [{"table": "loans"', 'const BOOL_FIELDS = ', 'id="loan-cancel"',
+                   'id="theme-toggle"', 'id="notice"', 'id="error-message"', "function confirmThen(",
+                   "function markEmpty(", 'showNotice(editing ? "Loan saved" : "Loan added")',
+                   "@media (prefers-reduced-motion: reduce)", '<form id="book-form" class="card" novalidate>']:
+        assert needle in lib, needle
+    assert "DELETE" not in lib   # kütüphanede silme yok: silme kodu üretilmez
+    notes = fs.assemble(notes_plan()["contract"], "")
+    assert '<nav class="tabs" role="tablist" aria-label="Sections" hidden>' in notes
+    assert notes.count('id="notes-count"') == 1
+    assert 'confirmThen(event.currentTarget, () => deleteNote(item.id))' in notes
+    assert 'showNotice("Note deleted")' in notes
+    if shutil.which("node"):
+        for page in (lib, notes):
+            js = tmp_path / "page.js"
+            js.write_text(page.split("<script>")[2].split("</script>")[0], encoding="utf-8")
+            assert subprocess.run(["node", "--check", str(js)], capture_output=True).returncode == 0
