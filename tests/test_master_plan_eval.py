@@ -16,7 +16,7 @@ GOOD = {
             + [{"entity": "books", "action": "create"}]},
     "randevu": {"entities": [{"name": "appointments", "fields": [{"name": "time", "type": "DATETIME"}]}],
                 "operations": [{"entity": "appointments", "action": a} for a in ("list", "create", "delete")],
-                "rules": [{"entity": "appointments", "action": "create", "rule": "No two at the same time",
+                "rules": [{"entity": "appointments", "action": "create", "rule": "No two at the same time", "source": "aynı saate iki randevu verilmesin",
                            "error": "Time is taken"}]},
 }
 

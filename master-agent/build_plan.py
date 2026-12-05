@@ -369,6 +369,28 @@ def tr_lower(text) -> str:
     return str(text or "").replace("İ", "i").lower().replace("\u0307", "")
 
 
+# Bir kural bir kısıtlamadır; kanıtı (gereksinimden alıntı) bir kısıtlama ifadesi içermeli. Yapım
+# 14: DGX'e ulaşılamadı, planı yerel 7B yaptı ve gereksinimde olmayan üç kural uydurdu ("unique
+# email", "aynı anda bir derse"); kanıt olarak gereksinimdeki "a member" gibi sözcükleri yazdı.
+RESTRICTION_WORDS = (
+    "no", "not", "never", "only", "cannot", "can't", "must", "unique", "same", "twice", "once", "more than",
+    "at most", "at least", "maximum", "minimum", "limit", "before", "after", "unless", "except", "until",
+    "değil", "olamaz", "yapamaz", "edemez", "alamaz", "veremez", "sadece", "yalnızca", "yalnız", "aynı",
+    "iki kez", "bir kez", "birden fazla", "en fazla", "en az", "önce", "sonra", "dışında", "hariç", "zorunlu",
+    "gerek", "mutlaka", "benzersiz", "tekrar")
+
+
+def restriction_quote(quote, requirement: str) -> bool:
+    """Kuralın kanıtı gereksinimde geçiyor (quoted) ve bir kısıtlama ifadesi içeriyor mu?"""
+    if not quoted(quote, requirement):
+        return False
+    text = tr_lower(str(quote))
+    words = " " + " ".join(re.findall(r"[\w']+", text)) + " "
+    # olumsuz fiil ekleri de kısıtlamadır: "silinemez", "alamaz", "verilmesin", "olmamalı"
+    return any(f" {w} " in words for w in RESTRICTION_WORDS) or bool(
+        re.search(r"\w(?:ma|me)(?:z|s[ıiuü]n|l[ıi])\b", text))
+
+
 def quoted(quote, requirement: str) -> bool:
     """Alıntının kelimeleri gereksinimin AYNI cümle parçasında, bu sırayla geçiyor mu (aradaki
     kelimeler atlanabilir; Türkçe ekler için kelime başı 4 harf yeter)? Tam deneme 125321: model
@@ -557,8 +579,8 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
             continue
         entity, action = ident(r.get("entity")), str(r.get("action") or "").lower().strip()
         text = " ".join(str(r.get("rule") or "").split())[:200]
-        if requirement and from_requirement(r.get("source"), requirement) is False:
-            continue
+        if requirement and not restriction_quote(r.get("source"), requirement):
+            continue   # kanıtı olmayan kural: gereksinimde böyle bir kısıtlama yazmıyor
         if (entity, action) in have and action != "list" and text:
             rules.append({"entity": entity, "action": action, "rule": text,
                           "error": " ".join(str(r.get("error") or "Not allowed").split())[:120]})

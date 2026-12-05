@@ -66,8 +66,20 @@ def ask(model, prompt):
         OLLAMA + "/api/generate",
         data=json.dumps(payload).encode("utf-8"),
         headers={{"Content-Type": "application/json"}})
-    with urllib.request.urlopen(request, timeout=900) as response:
-        return json.load(response)
+    # DGX'teki ortak Ollama geçici olarak 500 dönebiliyor (iş 42: "HTTP Error 500"); hemen pes etme
+    for wait in (10, 20, None):
+        try:
+            with urllib.request.urlopen(request, timeout=900) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or wait is None:
+                raise
+            print(f"Ollama {{exc.code}} döndü, {{wait}} sn sonra yeniden denenecek", flush=True)
+        except urllib.error.URLError:
+            if wait is None:
+                raise
+            print(f"Ollama'ya ulaşılamadı, {{wait}} sn sonra yeniden denenecek", flush=True)
+        time.sleep(wait)
 
 
 print("CM6453 · plan analizi")
