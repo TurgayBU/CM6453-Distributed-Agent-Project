@@ -433,6 +433,12 @@ def prompt_part(contract: dict, part_id: str, done: list) -> str:
         "- self.options(path) -> (status, headers dict); use it for the OPTIONS test",
         *helpers,
         "",
+        "Fields of each table (use only these names; ids and created_at come from the server):",
+        *[f"- {e['name']}: " + ", ".join(f"{f['name']} ({f['type']})" for f in e["fields"])
+          for e in contract.get("entities") or []],
+        "For a rule test start from a valid body (self.valid_...(field=value)) and change only the fields "
+        "the rule is about.",
+        "",
         *(["Answers: " + "; ".join(f"{e['method']} {e['path']} returns a JSON array (a list, index it with "
                                 f"numbers or loop over it), never an object"
                                 for e in contract["endpoints"] if e["action"] == "list") + "."]
@@ -468,8 +474,38 @@ def _known(attr: str, helpers) -> bool:
         (helpers is None and attr.startswith("create_"))
 
 
-def extract_methods(raw: str, names: list, helpers=None) -> tuple:
+def contract_problem(name: str, node, contract: dict) -> Optional[str]:
+    """Model yazımı testin sözleşmeye uyması: yalnızca sözleşmedeki alan adları ve (kural testinde)
+    sözleşmedeki hata mesajı. Yapım 17: model 'date' ve 'time' yerine 'date_time' uydurdu ve
+    "Party size cannot exceed table capacity" yerine "Party size exceeds table capacity" yazdı."""
+    fields = {f["name"] for e in contract.get("entities") or [] for f in e.get("fields") or []}
+    known = fields | {"id", "created_at", "error", "detail", "deleted"}
+    used = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Dict):
+            used |= {k.value for k in sub.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+        elif isinstance(sub, ast.Subscript) and isinstance(sub.slice, ast.Constant) and \
+                isinstance(sub.slice.value, str):
+            used.add(sub.slice.value)
+        elif isinstance(sub, ast.Call) and sub.keywords and isinstance(sub.func, ast.Attribute) and \
+                sub.func.attr.startswith(("create_", "valid_")):
+            used |= {k.arg for k in sub.keywords if k.arg}
+    unknown = sorted(u for u in used - known if re.fullmatch(r"[a-z][a-z0-9_]*", u))
+    if unknown:
+        return (f"{name} sözleşmede olmayan alan kullanıyor: {', '.join(unknown)}. Kullanılabilecek alanlar: "
+                f"{', '.join(sorted(fields))}. Geçerli gövde için self.valid_...(alan=değer) kullan")
+    hid = re.match(r"test_(H\d+)_", name)
+    message = _message(contract, hid.group(1)) if hid else ""
+    texts = {sub.value for sub in ast.walk(node) if isinstance(sub, ast.Constant) and isinstance(sub.value, str)}
+    if message and "error" in texts | used and message not in texts:
+        return (f"{name} hata mesajını sözleşmedekinden farklı yazıyor; sözleşmedeki mesaj birebir şu: "
+                f"\"{message}\"")
+    return None
+
+
+def extract_methods(raw: str, names: list, helpers=None, contract: Optional[dict] = None) -> tuple:
     """Cevaptan istenen test metotlarını alır (sınıf içinde ya da üst düzeyde yazılmış olabilir).
+    contract verilirse alan adları ve hata mesajı sözleşmeyle denetlenir.
     Döner: (metot kaynakları listesi, sorun)."""
     text = str(raw or "")
     blocks = FENCE.findall(text)
@@ -524,6 +560,10 @@ def extract_methods(raw: str, names: list, helpers=None) -> tuple:
                         return [], (f"{name} id'yi sabit bir sayıyla ({y.value}) karşılaştırıyor; başka "
                                     "testler de kayıt oluşturduğu için id bilinemez. create_ yardımcısının "
                                     "döndürdüğü kaydın id'siyle karşılaştır")
+        if contract:
+            problem = contract_problem(name, node, contract)
+            if problem:
+                return [], problem
         start = node.lineno - 1 - len(node.decorator_list)
         out.append(textwrap.dedent("\n".join(lines[start:node.end_lineno])))
     return out, None

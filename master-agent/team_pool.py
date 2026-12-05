@@ -162,9 +162,11 @@ class TeamPool:
         return str(payload.get("category") or payload.get("task_type") or "")
 
     def avg_seconds(self, m: dict, kind: str = "") -> Optional[float]:
-        """Bilgisayarın bu tür görevlerdeki ortalama süresi (yoksa tüm görevleri); bilinmiyorsa None."""
+        """Bilgisayarın bu tür görevlerdeki ortalama süresi; bu türü hiç yapmadıysa None (bir kez
+        denensin). Yapım 17: DGX testing yapmamıştı, backend/database ortalaması (RAIF iş açılışı
+        dahil) sayıldı ve testing hep Mac'e gitti. Tür verilmezse tüm görevler."""
         times = m.get("times") or {}
-        samples = times.get(kind) or [t for ts in times.values() for t in ts]
+        samples = times.get(kind) if kind else [t for ts in times.values() for t in ts]
         return sum(samples) / len(samples) if samples else None
 
     def _previous(self, payload: dict) -> Optional[dict]:

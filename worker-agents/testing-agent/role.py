@@ -470,7 +470,7 @@ def run_test_functions(task: dict, context: dict, llm: Any, contract: dict, trie
             wanted = [n for n in names if n not in keep]
             got, problem = test_scaffold.extract_methods(
                 raw, wanted, {f"{k}_{e['singular']}" for e in test_scaffold.creatable(contract)
-                              for k in ("create", "valid")})
+                              for k in ("create", "valid")}, contract)
             new = []
             if problem is None:
                 written = dict(zip(wanted, got))
