@@ -91,6 +91,16 @@ The same command after this change: **done in 6:48, 39/39 tests, integration 5/5
 
 **The DGX as a team member (#119).** In team mode the DGX now also takes the largest task, the backend. The Master runs a team member called `raif-dgx` (`master-agent/raif_worker.py`) that joins the team like any computer, but only takes the task types listed in `raif_local.json` (default: backend) and is preferred for them when idle. A task it takes is packed into one job script (`raif_task_job.py`: the agent's own code as an embedded zip, about 85 KB, plus the task and plan) and run as a GPU job; inside the job the agent works exactly as on a laptop (part by part, live check, contract tests), only its model calls go to the DGX's Ollama. The result is delivered to the Master like any other member's. The rule is that the system must work as before without the DGX: if RAIF cannot be signed in to, the member does not join (it retries every 5 minutes); if a job fails or the model cannot finish the task, the task is given back and the next computer in the team takes it. Tests run the generated job script as a separate process against a fake Ollama, and the whole chain against a fake RAIF server that executes the uploaded script.
 
+First real runs of the backend on the DGX (`raif_backend_dene.py`, Gym requirement; plan and backend on the DGX, the result measured on the laptop with the contract tests, no model on the laptop):
+
+| Run | Parts | Tests | Backend time | Tokens written | Answers cut off |
+|---|---|---|---|---|---|
+| Laptop, `qwen2.5-coder:7b` (project 10) | 7/8 | 14 (classes missing) | ~5 min | ~2,400 | — |
+| DGX `qwen3:30b-a3b`, job 35 | 7/8 | 27/28 | 230 s | 17,085 | most |
+| DGX, thinking switched off (#121), job 37 | **8/8** | **35/35** | **44 s** | 2,060 | 0 |
+
+In job 35 the model reasoned before writing code although thinking was switched off (`think: false`, `/no_think`), hit the 1,200-token limit per part and left the code block unfinished. The plan step had not shown this because its answer is forced to JSON. The job now sends the prompt in Qwen3's own chat format with an empty thinking block, which is how the template switches thinking off. The DGX writes at 84–88 tokens/s, about six times the laptop.
+
 ## What We Did to Fix the Failures
 
 Every fix came from a real run and has a test that reproduces it. Grouped by where the failure was.
