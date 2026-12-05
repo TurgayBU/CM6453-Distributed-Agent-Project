@@ -185,6 +185,7 @@ def write(result):
     os.replace(part, OUT / (STEM + ".json"))
 
 
+sys.stdout.reconfigure(line_buffering=True)   # ajan rollerinin çıktısı da log'da canlı görünsün
 print("CM6453 · ajan görevi:", CATEGORY, "· model:", MODEL, flush=True)
 started = time.time()
 llm = DgxLLM()
