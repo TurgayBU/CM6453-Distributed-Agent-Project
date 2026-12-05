@@ -574,7 +574,10 @@ def run_page_functions(task: dict, context: dict, llm: Any, contract: dict, trie
             known.append(f"{part['no']}. parça ({part['name']}) varsayılan görünümle kaldı: {error}")
             log.append({"no": part["no"], "name": part["name"], "status": "varsayılan", "attempts": tries_per_part})
     page = frontend_scaffold.assemble(contract, "\n\n".join(done_code))
-    check = validate(page, context)
+    # Backend henüz yoksa (frontend onu beklemeden yazılır; yapım 13) kullanılan endpoint'ler
+    # sözleşmeden sayılır: özette '-' görünüyordu, entegrasyon 9/9 çağrıyı doğrulamıştı
+    check = validate(page, context if backend_endpoints(context) else {**(context or {}),
+                                                                       "endpoints": contract["endpoints"]})
     if not check.ok:  # iskeletin kendisi geçmiyorsa bu bir sistem hatasıdır, gizlenmesin
         return {"status": "failed", "files": {OUTPUT_FILE: page}, "attempts": attempts, "parts": log,
                 "error": f"sayfa iskeleti kontrolden geçmedi: {check.reason}", "summary": "",

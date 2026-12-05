@@ -101,6 +101,15 @@ First real runs of the backend on the DGX (`raif_backend_dene.py`, Gym requireme
 
 In job 35 the model reasoned before writing code although thinking was switched off (`think: false`, `/no_think`), hit the 1,200-token limit per part and left the code block unfinished. The plan step had not shown this because its answer is forced to JSON. The job now sends the prompt in Qwen3's own chat format with an empty thinking block, which is how the template switches thinking off. The DGX writes at 84–88 tokens/s, about six times the laptop.
 
+Then in team mode from the dashboard (team: `raif-dgx` + the laptop, Gym requirement):
+
+| Build | Total | Backend | Frontend | Tests | Integration |
+|---|---|---|---|---|---|
+| 12: frontend waits for the backend | 4:46 | DGX, 7/8 parts (3 answers cut off in fix rounds) | after the backend; laptop idle 1:36 | 13/14 | failed |
+| 13: frontend in parallel, code answers start with a code fence (#123) | **2:17** | DGX, 8/8, 36 s, 0 cut off | at the same time on the laptop, 37 s | **31/31** | **5/5** |
+
+In build 12 the model still reasoned in fix rounds ("Okay, let's see…") despite the empty thinking block; the job now starts every code answer with a code fence, so the model cannot begin with reasoning. With a plan the frontend is written from the contract, so it now waits only for the database: the backend runs on the DGX and the frontend on the laptop at the same time. If the backend misses an endpoint, integration catches it and conflict resolution sends a fix. The same Gym build had taken 8:39 on the laptop alone (project 10, partial).
+
 ## What We Did to Fix the Failures
 
 Every fix came from a real run and has a test that reproduces it. Grouped by where the failure was.
