@@ -1436,6 +1436,8 @@ class ControlCenter:
                     plan, build_mode = None, "tek"
                 else:
                     shared_context.update(build_mode="parca", plan=plan)
+                    from task_dependencies import parallel_with_plan
+                    parallel_with_plan(tasks)   # frontend backend'i beklemez, aynı anda çalışır
             self.build_mode = build_mode
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
                                     context=shared_context, pool_assign=self._pool_assign)

@@ -35,9 +35,13 @@ class FakeOllama:
                 # qwen3: ham ChatML, cevap boş düşünce bloğuyla başlatılmış (düşünme kapalı)
                 head, tail = "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
                 prompt = body["prompt"]
-                assert body.get("raw") is True and prompt.startswith(head) and prompt.endswith(tail)
-                text = fake.llm.generate(prompt[len(head):-len(tail)], body.get("format") == "json")
-                if fake.think:   # model yine de düşünürse (kapanmamış <think>) kod bloğu korunur
+                json_mode = body.get("format") == "json"
+                fence = "" if json_mode else "```python\n"   # kod isteğinde cevap kod bloğuyla başlatılır
+                assert body.get("raw") is True and prompt.startswith(head) and prompt.endswith(tail + fence)
+                text = fake.llm.generate(prompt[len(head):-len(tail + fence)], json_mode)
+                if fence:   # model, başlatılmış kod bloğunun devamını yazar
+                    text = text.split("```python\n", 1)[-1]
+                if fake.think and not fence:   # model yine de düşünürse (kapanmamış <think>)
                     text = "<think>Let me plan the function first. " * 5 + "\n" + text
                 data = json.dumps({"response": text, "eval_count": 120, "done_reason": "stop",
                                    "prompt_eval_count": 900, "eval_duration": 2e9,
@@ -85,6 +89,9 @@ def test_backend_gorevi_dgx_isinde_calisir(tmp_path):
     assert "def list_notes(conn, query):" in app and "<think>" not in app
     assert result["llm_usage"]["calls"] == len(fake.requests) >= 3
     assert result["llm_usage"]["cut_off"] == 0 and result["llm_usage"]["per_call"][0]["done"] == "stop"
+    # yapım 12: düzeltme turlarında model düşünüp kesiliyordu; cevap artık kod bloğuyla başlıyor
+    assert all(r["prompt"].endswith("</think>\n\n```python\n") for r in fake.requests)
+    assert result["llm_usage"]["per_call"][0]["head"].startswith("```python\n")
     assert result["raif"]["model"] == "qwen3:30b-a3b"
     assert all(r["model"] == "qwen3:30b-a3b" for r in fake.requests)
 
@@ -108,6 +115,105 @@ def test_bilinmeyen_gorev_turu_reddedilir():
     import pytest
     with pytest.raises(ValueError):
         raif_task_job.build("frontend", {}, {}, "m", "s")
+
+
+def test_raif_uyesi_uctan_uca_sahte_raif_sunucusunda(tmp_path):
+    """Bütün zincir: RAIF üyesi görevi alır -> iş betiği sahte RAIF'e yüklenir -> sunucu betiği
+    DGX'teki gibi ayrı süreçte çalıştırır (model: sahte Ollama) -> sonuç indirilir, RAIF'teki
+    dosyalar silinir -> sonuç Master'a teslim edilir."""
+    import raif_client
+    import raif_worker
+    import test_raif_client as trc
+    import test_raif_worker as trw
+
+    fake_ollama = FakeOllama(parca.FuncLLM())
+
+    class RunningRaif(trc.FakeRaif):
+        def advance(self, no):
+            job = self.jobs[no]
+            if job["status"] != "Running" or job.get("ran"):
+                return
+            job["ran"] = True
+            out = tmp_path / f"out{no}"
+            out.mkdir()
+            script = tmp_path / job["script"]
+            script.write_bytes(self.files[f"workspace/{job['script']}"])
+            env = {**os.environ, "CM_OUTPUTS": str(out), "CM_OLLAMA": fake_ollama.url}
+            subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, timeout=300)
+            for f in out.iterdir():
+                self.files[f"outputs/{f.name}"] = f.read_bytes()
+            job["status"] = "Completed"
+
+    fake = RunningRaif()
+    try:
+        conf = fake.conf()
+        control = trw.StubControl()
+        w = raif_worker.RaifWorker(control, conf, login_check=lambda: None, threaded=False)
+        plan = parca.notes_plan()
+        control.pool.touch("turgay", "qwen2.5-coder:7b")
+        w.poll_once(now=0)
+        t = {"task_id": "be-1", "category": "backend", "title": "API", "description": "Not API",
+             "weights": {"coding": 1},
+             "context": {"requirement": "x", "build_mode": "parca", "plan": plan, "llm": "ollama",
+                         "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}}
+        assert control.pool.assign(t) == "raif-dgx"
+        w.poll_once(now=1)
+    finally:
+        fake.server.shutdown()
+        fake_ollama.server.shutdown()
+    assert not control.given_back, (control.given_back, control.events.items)
+    msg, = control.results
+    assert msg["status"] == "done" and msg["agent_name"] == "ekip/raif-dgx"
+    assert "def create_note(conn, data):" in msg["files"]["backend/app.py"]
+    assert msg["details"]["raif_job"] == 28 and msg["details"]["llm_usage"]["calls"] >= 3
+    assert not fake.files   # RAIF'te iz kalmaz
+    assert any("iş 28 başladı" in m for _, m in control.events.items)
+    assert any("backend sonucu alındı" in m for _, m in control.events.items)
+
+
+def test_raif_backend_dene_betigi(tmp_path, monkeypatch):
+    """raif_backend_dene.py: plan (DGX) -> backend (DGX işi, gerçekten çalıştırılır) ->
+    sözleşme testleri burada modelsiz -> rapor."""
+    import build_plan
+    import raif_client
+    import test_raif_client as trc
+    import raif_backend_dene as dene
+
+    fake_ollama = FakeOllama(parca.FuncLLM())
+
+    class RunningRaif(trc.FakeRaif):
+        def advance(self, no):
+            job = self.jobs[no]
+            if job["status"] != "Running":
+                return
+            out = tmp_path / f"out{no}"
+            out.mkdir()
+            script = tmp_path / job["script"]
+            script.write_bytes(self.files[f"workspace/{job['script']}"])
+            env = {**os.environ, "CM_OUTPUTS": str(out), "CM_OLLAMA": fake_ollama.url}
+            subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, timeout=300)
+            for f in out.iterdir():
+                self.files[f"outputs/{f.name}"] = f.read_bytes()
+            job["status"] = "Completed"
+
+    fake = RunningRaif()
+    plan = parca.notes_plan()
+    plan["planner"] = {"where": "raif", "model": "qwen3:30b-a3b", "job": 27}
+    monkeypatch.setattr(raif_client, "settings", lambda *a: fake.conf())
+    monkeypatch.setattr(build_plan, "make_plan", lambda llm, req, on_step=None: plan)
+    monkeypatch.setattr(dene, "OUT_ROOT", tmp_path / "projects" / "raif_deneme")
+    try:
+        assert dene.main(["Not uygulaması"]) == 0
+    finally:
+        fake.server.shutdown()
+        fake_ollama.server.shutdown()
+    report, = (tmp_path / "projects" / "raif_deneme").glob("*/rapor.md")
+    text = report.read_text(encoding="utf-8")
+    assert "Sonuç: **done**" in text and "| 1 | " in text
+    import re
+    passed, run = map(int, re.search(r"Testler: \*\*(\d+)/(\d+)\*\*", text).groups())
+    assert run > 0 and passed == run, text
+    assert (report.parent / "app.py").exists() and not fake.files
 
 
 def test_raif_uyesi_uctan_uca_sahte_raif_sunucusunda(tmp_path):

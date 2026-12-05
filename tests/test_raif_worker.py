@@ -211,3 +211,16 @@ def test_ekip_modunda_raif_uyesi_acilir_sahte_yapimda_isleri_bilgisayar_yapar(ma
         pc.stop()
     center.set_network("local")
     assert center.raif_worker is None
+
+
+def test_planli_yapimda_frontend_backendi_beklemez():
+    """Yapım 12: backend DGX'teyken bilgisayar 1:36 boş bekledi. Plan varken frontend yalnızca
+    database'i bekler; backend ve frontend aynı anda çalışır. Testing ve integration aynı kalır."""
+    from task_dependencies import CATEGORY_DEPENDENCIES, add_dependencies, parallel_with_plan
+    tasks = add_dependencies([{"category": c} for c in ("database", "backend", "frontend", "testing")] +
+                             [{"category": "integration"}])
+    assert {t["category"]: t["depends_on"] for t in tasks}["frontend"] == ["backend"]   # tek seferde
+    deps = {t["category"]: t["depends_on"] for t in parallel_with_plan(tasks)}
+    assert deps["frontend"] == ["database"] and deps["backend"] == ["database"]
+    assert deps["testing"] == ["backend"] and set(deps["integration"]) >= {"frontend", "backend"}
+    assert CATEGORY_DEPENDENCIES["frontend"] == ["backend"]

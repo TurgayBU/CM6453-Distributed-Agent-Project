@@ -87,14 +87,19 @@ class DgxLLM:
     def __init__(self):
         self.model, self.calls = MODEL, []
         self.qwen3 = MODEL.lower().startswith("qwen3:")
+        # Kod isteğinde cevap kod bloğuyla başlatılır: model düşünmeye başlayamaz. Yapım 12'de
+        # boş düşünce bloğuna rağmen düzeltme turlarında "Okay, let's see..." diye düşündü,
+        # üç cevap 1200 token sınırında kesildi ve 5. parça eksik kaldı.
+        self.code_lang = {{"backend": "python"}}.get(CATEGORY)
 
     def generate(self, prompt, json_mode=True, max_tokens=None):
         payload = {{"model": MODEL, "stream": False,
                    "options": {{"num_ctx": NUM_CTX, "num_predict": int(max_tokens or NUM_PREDICT)}}}}
+        prefill = "```" + self.code_lang + "\\n" if self.qwen3 and self.code_lang and not json_mode else ""
         if self.qwen3:
             payload["raw"] = True
             payload["prompt"] = ("<|im_start|>user\\n" + prompt + "<|im_end|>\\n"
-                                 "<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n")
+                                 "<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n" + prefill)
         else:
             payload["prompt"] = prompt
         if json_mode:
@@ -105,7 +110,7 @@ class DgxLLM:
         with urllib.request.urlopen(req, timeout=900) as resp:
             data = json.load(resp)
         ns = 1e9
-        text = data.get("response") or ""
+        text = prefill + (data.get("response") or "")
         if "<think>" in text:   # yine de düşündüyse: düşünceyi at (kapanmamışsa ilk kod bloğuna kadar)
             text = THINK_RE.sub("", text)
             if "<think>" in text:
