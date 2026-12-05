@@ -55,9 +55,17 @@ def build_prompt(requirement: str, contract_md: str, endpoints: list) -> str:
 Build the complete web interface for this application:
 {requirement}
 
-Design it entirely as you think is best: layout, colors, typography, spacing, icons drawn with
-CSS or inline SVG, animations, navigation between the sections. Make it modern, beautiful and
-pleasant to use. Every operation of the API must be usable from the page.
+Design it entirely as you think is best, and make it AS BEAUTIFUL AS YOU POSSIBLY CAN: this
+page should look like a polished, professional product, not a demo. Your design decisions are
+yours: layout, colors, typography, spacing, navigation, interactions. Aim for things like:
+- a clear visual identity: a harmonious color palette defined as CSS variables, a strong header
+- sections or tabs for each kind of record, cards with soft shadows and rounded corners
+- tasteful details: hover and focus states, smooth transitions, small icons as inline SVG
+- friendly empty states ("No members yet"), success and error messages as toasts
+- forms that are pleasant to fill in, buttons with clear primary/secondary styles
+- linked records shown by name, not by id (look the name up in the loaded lists)
+- works well on a phone too (responsive)
+Every operation of the API must be usable from the page.
 
 Technical rules (these are the only constraints):
 1. One single HTML file. All CSS in <style>, all JavaScript in <script>. No external files,
