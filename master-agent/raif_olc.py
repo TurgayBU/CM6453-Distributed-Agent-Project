@@ -104,6 +104,9 @@ def write(result):
     os.replace(part, OUT / (STEM + ".json"))
 
 
+# Docker'da çıktı terminale gitmez, Python ara belleğe alır: ölçümün kendi satırları ("[1/3] Coding")
+# iş bitene kadar log'da görünmüyordu (iş 48). Satır satır yazılsın.
+sys.stdout.reconfigure(line_buffering=True)
 print("CM6453 · model ölçümü:", MODEL, flush=True)
 started = time.time()
 work = Path(tempfile.mkdtemp(prefix="cm6453_eval_"))
