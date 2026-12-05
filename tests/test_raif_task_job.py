@@ -1,0 +1,159 @@
+"""RAIF DGX'te ajan görevi (raif_task_job): üretilen iş betiği gerçekten çalıştırılır.
+
+Betik ayrı bir Python sürecinde, DGX'teki gibi çalışır: gömülü ajan kodunu açar, backend
+rolünü çalıştırır (parça parça yazım, canlı deneme, sözleşme testleri), model çağrıları sahte
+bir Ollama HTTP sunucusuna gider. qwen3'ün boş <think> bloğu da taklit edilir.
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (ROOT, ROOT / "master-agent", ROOT / "tests"):
+    sys.path.insert(0, str(p))
+
+import raif_task_job  # noqa: E402
+import test_parca_yapim as parca  # noqa: E402
+
+
+class FakeOllama:
+    def __init__(self, llm):
+        self.llm, self.requests = llm, []
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.requests.append(body)
+                prompt = body["prompt"]
+                assert prompt.endswith("\n/no_think") and body["think"] is False
+                text = fake.llm.generate(prompt[: -len("\n/no_think")], body.get("format") == "json")
+                data = json.dumps({"response": "<think>\n\n</think>\n\n" + text, "eval_count": 120,
+                                   "prompt_eval_count": 900, "eval_duration": 2e9,
+                                   "prompt_eval_duration": 5e8}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def run_job(code, tmp_path, ollama_url):
+    script = tmp_path / "job.py"
+    script.write_text(code, encoding="utf-8")
+    out = tmp_path / "outputs"
+    out.mkdir()
+    env = {**os.environ, "CM_OUTPUTS": str(out), "CM_OLLAMA": ollama_url}
+    # DGX'teki gibi: proje klasörünün dışından, yalnızca betikle
+    proc = subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, capture_output=True,
+                          text=True, timeout=300)
+    return proc, out
+
+
+def test_backend_gorevi_dgx_isinde_calisir(tmp_path):
+    plan = parca.notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    task = {"task_id": "t-1", "category": "backend", "title": "API", "description": "Not API", "weights": {}}
+    fake = FakeOllama(parca.FuncLLM())
+    try:
+        code = raif_task_job.build("backend", task, ctx, "qwen3:30b-a3b", "cm_task_t1")
+        assert len(code.encode()) < raif_task_job.MAX_SCRIPT_BYTES
+        proc, out = run_job(code, tmp_path, fake.url)
+    finally:
+        fake.server.shutdown()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not (out / "cm_task_t1.part").exists()
+    result = json.loads((out / "cm_task_t1.json").read_text(encoding="utf-8"))
+    assert result["status"] == "done", result.get("raif_error") or result
+    assert [p["status"] for p in result["parts"]] == ["tamam", "tamam", "tamam"]
+    app = result["files"]["backend/app.py"]
+    assert "def list_notes(conn, query):" in app and "<think>" not in app
+    assert result["llm_usage"]["calls"] == len(fake.requests) >= 3
+    assert result["raif"]["model"] == "qwen3:30b-a3b"
+    assert all(r["model"] == "qwen3:30b-a3b" for r in fake.requests)
+
+
+def test_dgx_isinde_hata_sonuc_dosyasina_yazilir(tmp_path):
+    """Ollama'ya ulaşılamazsa iş çökmez; Master görevi başka bilgisayara verebilsin diye
+    sonuç 'failed' + raif_error olarak yazılır."""
+    plan = parca.notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan,
+           "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}
+    task = {"task_id": "t-2", "category": "backend", "title": "API", "description": "", "weights": {}}
+    code = raif_task_job.build("backend", task, ctx, "qwen3:30b-a3b", "cm_task_t2")
+    proc, out = run_job(code, tmp_path, "http://127.0.0.1:9")
+    result = json.loads((out / "cm_task_t2.json").read_text(encoding="utf-8"))
+    assert proc.returncode == 0
+    # rol model hatasını kendisi yakalar; ya rolün sebebi ya da işin raif_error'ı olmalı
+    assert result["status"] == "failed" and (result.get("raif_error") or result.get("error")), result
+
+
+def test_bilinmeyen_gorev_turu_reddedilir():
+    import pytest
+    with pytest.raises(ValueError):
+        raif_task_job.build("frontend", {}, {}, "m", "s")
+
+
+def test_raif_uyesi_uctan_uca_sahte_raif_sunucusunda(tmp_path):
+    """Bütün zincir: RAIF üyesi görevi alır -> iş betiği sahte RAIF'e yüklenir -> sunucu betiği
+    DGX'teki gibi ayrı süreçte çalıştırır (model: sahte Ollama) -> sonuç indirilir, RAIF'teki
+    dosyalar silinir -> sonuç Master'a teslim edilir."""
+    import raif_client
+    import raif_worker
+    import test_raif_client as trc
+    import test_raif_worker as trw
+
+    fake_ollama = FakeOllama(parca.FuncLLM())
+
+    class RunningRaif(trc.FakeRaif):
+        def advance(self, no):
+            job = self.jobs[no]
+            if job["status"] != "Running" or job.get("ran"):
+                return
+            job["ran"] = True
+            out = tmp_path / f"out{no}"
+            out.mkdir()
+            script = tmp_path / job["script"]
+            script.write_bytes(self.files[f"workspace/{job['script']}"])
+            env = {**os.environ, "CM_OUTPUTS": str(out), "CM_OLLAMA": fake_ollama.url}
+            subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=env, timeout=300)
+            for f in out.iterdir():
+                self.files[f"outputs/{f.name}"] = f.read_bytes()
+            job["status"] = "Completed"
+
+    fake = RunningRaif()
+    try:
+        conf = fake.conf()
+        control = trw.StubControl()
+        w = raif_worker.RaifWorker(control, conf, login_check=lambda: None, threaded=False)
+        plan = parca.notes_plan()
+        control.pool.touch("turgay", "qwen2.5-coder:7b")
+        w.poll_once(now=0)
+        t = {"task_id": "be-1", "category": "backend", "title": "API", "description": "Not API",
+             "weights": {"coding": 1},
+             "context": {"requirement": "x", "build_mode": "parca", "plan": plan, "llm": "ollama",
+                         "files": {"database/schema.sql": plan["contract"]["schema_sql"]}}}
+        assert control.pool.assign(t) == "raif-dgx"
+        w.poll_once(now=1)
+    finally:
+        fake.server.shutdown()
+        fake_ollama.server.shutdown()
+    assert not control.given_back, (control.given_back, control.events.items)
+    msg, = control.results
+    assert msg["status"] == "done" and msg["agent_name"] == "ekip/raif-dgx"
+    assert "def create_note(conn, data):" in msg["files"]["backend/app.py"]
+    assert msg["details"]["raif_job"] == 28 and msg["details"]["llm_usage"]["calls"] >= 3
+    assert not fake.files   # RAIF'te iz kalmaz
+    assert any("iş 28 başladı" in m for _, m in control.events.items)
+    assert any("backend sonucu alındı" in m for _, m in control.events.items)

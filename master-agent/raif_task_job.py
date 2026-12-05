@@ -1,0 +1,161 @@
+"""Bir ajan görevini (ör. backend) RAIF DGX'te GPU işi olarak çalıştıran betiği üretir.
+
+Ajanın kendi kodu (worker-agents/...) sıkıştırılıp betiğe gömülür, görev ve bağlamı da
+JSON olarak. İş, DGX'te bu kodu açar ve rolün run() fonksiyonunu çalıştırır: parça parça
+yazım, canlı deneme ve sözleşme testleri her zamanki gibi; yalnızca model çağrıları DGX'teki
+merkezi Ollama'ya gider. Sonuç (rolün döndürdüğü sözlük) /outputs/<ad>.json'a yazılır.
+
+Betik yalnızca standart kütüphane kullanır; hiçbir şey indirmez, kurmaz.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OLLAMA_URL = "http://document-ai-ollama:11434"
+# Ajanın DGX'te ihtiyaç duyduğu dosyalar (rol + iskelet + ortak yardımcılar; backend'in
+# sözleşme testleri testing ajanının iskeletini kullanır)
+ROLE_FILES = {
+    "backend": [
+        "worker-agents/common/plan_parts.py",
+        "worker-agents/common/codegen.py",
+        "worker-agents/backend-agent/role.py",
+        "worker-agents/backend-agent/scaffold.py",
+        "worker-agents/testing-agent/role.py",
+        "worker-agents/testing-agent/testing_scaffold.py",
+        "worker-agents/testing-agent/unittest_report.py",
+    ],
+}
+MAX_SCRIPT_BYTES = 1024 * 1024   # RAIF'in dosya yükleme sınırı (1 MiB)
+
+
+def bundle(category: str, root: Path = ROOT) -> str:
+    """Rol dosyalarının zip'i (base64)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for rel in ROLE_FILES[category]:
+            z.write(root / rel, rel)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+TEMPLATE = '''"""RAIF GPU job: CM6453 ajan görevi ({category}).
+
+Üreten: master-agent/raif_task_job.py · {stamp}
+Ajan kodu gömülü (zip); görev ve bağlam gömülü (JSON). Yalnızca merkezi Ollama'ya istek atar;
+hiçbir şey indirmez, kurmaz. Sonuç: /outputs/{stem}.json
+"""
+import base64
+import importlib.util
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import traceback
+import urllib.request
+import zipfile
+from pathlib import Path
+
+OLLAMA = os.environ.get("CM_OLLAMA") or {ollama!r}
+MODEL = {model!r}
+CATEGORY = {category!r}
+STEM = {stem!r}
+NUM_CTX = {num_ctx}
+NUM_PREDICT = {num_predict}
+OUT = Path(os.environ.get("CM_OUTPUTS") or "/outputs")
+BUNDLE = {bundle!r}
+PAYLOAD = {payload!r}
+THINK_RE = re.compile(r"<think>.*?</think>\\s*", re.S)
+
+
+class DgxLLM:
+    """Ajanların beklediği istemci: generate(prompt, json_mode, max_tokens) + usage().
+    qwen3 düşünmeyi 'think: false' ile her zaman kapatmıyor (iş 28); '/no_think' de eklenir
+    ve cevaptaki <think> bloğu atılır."""
+
+    def __init__(self):
+        self.model, self.calls = MODEL, []
+
+    def generate(self, prompt, json_mode=True, max_tokens=None):
+        payload = {{"model": MODEL, "prompt": prompt + "\\n/no_think", "stream": False, "think": False,
+                   "options": {{"num_ctx": NUM_CTX, "num_predict": int(max_tokens or NUM_PREDICT)}}}}
+        if json_mode:
+            payload["format"] = "json"
+        req = urllib.request.Request(OLLAMA + "/api/generate", data=json.dumps(payload).encode(),
+                                     headers={{"Content-Type": "application/json"}})
+        t0 = time.time()
+        with urllib.request.urlopen(req, timeout=900) as resp:
+            data = json.load(resp)
+        ns = 1e9
+        self.calls.append({{"prompt_tokens": data.get("prompt_eval_count") or 0,
+                           "output_tokens": data.get("eval_count") or 0,
+                           "prompt_seconds": (data.get("prompt_eval_duration") or 0) / ns,
+                           "output_seconds": (data.get("eval_duration") or 0) / ns,
+                           "seconds": time.time() - t0}})
+        print(f"  model çağrısı {{len(self.calls)}}: {{data.get('eval_count')}} token, "
+              f"{{time.time() - t0:.1f}} sn", flush=True)
+        return THINK_RE.sub("", data.get("response") or "").strip()
+
+    def usage(self):
+        total = {{k: 0 for k in ("prompt_tokens", "output_tokens", "prompt_seconds", "output_seconds", "seconds")}}
+        for call in self.calls:
+            for k in total:
+                total[k] += call[k]
+        total = {{k: round(v, 1) if isinstance(v, float) else v for k, v in total.items()}}
+        out_s = total["output_seconds"]
+        return {{"calls": len(self.calls), **total,
+                "tokens_per_second": round(total["output_tokens"] / out_s, 1) if out_s else None}}
+
+
+def write(result):
+    """Sonuç en son ve bir anda görünür (.part -> .json): Master dosyanın görünmesini bekliyor."""
+    part = OUT / (STEM + ".part")
+    part.write_text(json.dumps(result, ensure_ascii=False, default=str), encoding="utf-8")
+    os.replace(part, OUT / (STEM + ".json"))
+
+
+print("CM6453 · ajan görevi:", CATEGORY, "· model:", MODEL, flush=True)
+started = time.time()
+llm = DgxLLM()
+try:
+    root = Path(tempfile.mkdtemp(prefix="cm6453_"))
+    zipfile.ZipFile(io.BytesIO(base64.b64decode(BUNDLE))).extractall(root)
+    sys.path.insert(0, str(root / "worker-agents" / "common"))
+    spec = importlib.util.spec_from_file_location(CATEGORY + "_role",
+                                                  root / "worker-agents" / (CATEGORY + "-agent") / "role.py")
+    role = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(role)
+    job = json.loads(base64.b64decode(PAYLOAD).decode("utf-8"))
+    out = role.run(job["task"], job["context"], llm)
+    if not isinstance(out, dict):
+        raise TypeError("rol sözlük döndürmedi")
+except Exception:  # noqa: BLE001  her hata sonuç dosyasına yazılır; Master görevi başkasına verir
+    out = {{"status": "failed", "files": {{}}, "summary": "", "raif_error": traceback.format_exc()[-1500:],
+           "error": "DGX'te görev çalıştırılamadı"}}
+    print(out["raif_error"], flush=True)
+out["llm_usage"] = llm.usage()
+out["raif"] = {{"model": MODEL, "seconds": round(time.time() - started, 1)}}
+write(out)
+print(f"Bitti: {{out.get('status')}} · {{out.get('summary', '')}} · {{time.time() - started:.0f}} sn", flush=True)
+'''
+
+
+def build(category: str, task: dict, context: dict, model: str, stem: str,
+          num_ctx: int = 16384, num_predict: int = 2000, root: Path = ROOT) -> str:
+    if category not in ROLE_FILES:
+        raise ValueError(f"RAIF'te çalıştırılamayan görev türü: {category}")
+    payload = base64.b64encode(json.dumps({"task": task, "context": context}, ensure_ascii=False,
+                                          default=str).encode("utf-8")).decode("ascii")
+    code = TEMPLATE.format(category=category, stamp=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                           ollama=OLLAMA_URL, model=model, stem=stem, num_ctx=int(num_ctx),
+                           num_predict=int(num_predict), bundle=bundle(category, root), payload=payload)
+    if len(code.encode("utf-8")) > MAX_SCRIPT_BYTES:
+        raise ValueError(f"iş betiği {len(code) // 1024} KB; RAIF'in yükleme sınırı 1 MiB")
+    return code
