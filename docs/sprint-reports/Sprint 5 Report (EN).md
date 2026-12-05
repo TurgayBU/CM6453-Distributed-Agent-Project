@@ -112,6 +112,11 @@ In build 12 the model still reasoned in fix rounds ("Okay, let's see…") despit
 
 **Experiment: the whole page written by the model (`serbest_frontend.py`).** With project 13's backend and contract, `qwen2.5-coder:7b` was asked to write the complete page and to make it as beautiful as it could (design entirely its own decision). It took 204 s for 302 lines; the page passed the checks but used 7 of the 9 endpoints (members and enrollments could not be deleted), asked for linked records as typed-in numbers instead of choosing them by name, and looked plainer than the scaffold's page. The scaffold (design in code, the model writes only small functions) stays. The experiment also exposed a scaffold-side gap: the model had named a parameter `class` (`function renderClass(class)`), a JavaScript reserved word, so the script with the model's functions failed in the browser and the page silently fell back to its default view. The JavaScript syntax check needs Node.js, which the laptop does not have, so it was skipped. Reserved words used as names are now caught without Node.js and sent back to the model (#127).
 
+**A stronger page scaffold (#128).** Since the scaffold decides how every generated page looks and works, it was redesigned once for all builds: tabs to switch between the tables, each showing its record count; the form on the left (it stays in place while scrolling) with "Add …" / "Edit …" titles and a Cancel button (also Esc); a filter and a sort order (newest, oldest, A–Z) on every list; rows with an initials avatar, the title field first and linked records by name (a loan shows the book's title); counts of linked records ("2 loans" on a member); delete in two steps ("Confirm delete", no browser alert); success and error messages; empty required fields marked; light/dark theme switch; `/` jumps to the filter; reduced motion respected. The model still writes only the small render/form functions, and if they fail the page uses the scaffold's own row view. Checked in a real browser against a running backend (adding, editing, deleting, filtering, sorting, light, dark, phone width).
+
+![Loans tab](s5-iskelet-odunc.png)
+![Dark theme](s5-iskelet-koyu.png)
+
 ## What We Did to Fix the Failures
 
 Every fix came from a real run and has a test that reproduces it. Grouped by where the failure was.
