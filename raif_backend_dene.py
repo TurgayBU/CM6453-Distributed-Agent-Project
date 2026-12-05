@@ -133,12 +133,19 @@ def main(argv=None) -> int:
              f"- Süre: plan {plan_s:.0f} sn · backend işi {be_s:.0f} sn (DGX'te çalışma "
              f"{(out.get('raif') or {}).get('seconds', '?')} sn) · toplam {time.time() - t0:.0f} sn",
              f"- Model: {usage.get('calls', '?')} çağrı · {usage.get('output_tokens', '?')} token yazıldı · "
-             f"{usage.get('tokens_per_second', '?')} tok/sn · DGX işi {info.get('job')}",
+             f"{usage.get('tokens_per_second', '?')} tok/sn · sınırda kesilen cevap: "
+             f"{usage.get('cut_off', '?')} · DGX işi {info.get('job')}",
              "", "## Parçalar", "", "| # | Parça | Durum | Deneme | Satır |", "|---|---|---|---|---|"]
     lines += [f"| {p.get('no')} | {p.get('name')} | {p.get('status')} | {p.get('attempts', '')} | "
               f"{p.get('lines', '')} |" for p in parts]
     if out.get("attempt_errors"):
         lines += ["", "## Geri çevrilen denemeler", ""] + [f"- {e}" for e in out["attempt_errors"]]
+    calls = usage.get("per_call") or []
+    if calls:
+        lines += ["", "## Model çağrıları", "", "| # | Token | Bitiş | Cevabın başı |", "|---|---|---|---|"]
+        lines += [f"| {i} | {c.get('tokens')} | {c.get('done')} | "
+                  f"`{' '.join(str(c.get('head') or '').split())[:90].replace('|', '/').replace('`', '')}` |"
+                  for i, c in enumerate(calls, 1)]
     if out.get("known_issues"):
         lines += ["", "## Kalan sorunlar", ""] + [f"- {e}" for e in out["known_issues"]]
     report = "\n".join(lines) + "\n"

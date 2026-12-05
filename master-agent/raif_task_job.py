@@ -77,15 +77,26 @@ THINK_RE = re.compile(r"<think>.*?</think>\\s*", re.S)
 
 class DgxLLM:
     """Ajanların beklediği istemci: generate(prompt, json_mode, max_tokens) + usage().
-    qwen3 düşünmeyi 'think: false' ile her zaman kapatmıyor (iş 28); '/no_think' de eklenir
-    ve cevaptaki <think> bloğu atılır."""
+
+    qwen3 düşünmeyi 'think: false' ve '/no_think' ile kapatmıyor: kod yazarken önce uzun bir
+    akıl yürütme yazıp parça sınırında (1200 token) kesiliyordu, kod bloğu yarım kalıyordu
+    (deneme 20261205-094946: 15 çağrıda 17085 token, 46 satır kod). qwen3'te düşünme kapalıyken
+    şablonun yaptığı şey burada elle yapılır: istem ham (raw) ChatML olarak gönderilir ve cevap
+    boş bir düşünce bloğuyla başlatılır. Her çağrının bitme sebebi ve cevabın başı kaydedilir."""
 
     def __init__(self):
         self.model, self.calls = MODEL, []
+        self.qwen3 = MODEL.lower().startswith("qwen3:")
 
     def generate(self, prompt, json_mode=True, max_tokens=None):
-        payload = {{"model": MODEL, "prompt": prompt + "\\n/no_think", "stream": False, "think": False,
+        payload = {{"model": MODEL, "stream": False,
                    "options": {{"num_ctx": NUM_CTX, "num_predict": int(max_tokens or NUM_PREDICT)}}}}
+        if self.qwen3:
+            payload["raw"] = True
+            payload["prompt"] = ("<|im_start|>user\\n" + prompt + "<|im_end|>\\n"
+                                 "<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n")
+        else:
+            payload["prompt"] = prompt
         if json_mode:
             payload["format"] = "json"
         req = urllib.request.Request(OLLAMA + "/api/generate", data=json.dumps(payload).encode(),
@@ -94,24 +105,34 @@ class DgxLLM:
         with urllib.request.urlopen(req, timeout=900) as resp:
             data = json.load(resp)
         ns = 1e9
+        text = data.get("response") or ""
+        if "<think>" in text:   # yine de düşündüyse: düşünceyi at (kapanmamışsa ilk kod bloğuna kadar)
+            text = THINK_RE.sub("", text)
+            if "<think>" in text:
+                text = text[text.find("```"):] if "```" in text else ""
         self.calls.append({{"prompt_tokens": data.get("prompt_eval_count") or 0,
                            "output_tokens": data.get("eval_count") or 0,
                            "prompt_seconds": (data.get("prompt_eval_duration") or 0) / ns,
                            "output_seconds": (data.get("eval_duration") or 0) / ns,
-                           "seconds": time.time() - t0}})
+                           "seconds": time.time() - t0, "done_reason": data.get("done_reason"),
+                           "head": text[:160]}})
         print(f"  model çağrısı {{len(self.calls)}}: {{data.get('eval_count')}} token, "
-              f"{{time.time() - t0:.1f}} sn", flush=True)
-        return THINK_RE.sub("", data.get("response") or "").strip()
+              f"{{time.time() - t0:.1f}} sn, bitiş: {{data.get('done_reason')}}", flush=True)
+        return text.strip()
 
     def usage(self):
-        total = {{k: 0 for k in ("prompt_tokens", "output_tokens", "prompt_seconds", "output_seconds", "seconds")}}
+        keys = ("prompt_tokens", "output_tokens", "prompt_seconds", "output_seconds", "seconds")
+        total = {{k: 0 for k in keys}}
         for call in self.calls:
-            for k in total:
+            for k in keys:
                 total[k] += call[k]
         total = {{k: round(v, 1) if isinstance(v, float) else v for k, v in total.items()}}
         out_s = total["output_seconds"]
         return {{"calls": len(self.calls), **total,
-                "tokens_per_second": round(total["output_tokens"] / out_s, 1) if out_s else None}}
+                "tokens_per_second": round(total["output_tokens"] / out_s, 1) if out_s else None,
+                "cut_off": sum(1 for c in self.calls if c["done_reason"] == "length"),
+                "per_call": [{{"tokens": c["output_tokens"], "done": c["done_reason"], "head": c["head"]}}
+                             for c in self.calls]}}
 
 
 def write(result):
