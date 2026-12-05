@@ -46,7 +46,7 @@ def test_serbest_sayfa_yazilir_ve_olculur(tmp_path, monkeypatch):
     monkeypatch.setattr(llm_client, "OllamaClient", FakeClient)
     assert serbest_frontend.main([str(project)]) == 0
     assert "Not uygulaması" in prompts[0] and "- POST /api/notes" in prompts[0]
-    assert "Design it entirely as you think is best" in prompts[0]
+    assert "AS BEAUTIFUL AS YOU POSSIBLY CAN" in prompts[0]
     page = (project / "frontend_serbest" / "index.html").read_text(encoding="utf-8")
     assert page.startswith("<!DOCTYPE html>") and "```" not in page
     report = (project / "frontend_serbest" / "rapor.md").read_text(encoding="utf-8")
