@@ -124,10 +124,14 @@ try:
         # yazdı; iş 20 dakikada bitmedi. Ajanlardaki pencere (yeniden yükleme olmasın) + cevap sınırı.
         payload = {{"model": model, "stream": False,
                    "options": {{"temperature": 0.2, "num_ctx": 16384, "num_predict": 3000}}}}
-        if model.lower().startswith("qwen3:"):
+        # Kod sorusunda cevap ajanlardaki gibi kod bloğuyla başlatılır: qwen3 boş düşünce bloğuna
+        # rağmen önce düz metinle düşünüp sınıra takılıyordu (ölçüm 1: coding 17).
+        qwen3 = model.lower().startswith("qwen3:")
+        prefill = "```python\\n" if qwen3 and not json_mode and "```python" in prompt else ""
+        if qwen3:
             payload["raw"] = True
             payload["prompt"] = ("<|im_start|>user\\n" + prompt + "<|im_end|>\\n"
-                                 "<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n")
+                                 "<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n" + prefill)
         else:
             payload["prompt"] = prompt
             payload["think"] = False
@@ -151,7 +155,7 @@ try:
                     raise ev.requests.RequestException(str(exc))
             print(f"  Ollama hata verdi, {{wait}} sn sonra yeniden", flush=True)
             time.sleep(wait)
-        raw = data.get("response") or ""
+        raw = prefill + (data.get("response") or "")
         ev.HIDDEN_THINK_CHARS[0] += sum(len(m) for m in THINK_RE.findall(raw))
         print(f"  çağrı: {{data.get('eval_count')}} token, {{time.time() - start:.0f}} sn, "
               f"bitiş: {{data.get('done_reason')}}", flush=True)
@@ -162,11 +166,23 @@ try:
         return text, time.time() - start, tps
 
     ev.ask = ask
+    # Kodlama puanı neden kırıldı (yasaklı kullanım, çalışmayan kod, ...) sonuçla birlikte döner
+    detail = []
+    _checks = ev.run_checks
+
+    def run_checks(code, task, timeout=20):
+        passed, total, note = _checks(code, task, timeout)
+        detail.append({{"task": task.get("name"), "passed": passed, "total": total, "note": note,
+                       "code": code[:3000]}})
+        return passed, total, note
+    ev.run_checks = run_checks
     sys.argv = ["model_eval_zor.py", MODEL, "--no-think"]
     ev.main()
     rows = json.loads(ev.OUT_FILE.read_text(encoding="utf-8"))
     row = [r for r in rows if r.get("model") == MODEL + " (no-think)"][-1]
-    result = {{"status": "done", "row": row, "seconds": round(time.time() - started, 1)}}
+    answers = {{f.stem: f.read_text(encoding="utf-8")[:6000] for f in sorted(ev.DEBUG_DIR.glob("*.txt"))}}
+    result = {{"status": "done", "row": row, "seconds": round(time.time() - started, 1),
+              "coding_detail": detail, "answers": answers}}
 except BaseException:  # noqa: BLE001  sys.exit dahil: sonuç dosyası her durumda yazılır
     result = {{"status": "failed", "error": traceback.format_exc()[-1500:]}}
     print(result["error"], flush=True)
@@ -192,6 +208,20 @@ def merge(row: dict, path: Path = RESULTS) -> list:
     return rows
 
 
+DETAIL_DIR = ROOT / "model_eval" / "dgx_olcum"
+
+
+def save_detail(model: str, result: dict, folder: Path = DETAIL_DIR) -> Path:
+    """Modelin cevapları ve kodlama kontrol notları: puan neden düştü, buradan bakılır."""
+    out = folder / "".join(ch if ch.isalnum() else "_" for ch in model)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, text in (result.get("answers") or {}).items():
+        (out / f"{name}.txt").write_text(text, encoding="utf-8")
+    (out / "kodlama_kontrolleri.json").write_text(
+        json.dumps(result.get("coding_detail") or [], ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
 def measure(model: str, conf: dict, say=print, run_job=None) -> dict:
     stem = "cm_olc_" + "".join(ch if ch.isalnum() else "_" for ch in model) + time.strftime("_%H%M%S")
     run_job = run_job or raif_client.run_job
@@ -202,6 +232,7 @@ def measure(model: str, conf: dict, say=print, run_job=None) -> dict:
     if result.get("status") != "done":
         raise RuntimeError("ölçüm DGX'te başarısız: " + str(result.get("error"))[-600:])
     merge(result["row"])
+    save_detail(model, result)
     return result["row"]
 
 
@@ -220,6 +251,9 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001
         print("Ölçüm yapılamadı:", exc)
         return 1
+    for d in json.loads((DETAIL_DIR / "".join(ch if ch.isalnum() else "_" for ch in model)
+                         / "kodlama_kontrolleri.json").read_text(encoding="utf-8")):
+        print(f"  coding:{d['task']}: {d['passed']}/{d['total']}" + (f" -> {d['note']}" if d["note"] else ""))
     print(f"\n{row['model']}: coding {row['coding']} · reasoning {row['reasoning']} · context {row['context']}"
           f" · {row.get('token_per_sn')} tok/sn")
     print(f"Yazıldı: {RESULTS.relative_to(ROOT)} (Master'ı yeniden başlatınca kartlarda görünür)")

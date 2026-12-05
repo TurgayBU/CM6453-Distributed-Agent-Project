@@ -70,5 +70,12 @@ def test_olcumde_cevap_sinirli_ve_pencere_ajanlarla_ayni(tmp_path):
     finally:
         fake.server.shutdown()
     opts = [r["options"] for r in fake.requests]
+    # kod sorularında cevap ```python ile başlatılır (ajanlardaki gibi), JSON sorularında başlatılmaz
+    assert fake.fences.count("```python\n") == 6 and all(f in ("", "```python\n") for f in fake.fences)
     assert opts and all(o["num_predict"] == 3000 and o["num_ctx"] == 16384 for o in opts)
     assert "çağrı:" in proc.stdout and "zaman aşımı" not in proc.stdout
+    result = json.loads((out / "cm_olc_s.json").read_text(encoding="utf-8"))
+    assert len(result["coding_detail"]) == 6 and all("note" in d and "code" in d for d in result["coding_detail"])
+    assert any(k.startswith("qwen3") and "coding" in k for k in result["answers"])
+    folder = raif_olc.save_detail("qwen3:30b-a3b", result, tmp_path / "d")
+    assert (folder / "kodlama_kontrolleri.json").exists() and len(list(folder.glob("*.txt"))) >= 6
