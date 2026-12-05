@@ -37,7 +37,7 @@ The dashboard reads the scores from `agents.db` and `start.py` refreshes them at
 
 A model with no measurement is not an error: its name is stored and the card says the scores were not measured.
 
-## Results (Oct 10–11, 2026; qwen3.5:9b-q8_0 on Dec 3, 2026)
+## Results (Oct 10–11, 2026; qwen3.5:9b-q8_0 on Dec 3, 2026; qwen3:30b-a3b on the DGX on Dec 5, 2026)
 
 | Model | Coding | Reasoning | Context |
 | --- | --- | --- | --- |
@@ -46,6 +46,9 @@ A model with no measurement is not an error: its name is stored and the card say
 | qwen2.5:7b | 72 | 77 | 73 |
 | qwen3.5:4b (thinking off) | 57 | 83 | 80 |
 | qwen3.5:9b-q8_0 (thinking off) | 67 | 90 | 93 |
+| qwen3:30b-a3b (thinking off, RAIF DGX) | 79 | 80 | 80 |
 | llama3.2:3b | 57 | 77 | 60 |
 
 Speeds were measured on a fanless laptop during a long session; compare them relative to each other only.
+
+`qwen3:30b-a3b` runs on the university's DGX Spark (shared Ollama) and is measured there with `python3 master-agent/raif_olc.py` (a GPU job; ~90 tokens/s). As in the agents, thinking is switched off with Qwen3's chat format and an empty thinking block, and code answers start with a code fence; without the fence the model reasoned in plain text and coding scored 17. The answers and the per-task check notes are saved in `model_eval/dgx_olcum/`.
