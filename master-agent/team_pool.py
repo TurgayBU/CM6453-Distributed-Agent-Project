@@ -103,10 +103,11 @@ class TeamPool:
         return self._clock() - m["last_seen"] <= self.offline_after
 
     def touch(self, name: str, model: str, ip: Optional[str] = None,
-              platform: Optional[str] = None, kinds: Optional[list] = None) -> dict:
+              platform: Optional[str] = None, kinds: Optional[list] = None,
+              prefer: Optional[list] = None) -> dict:
         """Bilgisayar sordukça çağrılır: kaydeder ya da bilgilerini tazeler.
-        kinds: yalnızca bu görev türlerini alan üye (ör. RAIF DGX: ["backend"]); bu türlerde
-        boştaysa öncelik onundur."""
+        kinds: yalnızca bu görev türlerini alan üye (ör. RAIF DGX). prefer: bu türlerde boştaysa
+        öncelik onundur (verilmezse kinds'in hepsi); diğer türleri diğerleriyle eşit şartta alır."""
         name = clean_name(name)
         if not name:
             raise ValueError("Cihaz adı boş olamaz")
@@ -122,7 +123,8 @@ class TeamPool:
                 m = self.members[name] = {"name": name, "outbox": [], "running": None,
                                           "done": 0, "failed": 0, "joined_at": self._clock()}
             m.update(model=str(model), ip=ip, platform=platform, last_seen=self._clock(),
-                     skills=self.skills_for(model), kinds=sorted(set(kinds)) if kinds else None)
+                     skills=self.skills_for(model), kinds=sorted(set(kinds)) if kinds else None,
+                     prefer=sorted(set(prefer or kinds)) if (prefer or kinds) else None)
         if new:
             self._event("system", f"Ekibe katıldı: {name} ({model}{', ' + ip if ip else ''})",
                         agent=MEMBER_PREFIX + name)
@@ -227,10 +229,19 @@ class TeamPool:
         if not idle:
             return None
         weights, kind = payload.get("weights"), self._kind(payload)
-        # bu türe özel üye (RAIF DGX: backend) boştaysa görev onundur: bilgisayarlar serin kalsın
-        special = [m for m in idle if m.get("kinds") and kind in m["kinds"]]
+        # bu türe öncelikli üye (RAIF DGX: backend) boştaysa görev onundur: bilgisayarlar serin kalsın
+        special = [m for m in idle if m.get("prefer") and kind in m["prefer"]]
         if special:
             idle = special
+        else:
+            # öncelikli üye, sırada kendi türünden bekleyen görev varken başka türü almaz
+            # (yapım 16: DGX backend'i bitirip boşta kaldı; artık frontend/testing de alır ama
+            # backend sıradayken onu frontend'e kaptırmamalı)
+            idle = [m for m in idle if not (m.get("prefer") and any(
+                t is not payload and self._kind(t) in m["prefer"] and self.accepts(m, t)
+                for t in self.waiting))]
+            if not idle:
+                return None
         scored = [(self._score(m["skills"], weights), m) for m in idle]
         best = max(score for score, _ in scored)
         close = [(score, m) for score, m in scored if score >= best - SCORE_TOLERANCE]
@@ -398,6 +409,7 @@ class TeamPool:
                     "name": m["name"], "agent_name": MEMBER_PREFIX + m["name"],
                     "model": m["model"], "ip": m["ip"], "platform": m["platform"],
                     "kinds": m.get("kinds"),
+                    "prefer": m.get("prefer"),
                     "status": ("busy" if (running or m["outbox"]) else "online") if active else "offline",
                     "current_task": ({"task_id": running.get("task_id"), "title": running.get("title"),
                                       "category": running.get("task_type") or running.get("category")}

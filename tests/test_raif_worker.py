@@ -80,7 +80,7 @@ class StubControl:
         self.events = Events()
         self.results, self.given_back, self.left = [], [], []
 
-    def pool_next(self, name, model, ip=None, platform=None, busy=None, kinds=None):
+    def pool_next(self, name, model, ip=None, platform=None, busy=None, kinds=None, prefer=None):
         m = self.pool.touch(name, model, ip=ip, platform=platform, kinds=kinds)
         payload, _ = self.pool.next_for(m["name"], busy=busy)
         return {"team_mode": True, "task": payload}
@@ -189,7 +189,7 @@ def test_ekip_modunda_raif_uyesi_acilir_sahte_yapimda_isleri_bilgisayar_yapar(ma
     monkeypatch.setattr(raif_worker, "POLL_SECONDS", 0.1)
     center.sync_raif_member()
     w = center.raif_worker
-    assert w is not None and w.kinds == ["backend"]
+    assert w is not None and w.kinds == ["backend", "frontend", "testing", "database"] and w.prefer == ["backend"]
     w.poll_seconds = 0.1
     pc = worker(url, "turgay", "qwen2.5-coder:7b")
     pc.start()
@@ -205,7 +205,7 @@ def test_ekip_modunda_raif_uyesi_acilir_sahte_yapimda_isleri_bilgisayar_yapar(ma
             return rows and all(s == "done" for (s,) in rows)
         assert wait_for(all_done, 30)
         members = {m["name"]: m for m in center.pool.snapshot()["members"]}
-        assert members["raif-dgx"]["done"] == 0 and members["raif-dgx"]["kinds"] == ["backend"]
+        assert members["raif-dgx"]["done"] == 0 and members["raif-dgx"]["prefer"] == ["backend"]
         assert members["raif-dgx"]["platform"] == "RAIF DGX Spark"
     finally:
         pc.stop()
@@ -224,3 +224,26 @@ def test_planli_yapimda_frontend_backendi_beklemez():
     assert deps["frontend"] == ["database"] and deps["backend"] == ["database"]
     assert deps["testing"] == ["backend"] and set(deps["integration"]) >= {"frontend", "backend"}
     assert CATEGORY_DEPENDENCIES["frontend"] == ["backend"]
+
+
+def test_dgx_backend_onceligini_korur_bosta_kalinca_diger_isleri_de_alir():
+    """Yapım 16: DGX backend'i bitirip boşta kaldı, testing'i Mac yaptı. Artık DGX boştaysa
+    frontend/testing de alır; ama sırada backend varken onu başka türe kaptırmaz."""
+    import team_pool
+    pool = team_pool.TeamPool(model_scores={"qwen3:30b-a3b": {"coding": 90, "reasoning": 90, "context": 90},
+                                            "qwen2.5-coder:7b": {"coding": 79, "reasoning": 73, "context": 73}})
+    pool.touch("raif-dgx", "qwen3:30b-a3b", kinds=["backend", "frontend", "testing"], prefer=["backend"])
+    pool.touch("mac", "qwen2.5-coder:7b")
+
+    def task(tid, cat):
+        return {"task_id": tid, "category": cat, "title": cat, "context": {}}
+    # backend sırada beklerken DGX frontend'i almaz (Mac alır); backend DGX'e gider
+    pool.waiting.append(task("be", "backend"))
+    assert pool.pick(task("fe", "frontend")) == "mac"
+    pool.waiting.clear()
+    assert pool.pick(task("be", "backend")) == "raif-dgx"
+    # sırada backend yokken DGX (daha iyi model) testing'i alır
+    assert pool.pick(task("te", "testing")) == "raif-dgx"
+    # yalnızca kinds verilmiş eski ayar: hepsi öncelikli sayılır
+    pool.touch("raif-dgx", "qwen3:30b-a3b", kinds=["backend"])
+    assert pool.members["raif-dgx"]["prefer"] == ["backend"]

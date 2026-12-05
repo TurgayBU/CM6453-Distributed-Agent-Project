@@ -45,6 +45,8 @@ class RaifWorker:
         self.control = control
         self.conf = conf
         self.kinds = [k for k in conf.get("tasks") or [] if k in raif_task_job.ROLE_FILES]
+        # öncelikli türler (backend): boştaysa bunlar hep DGX'e; diğerlerini boşta kalmasın diye alır
+        self.prefer = [k for k in conf.get("priority_tasks", ["backend"]) or [] if k in self.kinds]
         self.model = conf["model"]
         self.agent_name = "ekip/" + NAME
         self._run_job = run_job or raif_client.run_job
@@ -104,7 +106,8 @@ class RaifWorker:
                 return None
             self.available, self.error = True, None
         busy = self.current is not None
-        resp = self.control.pool_next(NAME, self.model, platform=PLATFORM, busy=busy, kinds=self.kinds)
+        resp = self.control.pool_next(NAME, self.model, platform=PLATFORM, busy=busy, kinds=self.kinds,
+                                         prefer=self.prefer or None)
         task = resp.get("task") if resp.get("team_mode") else None
         if task and not busy:
             self.current = task
@@ -171,5 +174,5 @@ class RaifWorker:
             self.current = None
 
     def status(self) -> dict:
-        return {"name": NAME, "model": self.model, "kinds": self.kinds, "available": self.available,
+        return {"name": NAME, "model": self.model, "kinds": self.kinds, "prefer": self.prefer, "available": self.available,
                 "error": self.error, "current": (self.current or {}).get("title")}

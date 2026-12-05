@@ -33,8 +33,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SETTINGS_FILE = ROOT / "shared" / "raif_local.json"
 DEFAULTS = {"url": "https://raif.beykoz.edu.tr", "model": "qwen3:30b-a3b", "timeout_min": 10,
             "poll_sn": 5, "enabled": True, "num_ctx": 16384, "num_predict": 8000,
-            # ekip modunda DGX'in üstlendiği görevler ([] = yalnızca plan) ve bir görevin süre sınırı
-            "tasks": ["backend"], "task_timeout_min": 20}
+            # ekip modunda DGX'in üstlendiği görevler ([] = yalnızca plan); priority_tasks boştaysa hep
+            # DGX'e gider, diğerlerini DGX boşta kalmasın diye bilgisayarlarla eşit şartta alır
+            "tasks": ["backend", "frontend", "testing", "database"], "priority_tasks": ["backend"],
+            "task_timeout_min": 20}
 FINISHED = {"completed", "failed", "error", "cancelled", "canceled", "stopped", "succeeded",
             "success", "finished", "killed", "timeout"}
 
