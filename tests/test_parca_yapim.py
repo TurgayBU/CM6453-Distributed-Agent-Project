@@ -1911,3 +1911,16 @@ def test_iskelet_erken_cevapta_bile_govdeyi_okur_baglanti_sifirlanmaz(tmp_path):
     finally:
         proc.terminate()
         proc.wait(5)
+
+
+def test_metin_ornekleri_sinirda_kirpilir_ve_alan_adina_uyar():
+    """Yapım 16: time TEXT(5) için "Test " gönderildi, backend kırptı, test_E9_creates düştü."""
+    import testing_scaffold as ts
+    for field, ok in ((("time", 5), lambda v: len(v) == 5 and v[2] == ":"),
+                      (("phone", 20), lambda v: v.isdigit()),
+                      (("email", 50), lambda v: "@" in v),
+                      (("title", 5), lambda v: v == v.strip() and len(v) <= 5)):
+        expr = ts.text_sample({"name": field[0], "max_length": field[1]})
+        for n in (1, 7, 123):
+            v = eval(expr, {"n": n})
+            assert ok(v), (field, v)

@@ -269,6 +269,23 @@ def tests_by_part(contract: dict) -> dict:
     return out
 
 
+def text_sample(field: dict) -> str:
+    """Bir TEXT alanı için geçerli örnek değerin Python ifadesi (n: sayaç). Yapım 16: 5 harfle sınırlı
+    `time` alanına "Test time 1 çğ"[:5] = "Test " gitti; backend sondaki boşluğu kırptı, test düştü.
+    Değer sınırda kesilir ve kırpılır; saat/telefon/e-posta gibi alanlara o biçimde değer verilir."""
+    name = field["name"].lower()
+    limit = int(field.get("max_length") or 200)
+    if "time" in name or "hour" in name or "saat" in name:
+        sample = 'f"{8 + n % 12:02d}:{n % 60:02d}"'
+    elif "phone" in name or "telefon" in name or "tel" == name:
+        sample = 'f"555{n:07d}"'
+    elif "mail" in name:
+        sample = 'f"test{n}@example.com"'
+    else:
+        sample = f'f"Test {field["name"].replace("_", " ")} {{n}} çğ"'
+    return f"{sample}[:{limit}].strip()"
+
+
 def helper_lines(contract: dict) -> list:
     """Her tablo için valid_<tekil>(**alanlar) (geçerli bir gövde; bağlı kayıtları oluşturur) ve
     create_<tekil>(**alanlar) (POST eder, 201'i denetler, oluşan kaydı döndürür)."""
@@ -289,8 +306,7 @@ def helper_lines(contract: dict) -> list:
                 lines.append(f'            body["{f["name"]}"] = {value}')
                 continue
             if f["type"] == "TEXT":
-                limit = int(f.get("max_length") or 200)
-                value = f'f"Test {f["name"].replace("_", " ")} {{n}} çğ"[:{limit}]'
+                value = text_sample(f)
             else:
                 value = SAMPLE.get(f["type"], '"x"')
             lines.append(f'        body["{f["name"]}"] = {value}')

@@ -469,12 +469,12 @@ class ControlCenter:
 
     def pool_next(self, name: str, model: str, ip: Optional[str] = None,
                   platform: Optional[str] = None, busy: Optional[bool] = None,
-                  kinds: Optional[list] = None) -> dict:
+                  kinds: Optional[list] = None, prefer: Optional[list] = None) -> dict:
         """Katılan bilgisayar soruyor: 'bana iş var mı?'. Aynı zamanda varlık sinyalidir."""
         if self.network != "team":
             return {"team_mode": False, "task": None,
                     "message": "Master ekip modunda değil; panelde sağ üstten 'Ekip' seçilmeli."}
-        member = self.pool.touch(name, model, ip=ip, platform=platform, kinds=kinds)
+        member = self.pool.touch(name, model, ip=ip, platform=platform, kinds=kinds, prefer=prefer)
         payload, from_queue = self.pool.next_for(member["name"], busy=busy)
         if payload is not None and from_queue:
             self.events.add("assign", f"TASK_ASSIGN → {MEMBER_PREFIX}{member['name']}: "

@@ -30,6 +30,27 @@ ROLE_FILES = {
         "worker-agents/testing-agent/testing_scaffold.py",
         "worker-agents/testing-agent/unittest_report.py",
     ],
+    "frontend": [
+        "worker-agents/common/plan_parts.py",
+        "worker-agents/common/codegen.py",
+        "worker-agents/frontend-agent/role.py",
+        "worker-agents/frontend-agent/frontend_scaffold.py",
+    ],
+    # testing, backend'in canlı kontrolünü (smoke_test) backend rolünden alır
+    "testing": [
+        "worker-agents/common/plan_parts.py",
+        "worker-agents/common/codegen.py",
+        "worker-agents/backend-agent/role.py",
+        "worker-agents/backend-agent/scaffold.py",
+        "worker-agents/testing-agent/role.py",
+        "worker-agents/testing-agent/testing_scaffold.py",
+        "worker-agents/testing-agent/unittest_report.py",
+    ],
+    "database": [
+        "worker-agents/common/plan_parts.py",
+        "worker-agents/common/codegen.py",
+        "worker-agents/database-agent/role.py",
+    ],
 }
 MAX_SCRIPT_BYTES = 1024 * 1024   # RAIF'in dosya yükleme sınırı (1 MiB)
 
@@ -91,12 +112,16 @@ class DgxLLM:
         # Kod isteğinde cevap kod bloğuyla başlatılır: model düşünmeye başlayamaz. Yapım 12'de
         # boş düşünce bloğuna rağmen düzeltme turlarında "Okay, let's see..." diye düşündü,
         # üç cevap 1200 token sınırında kesildi ve 5. parça eksik kaldı.
-        self.code_lang = {{"backend": "python"}}.get(CATEGORY)
+        # Dil, istemin istediği bloktan alınır ("Reply with exactly one ```javascript ...").
+        self.code_lang = {{"backend": "python", "testing": "python", "frontend": "html",
+                          "database": "sql"}}.get(CATEGORY)
 
     def generate(self, prompt, json_mode=True, max_tokens=None):
         payload = {{"model": MODEL, "stream": False,
                    "options": {{"num_ctx": NUM_CTX, "num_predict": int(max_tokens or NUM_PREDICT)}}}}
-        prefill = "```" + self.code_lang + "\\n" if self.qwen3 and self.code_lang and not json_mode else ""
+        asked = re.findall(r"exactly one ```(\\w+)", prompt)
+        lang = asked[-1] if asked else self.code_lang
+        prefill = "```" + lang + "\\n" if self.qwen3 and lang and not json_mode else ""
         if self.qwen3:
             payload["raw"] = True
             payload["prompt"] = ("<|im_start|>user\\n" + prompt + "<|im_end|>\\n"

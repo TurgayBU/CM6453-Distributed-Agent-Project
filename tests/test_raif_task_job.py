@@ -22,7 +22,7 @@ import test_parca_yapim as parca  # noqa: E402
 
 class FakeOllama:
     def __init__(self, llm, think=False):
-        self.llm, self.requests, self.think = llm, [], think
+        self.llm, self.requests, self.think, self.fences = llm, [], think, []
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -36,11 +36,14 @@ class FakeOllama:
                 head, tail = "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
                 prompt = body["prompt"]
                 json_mode = body.get("format") == "json"
-                fence = "" if json_mode else "```python\n"   # kod isteğinde cevap kod bloğuyla başlatılır
-                assert body.get("raw") is True and prompt.startswith(head) and prompt.endswith(tail + fence)
-                text = fake.llm.generate(prompt[len(head):-len(tail + fence)], json_mode)
+                # kod isteğinde cevap, istemin istediği dilde bir kod bloğuyla başlatılır
+                assert body.get("raw") is True and prompt.startswith(head) and tail in prompt
+                inner, fence = prompt[len(head):].rsplit(tail, 1)
+                assert not (json_mode and fence) and (not fence or fence.startswith("```"))
+                fake.fences.append(fence)
+                text = fake.llm.generate(inner, json_mode)
                 if fence:   # model, başlatılmış kod bloğunun devamını yazar
-                    text = text.split("```python\n", 1)[-1]
+                    text = text.split("```", 1)[-1].split("\n", 1)[-1] if "```" in text else text
                 if fake.think and not fence:   # model yine de düşünürse (kapanmamış <think>)
                     text = "<think>Let me plan the function first. " * 5 + "\n" + text
                 data = json.dumps({"response": text, "eval_count": 120, "done_reason": "stop",
@@ -114,7 +117,50 @@ def test_dgx_isinde_hata_sonuc_dosyasina_yazilir(tmp_path):
 def test_bilinmeyen_gorev_turu_reddedilir():
     import pytest
     with pytest.raises(ValueError):
-        raif_task_job.build("frontend", {}, {}, "m", "s")
+        raif_task_job.build("integration", {}, {}, "m", "s")
+
+
+def _run_role(tmp_path, category, ctx, llm, stem):
+    task = {"task_id": stem, "category": category, "title": category, "description": "", "weights": {}}
+    fake = FakeOllama(llm)
+    try:
+        code = raif_task_job.build(category, task, ctx, "qwen3:30b-a3b", stem)
+        assert len(code.encode()) < raif_task_job.MAX_SCRIPT_BYTES
+        proc, out = run_job(code, tmp_path, fake.url)
+    finally:
+        fake.server.shutdown()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = json.loads((out / (stem + ".json")).read_text(encoding="utf-8"))
+    assert result["status"] == "done", result.get("raif_error") or result
+    return result, fake
+
+
+def test_frontend_gorevi_de_dgx_isinde_calisir(tmp_path):
+    """Yapım 16: DGX backend'i bitirince boşta kaldı. Artık frontend, testing ve database de
+    DGX'te çalışabilir; kod bloğu istemin istediği dille (javascript) başlatılır."""
+    plan, ctx = parca.notes_app_and_plan()
+    result, fake = _run_role(tmp_path, "frontend", ctx, parca.JsLLM(), "cm_task_fe")
+    page = result["files"]["frontend/index.html"]
+    assert "function renderNote(" in page and "function readNoteForm(" in page
+    assert fake.fences and all(f == "```javascript\n" for f in fake.fences)
+
+
+def test_testing_gorevi_de_dgx_isinde_calisir(tmp_path):
+    plan, ctx = parca.notes_app_and_plan()
+    result, fake = _run_role(tmp_path, "testing", ctx, parca.MethodLLM(), "cm_task_te")
+    assert result["failed"] == 0 and result["passed"] >= 10, result
+    assert all(f in ("", "```python\n") for f in fake.fences)
+
+
+def test_database_gorevi_de_dgx_isinde_calisir(tmp_path):
+    plan = parca.notes_plan()
+    ctx = {"requirement": "x", "build_mode": "parca", "plan": plan, "files": {}}
+    class SchemaLLM:   # model sözleşmedeki şemayı yazar
+        def generate(self, prompt, json_mode=True):
+            return "```sql\n" + plan["contract"]["schema_sql"] + "\n```"
+    result, fake = _run_role(tmp_path, "database", ctx, SchemaLLM(), "cm_task_db")
+    assert all(f in ("", "```sql\n") for f in fake.fences)
+    assert "CREATE TABLE" in result["files"]["database/schema.sql"]
 
 
 def test_raif_uyesi_uctan_uca_sahte_raif_sunucusunda(tmp_path):
