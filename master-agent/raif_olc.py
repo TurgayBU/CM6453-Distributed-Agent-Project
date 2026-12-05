@@ -120,8 +120,10 @@ try:
 
     def ask(model, prompt, json_mode=False):
         """Ölçümün ask'ı; qwen3'te düşünme ajanlardaki gibi kapalı (ham ChatML + boş düşünce)."""
+        # İş 48: num_ctx 4096 ve cevap sınırı yokken uzun istemde Ollama bağlamı kaydırıp durmadan
+        # yazdı; iş 20 dakikada bitmedi. Ajanlardaki pencere (yeniden yükleme olmasın) + cevap sınırı.
         payload = {{"model": model, "stream": False,
-                   "options": {{"temperature": 0.2, "num_ctx": 4096}}}}
+                   "options": {{"temperature": 0.2, "num_ctx": 16384, "num_predict": 3000}}}}
         if model.lower().startswith("qwen3:"):
             payload["raw"] = True
             payload["prompt"] = ("<|im_start|>user\\n" + prompt + "<|im_end|>\\n"
@@ -136,19 +138,23 @@ try:
         start = time.time()
         for wait in (10, 20, None):   # ortak Ollama geçici olarak 500 dönebiliyor
             try:
-                with urllib.request.urlopen(req, timeout=600) as r:
+                with urllib.request.urlopen(req, timeout=300) as r:
                     data = json.load(r)
                 break
             except urllib.error.HTTPError as exc:
                 if exc.code < 500 or wait is None:
                     raise ev.requests.HTTPError(f"{{exc.code}}: {{exc.reason}}")
+            except TimeoutError as exc:   # zaman aşımı yeniden denenmez: soru sıfır puan alır
+                raise ev.requests.RequestException("zaman aşımı: " + str(exc))
             except (urllib.error.URLError, OSError) as exc:
-                if wait is None:
+                if wait is None or "timed out" in str(exc):
                     raise ev.requests.RequestException(str(exc))
             print(f"  Ollama hata verdi, {{wait}} sn sonra yeniden", flush=True)
             time.sleep(wait)
         raw = data.get("response") or ""
         ev.HIDDEN_THINK_CHARS[0] += sum(len(m) for m in THINK_RE.findall(raw))
+        print(f"  çağrı: {{data.get('eval_count')}} token, {{time.time() - start:.0f}} sn, "
+              f"bitiş: {{data.get('done_reason')}}", flush=True)
         text = THINK_RE.sub("", raw).strip()
         tps = None
         if data.get("eval_count") and data.get("eval_duration"):
