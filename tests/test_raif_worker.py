@@ -263,3 +263,4 @@ def test_bir_turu_hic_yapmamis_uye_o_turde_bir_kez_denenir():
     assert pool.pick(task) == "raif-dgx"
     pool.members["raif-dgx"]["times"]["testing"] = [90.0]   # artık ölçüldü: hızlı olan seçilir
     assert pool.pick(task) == "mac"
+

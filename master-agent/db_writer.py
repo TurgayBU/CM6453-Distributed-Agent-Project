@@ -343,7 +343,7 @@ def dependency_context(conn, task_row_id):
 def ready_tasks(conn, requirement_id=None):
     """S3-07: Bekleyen (pending) ve bağımlı olduğu bütün görevleri 'done' olan görevler.
     Döndürür: [{"task_row_id", "task_id", "category", "routing_id", "agent_name", "payload"}]
-    (tasks.id sırasıyla). payload["context"] = dependency_context(...)."""
+    (backend önce, sonra tasks.id sırasıyla). payload["context"] = dependency_context(...)."""
     sql = """SELECT t.id, t.task_id, t.category, tr.id, a.agent_name, tr.payload
              FROM tasks t
              JOIN task_routing tr ON tr.task_id = t.id
@@ -357,7 +357,10 @@ def ready_tasks(conn, requirement_id=None):
     if requirement_id is not None:
         sql += " AND t.requirement_id = ?"
         params = (requirement_id,)
-    sql += " ORDER BY t.id"
+    # Aynı anda hazır olanlarda backend önce: en uzun iş önce başlar ve DGX (backend öncelikli) onu alır.
+    # Kütüphane (proje 20): frontend (id 90) backend'den (91) önce dağıtıldı, DGX frontend'i aldı,
+    # backend Mac'teki 7B'ye kaldı ve kurallı ödünç parçasını yazamadı.
+    sql += " ORDER BY CASE t.category WHEN 'backend' THEN 0 ELSE 1 END, t.id"
     items = []
     for r in conn.execute(sql, params).fetchall():
         payload = json.loads(r[5])
