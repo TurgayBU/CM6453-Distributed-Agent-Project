@@ -478,6 +478,27 @@ def _salvage(raw, data: dict) -> dict:
     return {**data, "entities": ents, "operations": ops, "rules": data.get("rules") or rules}
 
 
+def undefined_entities(raw, requirement: str = "") -> list:
+    """İstenen işlemlerde ya da kurallarda geçip "entities"te tanımlanmayan tablolar. Kütüphane
+    (iş 60): model dört tablonun işlemlerini ve kurallarını yazdı, entities'e yalnızca books'u koydu;
+    tanımsız tabloların işlemleri atıldı ve uygulama tek tablo çıktı."""
+    data = _json(raw)
+    if not isinstance(data, dict):
+        return []
+    defined = {ident(e.get("name")) for e in data.get("entities") or [] if isinstance(e, dict)}
+    used = set()
+    for op in data.get("operations") or []:
+        if isinstance(op, dict) and (not requirement or requested(
+                requirement, str(op.get("action") or "").lower().strip(), str(op.get("source") or ""))):
+            used.add(ident(op.get("entity")))
+    for rule in data.get("rules") or []:
+        if isinstance(rule, dict) and (not requirement or restriction_quote(rule.get("source"), requirement)):
+            used.add(ident(rule.get("entity")))
+    text = tr_lower(requirement) if requirement else ""
+    # gereksinimde adı geçmeyen tablo uydurmadır; parse_analysis zaten atar, yeniden istenmez
+    return sorted(u for u in used - defined if u and (not text or u[:max(4, len(u) - 3)] in text))
+
+
 def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
     data = _json(raw)
     if not data:
@@ -717,16 +738,29 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None],
             planner.update(where="raif", **{k: v for k, v in raif.items() if k != "tried"})
         elif raif.get("tried"):
             planner["raif_error"] = raif.get("error") or "DGX'ten analiz alınamadı"
+    feedback, partial = "", None
     for _ in range(TRIES):
         try:
-            raw = ready or _ask(llm, analysis_prompt(requirement))
+            raw = ready or _ask(llm, analysis_prompt(requirement) + feedback)
             ready = None   # yalnızca ilk denemede; geçmezse model yeniden dener
             raws.append(str(raw)[:6000])
             analysis = parse_analysis(raw, requirement)
+            missing = undefined_entities(raw, requirement)
+            if analysis and missing:
+                # tanımsız tablo: işlemleri ve kuralları sessizce atılmaz, cevap yeniden istenir
+                say(f"Plan analizi eksik: {', '.join(missing)} işlemlerde/kurallarda var ama tablo olarak "
+                    "tanımlanmamış; yeniden isteniyor")
+                feedback = ("\n\nYour previous answer:\n" + str(raw)[:6000] + "\n\nIt is incomplete: "
+                            + ", ".join(missing) + " are used in \"operations\" or \"rules\" but are not defined "
+                            "in \"entities\". Reply again with the complete JSON: every table in \"entities\" "
+                            "with all of its fields from the requirement.")
+                partial, analysis = analysis, None
         except Exception:  # noqa: BLE001
             analysis = None
         if analysis:
             break
+    if not analysis:
+        analysis = partial   # yine eksikse elde olanla sürer (hiç plan yoksa da None)
     if not analysis:
         return None
     # Başka tablonun bağlandığı tabloya kayıt eklenebilmeli: ödünç (loans.book_id) için kitap
@@ -761,9 +795,12 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None],
         return plan
 
     plan = build(analysis)
-    # 4. gözden geçirme (detaydan önce: eklenecek parça varsa o da detaylandırılsın)
+    # 4. gözden geçirme (detaydan önce: eklenecek parça varsa o da detaylandırılsın).
+    # Analiz DGX'ten geldiyse atlanır: bu adım Master'ın yerel modelini (qwen3.5:9b, ~10 GB) yüklüyordu;
+    # ekip üyesinin 7B modeli de bellekteyken 16 GB'lık Mac takasa girip dondu (5 Ara, kütüphane yapımı).
+    skip_review = planner.get("where") == "raif"
     try:
-        review = _json(_ask(llm, review_prompt(requirement, plan))) or {}
+        review = {} if skip_review else (_json(_ask(llm, review_prompt(requirement, plan))) or {})
     except Exception:  # noqa: BLE001
         review = {}
     added = []
@@ -781,7 +818,8 @@ def plan_from_analysis(llm, requirement: str, say: Callable[[str], None],
     if added:
         plan = build(analysis)
     say(f"Plan 2/4 parçalar: {len(plan['parts'])} — " + ", ".join(p["name"] for p in plan["parts"]))
-    say("Plan 3/4 gözden geçirme: " + (f"eksik bulundu, eklendi: {', '.join(added)}" if added
+    say("Plan 3/4 gözden geçirme: " + ("DGX analizi kullanıldı, yerel model yüklenmedi" if skip_review else
+                                       f"eksik bulundu, eklendi: {', '.join(added)}" if added
                                        else "eksik işlem yok"))
     # 4. belgeler: sözleşme + ajan belgeleri kodla yazılır (her seferinde tutarlı)
     feats = features_from(analysis)

@@ -2021,3 +2021,70 @@ def test_run_py_ilk_acilista_ornek_verileri_yukler(tmp_path):
     with sqlite3.connect(tmp_path / "backend" / "app.db") as conn:
         assert conn.execute("SELECT title FROM books WHERE id = 1").fetchone()[0] == "Sefiller"
     assert mod["load_samples"]() == 0     # veritabanı varsa dokunmaz (kullanıcının kayıtları silinmez)
+
+
+def test_analiz_dgxten_gelince_yerel_model_hic_cagrilmaz(monkeypatch):
+    """5 Ara: analiz DGX'te yapıldığı halde gözden geçirme adımı Master'ın yerel modelini
+    (qwen3.5:9b, ~10 GB) yükledi; ekip üyesinin 7B'si de bellekteyken Mac takasa girip dondu."""
+    monkeypatch.setattr(build_plan, "_raif_analysis", lambda req, say, info=None: LIBRARY)
+
+    class NoLocal:
+        def generate(self, prompt, json_mode=True):
+            raise AssertionError("yerel Master modeli çağrıldı: " + prompt[:80])
+    notes = []
+    plan = build_plan.plan_from_analysis(NoLocal(), LIB_REQ, notes.append, planner := {})
+    assert plan and planner["where"] == "raif"
+    assert any("yerel model yüklenmedi" in n for n in notes)
+
+
+def test_dgx_ayarliysa_master_yerel_modeli_7b(tmp_path):
+    """5 Ara: Master varsayılan 9B ile başladı, ekip üyesinin 7B'siyle birlikte Mac takasa girdi."""
+    import os
+    import subprocess
+    conf = tmp_path / "raif_local.json"
+    conf.write_text("{}", encoding="utf-8")
+    code = "import sys; sys.path.insert(0, 'shared'); import config; print(config.MASTER_MODEL)"
+
+    def model(**env):
+        e = {k: v for k, v in os.environ.items() if k not in ("OLLAMA_MASTER_MODEL", "CM_RAIF", "CM_RAIF_CONFIG")}
+        e.update(env)
+        return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=e, capture_output=True,
+                              text=True).stdout.strip()
+    assert model(CM_RAIF_CONFIG=str(conf)) == "qwen2.5-coder:7b"
+    assert model(CM_RAIF_CONFIG=str(tmp_path / "yok.json")) == "qwen3.5:9b-q8_0"
+    assert model(CM_RAIF_CONFIG=str(conf), CM_RAIF="0") == "qwen3.5:9b-q8_0"
+    assert model(CM_RAIF_CONFIG=str(conf), OLLAMA_MASTER_MODEL="gemma3:4b") == "gemma3:4b"
+
+
+def test_analizde_tanimsiz_tablo_varsa_yeniden_istenir(monkeypatch):
+    """İş 60 (kütüphane): DGX işlemleri ve kuralları dört tablo için yazdı, entities'e yalnızca
+    books'u koydu; plan tek tablo çıktı. Artık eksik tablolar söylenerek yeniden istenir."""
+    req = ("Library loan app: add, list and delete books (title); add, list and delete members (name); "
+           "create and list loans (book, member). A member cannot have more than 3 loans.")
+    partial = json.dumps({
+        "entities": [{"name": "books", "source": "books", "fields": [{"name": "title", "type": "TEXT"}]}],
+        "operations": [{"entity": e, "action": a, "title": f"{a} {e}", "source": s}
+                       for e, s in (("books", "add, list and delete books"), ("members", "add, list and delete members"))
+                       for a in ("create", "list", "delete")]
+                      + [{"entity": "loans", "action": a, "title": f"{a} loans", "source": "create and list loans"}
+                         for a in ("create", "list")],
+        "rules": [{"entity": "loans", "action": "create", "rule": "max 3", "error": "Too many loans",
+                   "source": "A member cannot have more than 3 loans"}]})
+    assert build_plan.undefined_entities(partial, req) == ["loans", "members"]
+    full = json.loads(partial)
+    full["entities"] += [{"name": "members", "source": "members", "fields": [{"name": "name", "type": "TEXT"}]},
+                         {"name": "loans", "source": "loans", "fields": [
+                             {"name": "book_id", "type": "INTEGER"}, {"name": "member_id", "type": "INTEGER"}]}]
+    monkeypatch.setattr(build_plan, "_raif_analysis", lambda r, say, info=None: partial)
+
+    class Local:
+        prompts = []
+
+        def generate(self, prompt, json_mode=True):
+            self.prompts.append(prompt)
+            return json.dumps(full) if "It is incomplete: loans, members" in prompt else "{}"
+    notes, llm = [], Local()
+    plan = build_plan.plan_from_analysis(llm, req, notes.append, {})
+    assert set(plan["resources"]) == {"books", "members", "loans"}
+    assert any("tanımlanmamış" in n for n in notes) and llm.prompts
+    assert any(r["status"] == 409 for r in plan["contract"]["errors"])

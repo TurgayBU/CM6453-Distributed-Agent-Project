@@ -95,10 +95,43 @@ except urllib.error.URLError as exc:
     print("Adres job içinden erişilebilir olmalı:", OLLAMA)
     raise SystemExit(1)
 
+def clean(result):
+    text = result.get("response", "").strip()
+    return text.split("</think>", 1)[1].strip() if "</think>" in text else text
+
+
+def undefined(text):
+    """İşlemlerde ya da kurallarda geçip "entities"te tanımlanmayan tablolar. İş 60 (kütüphane):
+    model işlemleri ve kuralları dört tablo için yazdı ama entities'e yalnızca books'u koydu;
+    Master tanımsız tabloları attı ve uygulama tek tablo çıktı."""
+    def norm(x):
+        return "_".join(str(x or "").lower().split())
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    defined = {{norm(e.get("name")) for e in data.get("entities") or [] if isinstance(e, dict)}}
+    used = {{norm(o.get("entity")) for o in (data.get("operations") or []) + (data.get("rules") or [])
+            if isinstance(o, dict)}}
+    return sorted(u for u in used - defined if u)
+
+
+answer = clean(result)
+missing_first, retries = undefined(answer), 0
+while undefined(answer) and retries < 2:
+    missing = undefined(answer)
+    retries += 1
+    print(f"Eksik tablo tanımı: {{', '.join(missing)}} -> model cevabı baştan yazıyor ({{retries}}/2)", flush=True)
+    again = (PROMPT + "\\n\\nYour previous answer:\\n" + answer + "\\n\\nIt is incomplete: " + ", ".join(missing)
+             + " are used in 'operations' or 'rules' but are not defined in 'entities'. Reply again with "
+             "the complete JSON: every table in 'entities' with all of its fields from the requirement.")
+    try:
+        result = ask(MODEL, again)
+    except urllib.error.URLError as exc:
+        print("Ollama'ya ulaşılamadı:", exc)
+        break
+    answer = clean(result)
 seconds = time.time() - start
-answer = result.get("response", "").strip()
-if "</think>" in answer:
-    answer = answer.split("</think>", 1)[1].strip()
 try:
     json.loads(answer)
     valid = True
@@ -115,6 +148,7 @@ try:
         "model": MODEL, "requirement": REQUIREMENT, "seconds": round(seconds, 1),
         "prompt_tokens": result.get("prompt_eval_count"), "output_tokens": result.get("eval_count"),
         "done_reason": result.get("done_reason"), "valid_json": valid,
+        "missing_first": missing_first, "retries": retries, "missing": undefined(answer),
     }}, ensure_ascii=False, indent=1), encoding="utf-8")
     # sonuç en son yazılır: dosyanın görünmesi işin bittiğini gösterir (raif_client bunu bekler)
     (out / (OUT_JSON if valid else OUT_RAW)).write_text(answer, encoding="utf-8")
