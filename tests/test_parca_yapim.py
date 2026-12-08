@@ -1473,7 +1473,7 @@ def test_canli_deneme_silme_500_ve_tarih_saat():
     assert broken != NOTE_FUNCS["delete_note"]
     code = backend.scaffold.assemble(c, None, "\n\n\n".join({**NOTE_FUNCS, "delete_note": broken}.values()))
     problem = backend.smoke_test(code, backend.parse_endpoints(code))
-    assert problem and problem.startswith("DELETE") and "cur.rowcount" in problem
+    assert problem is None   # yapım 22'den beri iskeletin bağlantısı conn.rowcount'u destekler
     schema = "CREATE TABLE IF NOT EXISTS loans (id INTEGER PRIMARY KEY, due_at DATETIME, day DATE);"
     assert backend._sample_body(schema, "loans") == {"due_at": "2026-01-31 10:00:00", "day": "2026-01-31"}
 
@@ -2088,3 +2088,22 @@ def test_analizde_tanimsiz_tablo_varsa_yeniden_istenir(monkeypatch):
     assert set(plan["resources"]) == {"books", "members", "loans"}
     assert any("tanımlanmamış" in n for n in notes) and llm.prompts
     assert any(r["status"] == 409 for r in plan["contract"]["errors"])
+
+
+def test_iskelet_baglantisi_lastrowid_ve_rowcount_destekler(tmp_path):
+    """Yapım 22: model create_member ve delete_enrollment'ta conn.lastrowid / conn.rowcount yazdı;
+    sqlite3.Connection'da bunlar yok, üç denemede de 500 döndü ve iki uç eksik kaldı."""
+    plan = library_plan()
+    app = backend.scaffold.assemble(plan["contract"], None, LIB_FUNCS)
+    ns = {"__name__": "generated_app"}
+    exec(compile(app, "app.py", "exec"), ns)
+    ns["DB"] = str(tmp_path / "t.db")
+    conn = ns["db"]()
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, x TEXT)")
+    conn.execute("INSERT INTO t (x) VALUES (?)", ("a",))
+    assert conn.lastrowid == 1
+    conn.execute("DELETE FROM t WHERE id = ?", (5,))
+    assert conn.rowcount == 0
+    conn.execute("DELETE FROM t WHERE id = ?", (1,))
+    assert conn.rowcount == 1
+    conn.close()

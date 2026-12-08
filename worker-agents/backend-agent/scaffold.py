@@ -322,8 +322,26 @@ FIELD_LIMITS = {json.dumps(field_limits, ensure_ascii=False)}
 VALIDATION = {json.dumps(validation, ensure_ascii=False)}  # "METHOD table": [field, check, type, limit, query for the linked record, message]
 
 
+class Connection(sqlite3.Connection):
+    """conn.lastrowid / conn.rowcount da çalışsın (son execute'un imlecinden). Yapım 22: model
+    create_member ve delete_enrollment'ta conn.lastrowid / conn.rowcount yazdı, üç denemede de 500."""
+    _last = None
+
+    def execute(self, *args):
+        self._last = super().execute(*args)
+        return self._last
+
+    @property
+    def lastrowid(self):
+        return self._last.lastrowid if self._last is not None else None
+
+    @property
+    def rowcount(self):
+        return self._last.rowcount if self._last is not None else -1
+
+
 def db():
-    conn = sqlite3.connect(DB)
+    conn = sqlite3.connect(DB, factory=Connection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn

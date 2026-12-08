@@ -125,6 +125,40 @@ def _backend_resources(conn, req):
     return {_resource(p) for p in paths} - {''}
 
 
+ENDPOINT_METHOD = re.compile(r'^frontend\s+([A-Z]+)\s+(/api/[^\s,]+)')
+
+
+def _route(method, path):
+    """("POST", "/api/members/<id>") ve ("POST", "/api/members/*") aynı rota sayılır."""
+    parts = [p for p in str(path).split('?')[0].split('/') if p]
+    return method.upper(), '/'.join('*' if (p.startswith('<') or p == '*' or p.isdigit()) else p.lower()
+                                    for p in parts)
+
+
+def _contract_routes(conn, req):
+    """Planın sözleşmesindeki uçlar (yöntem, normalize yol)."""
+    try:
+        row = conn.execute("SELECT plan FROM build_plans WHERE requirement_id = ?", (req,)).fetchone()
+        plan = json.loads(row[0]) if row and row[0] else {}
+    except (sqlite3.Error, ValueError, TypeError):
+        return set()
+    eps = ((plan.get('contract') or {}).get('endpoints') or []) if isinstance(plan, dict) else []
+    return {_route(e.get('method', ''), e.get('path', '')) for e in eps if isinstance(e, dict)}
+
+
+def _blame_backend_for_contract_endpoints(findings, contract):
+    """Frontend sözleşmede tanımlı bir ucu çağırıyorsa ve backend'de yoksa eksik olan backend'dir.
+    Yapım 22: backend create_member'ı yazamadı, POST /api/members düştü; çakışma frontend'e
+    gönderildi ve çözülemedi (frontend sözleşmeye uyuyordu)."""
+    out = []
+    for key, owner, problem in findings:
+        m = ENDPOINT_METHOD.match(problem) if key == 'endpoints' and owner == 'frontend' else None
+        if m and _route(m.group(1), m.group(2)) in contract:
+            owner = 'backend'
+        out.append((key, owner, problem))
+    return out
+
+
 def _blame_backend_for_missing_resources(findings, tables, backend=frozenset()):
     """Frontend şemadaki bir tablonun adresini çağırıyor ama backend'de o kaynak hiç yoksa
     eksik olan backend'dir (ör. kütüphane: frontend /api/members çağırıyor, backend yalnızca
@@ -172,6 +206,7 @@ def plan_resolution(conn, message, req):
     checks, findings, collisions = _findings(message)
     findings = _blame_backend_for_missing_resources(findings, _schema_tables(conn, req),
                                                     _backend_resources(conn, req))
+    findings = _blame_backend_for_contract_endpoints(findings, _contract_routes(conn, req))
     if not checks and not collisions:
         return
     _ensure(conn)

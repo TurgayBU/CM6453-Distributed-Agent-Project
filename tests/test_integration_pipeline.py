@@ -376,3 +376,16 @@ def test_s407_collision_preserves_both_and_reports(tmp_path):
         assert files['shared.backend-collision.txt'] == 'second'
         assert 'File collision: shared.txt' in files['integration/report.md']
         assert conflict_records(conn, req)[0]['status'] == 'resolved'
+
+
+def test_sozlesmedeki_eksik_uc_icin_duzeltme_backende_gider():
+    """Yapım 22: backend POST /api/members'ı yazamadı; çakışma frontend'e gönderildi, çözülmedi."""
+    import conflict_resolution as cr
+    contract = {cr._route("GET", "/api/members"), cr._route("POST", "/api/members"),
+                cr._route("DELETE", "/api/members/<id>")}
+    findings = [("endpoints", "frontend",
+                 "frontend POST /api/members çağırıyor, backend /api/members yolunda yalnızca GET kabul ediyor"),
+                ("endpoints", "frontend", "frontend DELETE /api/members/* çağırıyor, backend'de böyle bir endpoint yok"),
+                ("endpoints", "frontend", "frontend POST /api/member çağırıyor, backend'de böyle bir endpoint yok")]
+    owners = [o for _, o, _ in cr._blame_backend_for_contract_endpoints(findings, contract)]
+    assert owners == ["backend", "backend", "frontend"]   # sözleşmede olmayan adres frontend'in hatası
