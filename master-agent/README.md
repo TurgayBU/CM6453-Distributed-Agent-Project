@@ -241,5 +241,6 @@ Test: `python3 -m pytest tests/test_communication_flow.py -v`
 - `failure_tracking.schedule_reassign()` ve `migrate_reassign.py`: her denemeyi `task_routing`'de ayrı satırda tutar (`reassigned_from_agent_id`, `attempt_kind = 'reassign'`).
 - `ControlCenter._plan_recovery()`: geçici hatalarda önce S4-05 yeniden denemesi yapar; hak bitince ya da `validation_failed` / `model_missing` / `role_error` hatalarında görevi hemen ikinci ajana aktarır (`integration_mismatch` aktarılmaz). Ekip modunda başarısız bilgisayar `excluded_agents` ile hariç tutulur.
 - Worker (`worker-agents/common/agent_server.py`, `task_runner.py`): `context.reassigned_from` içeren görevler kategori dışı da olsa kabul edilir ve görevin `category` alanına göre rol yüklenir.
-- Panel (`progress.py`, `web/js/progress.js`, `web/js/control.js`): adım kartında `kimden → kime aktarıldı` rozeti ve mesaj akışında `AKTARILDI` olayı gösterilir.
-- Testler: `tests/test_reassign_tracking.py`, `tests/test_reassign_flow.py`.
+- Panel (`progress.py`, `web/js/progress.js`, `web/js/control.js`): adım kartında `kimden → kime aktarıldı` rozeti ve mesaj akışında `AKTARILDI` / `DÖNGÜ KORUMA` olayları gösterilir.
+- Loop Guard (`loop_guard.py`, `shared/config.py`): `MAX_TOTAL_TASK_ATTEMPTS = 6`, `MAX_CONSECUTIVE_SAME_FAILURE = 4` ve `MAX_POOL_RECLAIMS = 2` sınırları ile sonsuz retry/reassign/reclaim döngülerini engeller; code review rework sırasında ajan düşerse inceleme-aktarım döngüsü yerine önceki sürüm kabul edilir.
+- Testler: `tests/test_reassign_tracking.py`, `tests/test_reassign_flow.py`, `tests/test_loop_guard.py`.

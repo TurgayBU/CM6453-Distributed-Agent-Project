@@ -84,14 +84,29 @@ def _requeue(conn, row, problems):
     new_id = str(uuid.uuid4())
     payload['task_id'] = new_id
     payload['description'] = description + ('\nS4-07 REVISION: fix the following conflicts without changing upstream contracts:\n' + '\n'.join(problems) if problems else '')
+    # S4-06: revizyon turunda önceki başarısız aktarım metadata'sı taşınmasın
+    ctx = payload.get('context')
+    if isinstance(ctx, dict):
+        for stale_key in ('reassigned_from', 'previous_error', 'excluded_agents', 'reclaim_count'):
+            ctx.pop(stale_key, None)
     # Team mode must route new work via the pool, rather than an individual pool member.
     if agent_name.startswith('ekip/'):
         pool = conn.execute("SELECT id FROM agents WHERE agent_name='ekip'").fetchone()
         if pool:
             agent_id = pool[0]
     conn.execute("UPDATE tasks SET task_id=?, status='pending' WHERE id=?", (new_id, task_row))
-    conn.execute("UPDATE task_routing SET agent_id=?,payload=?,dispatch_status='pending',sent_at=NULL,error_message=NULL WHERE id=?",
-                 (agent_id, json.dumps(payload, ensure_ascii=False), route_id))
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(task_routing)")}
+    if 'attempt_kind' in cols and 'reassigned_from_agent_id' in cols:
+        conn.execute(
+            "UPDATE task_routing SET agent_id=?,payload=?,dispatch_status='pending',sent_at=NULL,"
+            "error_message=NULL,attempt_kind='initial',reassigned_from_agent_id=NULL WHERE id=?",
+            (agent_id, json.dumps(payload, ensure_ascii=False), route_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE task_routing SET agent_id=?,payload=?,dispatch_status='pending',sent_at=NULL,error_message=NULL WHERE id=?",
+            (agent_id, json.dumps(payload, ensure_ascii=False), route_id),
+        )
 
 
 def record_collisions(conn, req, collisions):

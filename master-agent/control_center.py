@@ -56,6 +56,7 @@ from migrate_failure_type import add_failure_type  # noqa: E402
 from migrate_reassign import add_reassign_columns  # noqa: E402
 from agent_registry import load_worker_agents  # noqa: E402
 from agent_selector import select_fallback  # noqa: E402
+from loop_guard import GuardDecision, check_recovery_allowed  # noqa: E402
 from team_pool import MEMBER_PREFIX, POOL_AGENT, TeamPool, clean_name, is_pool_agent  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -269,7 +270,11 @@ class ControlCenter:
         self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
         self.github = github
         # Ekip modu: "Ekibe katıl" ile eklenen bilgisayarlar (team_pool.py)
-        self.pool = TeamPool(on_event=lambda kind, msg, **kw: self.events.add(kind, msg, **kw))
+        self.max_pool_reclaims = getattr(config, "MAX_POOL_RECLAIMS", 2)
+        self.pool = TeamPool(
+            on_event=lambda kind, msg, **kw: self.events.add(kind, msg, **kw),
+            max_reclaims=self.max_pool_reclaims,
+        )
         self._unsynced: dict = {}          # task_id -> bilgisayar (DB'ye yazılacak atamalar)
         self._sync_lock = threading.Lock()
         # Bu panelin kendisi bir ekibe katıldıysa (pool_worker.py)
@@ -300,10 +305,12 @@ class ControlCenter:
         self.offline_tracker = OfflineTracker(threshold=3)
         self.max_retries = getattr(config, "MAX_TASK_RETRIES", 3)
         self.retry_backoff = getattr(config, "RETRY_BACKOFF_SECONDS", 10)
-        # S4-06: başarısız görevi en uygun ikinci ajana yeniden atama
+        # S4-06: başarısız görevi en uygun ikinci ajana yeniden atama + Loop Guard
         self.max_reassignments = getattr(config, "MAX_REASSIGNMENTS", 2)
         self.allow_cross_category = getattr(config, "ALLOW_CROSS_CATEGORY_REASSIGN", True)
         self.min_fallback_score = getattr(config, "MIN_FALLBACK_SCORE", 0)
+        self.max_total_attempts = getattr(config, "MAX_TOTAL_TASK_ATTEMPTS", 6)
+        self.max_same_failure = getattr(config, "MAX_CONSECUTIVE_SAME_FAILURE", 4)
         # S4-04: kod incelemesi (her kod görevi bağımlıları çalışmadan önce incelenir)
         self.review_rounds = getattr(config, "REVIEW_MAX_ROUNDS", 2)
         self.review_timeout = getattr(config, "REVIEW_TIMEOUT", 600)
@@ -594,6 +601,7 @@ class ControlCenter:
                     label = {"online": "çevrimiçi", "busy": "meşgul", "offline": "çevrimdışı"}[status]
                     self.events.add("status", f"HEARTBEAT {name}: {label}", agent=name, status=status)
         self.check_lost_agents()
+        self.check_exhausted_reclaims()
         return dict(self.status)
 
     # ---------- S4-05: hata türü ve ipucu ----------
@@ -627,6 +635,83 @@ class ControlCenter:
             pass
         return hint
 
+    def _fail_rework_if_active(self, conn, task_row: int, error: str, agent_name: str,
+                               category: str, task_id: str) -> Optional[dict]:
+        """Code review düzeltmesi sürerken ajan kaybolur/zaman aşımına uğrarsa S4-06'ya
+        düşmeden incelenmiş önceki sürümü kabul eder (review ↔ reassign döngüsünü önler)."""
+        if not code_review.table_exists(conn):
+            return None
+        review = code_review.rework_in_progress(conn, task_row)
+        if review is None:
+            return None
+        code_review.set_rework(conn, review["review_id"], "failed", error)
+        conn.execute(
+            "UPDATE code_reviews SET status = 'accepted_with_issues' WHERE review_id = ?",
+            (review["review_id"],),
+        )
+        conn.execute(
+            "UPDATE task_routing SET error_message = NULL WHERE id = "
+            "(SELECT MAX(id) FROM task_routing WHERE task_id = ?)",
+            (task_row,),
+        )
+        return {
+            "task_row": task_row,
+            "requirement_id": review["requirement_id"],
+            "category": category,
+            "agent_name": agent_name,
+            "task_id": task_id,
+            "error": error,
+        }
+
+    def check_exhausted_reclaims(self) -> list[dict]:
+        """TeamPool._reclaim() sınırı aşılmış görevleri failed yapar ve bağımlıları durdurur."""
+        exhausted = self.pool.drain_exhausted_reclaims()
+        if not exhausted:
+            return []
+        handled = []
+        for item in exhausted:
+            task_id = item.get("task_id")
+            if not task_id:
+                continue
+            blocked, category, agent_name, hint = [], item.get("category") or "task", item.get("agent_name"), ""
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT id, category, status FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    continue
+                task_row, category, status = row
+                if status not in ("pending", "in_progress"):
+                    continue
+                err = (
+                    f"Ekip modunda maksimum geri alma sınırı aşıldı "
+                    f"({item['reclaim_count']}/{item['max_reclaims']})"
+                )
+                conn.execute("UPDATE tasks SET status = 'failed' WHERE id = ?", (task_row,))
+                conn.execute(
+                    "UPDATE task_routing SET dispatch_status = 'failed', error_message = ? "
+                    "WHERE id = (SELECT MAX(id) FROM task_routing WHERE task_id = ?)",
+                    (err, task_row),
+                )
+                hint = self._record_failure_type(conn, task_row, AGENT_OFFLINE, agent_name)
+                blocked = _fail_dependents(conn, task_row)
+                conn.commit()
+            self.pool.cancel(task_id)
+            guard = GuardDecision(
+                allowed=False,
+                code="max_pool_reclaims",
+                reason=(
+                    f"Ekip modunda görev makineden en fazla {item['max_reclaims']} kez geri "
+                    "alınabilir; döngü koruması görevi durdurdu"
+                ),
+                details={"reclaim_count": item["reclaim_count"], "max_reclaims": item["max_reclaims"]},
+            )
+            self._report_failure(category, AGENT_OFFLINE, hint, None, blocked, agent_name, task_id, guard=guard)
+            self._finalize_conflicts_for_task(task_id)
+            handled.append({**item, "blocked": blocked, "guard": guard})
+        return handled
+
     def check_lost_agents(self) -> list[dict]:
         """Görev tutan ajan art arda 3 yoklamada çevrimdışıysa zaman aşımını (15 dk)
         beklemeden görevi agent_offline sayar; bağımlıları da failed olur (S3-07)."""
@@ -644,22 +729,46 @@ class ControlCenter:
                 return []
             failed = fail_offline(conn, holding, lost)
             for item in failed:
+                rework = self._fail_rework_if_active(
+                    conn, item["task_row"], item["error"], item["agent_name"],
+                    item["category"], item["task_id"],
+                )
+                if rework is not None:
+                    item["rework_fallback"] = rework
+                    item["recovery"] = {"kind": "rework_fallback"}
+                    item["retry"] = None
+                    item["reassign"] = None
+                    item["blocked"] = []
+                    continue
                 item["hint"] = self._record_failure_type(conn, item["task_row"], AGENT_OFFLINE,
                                                          item["agent_name"])
-                rec = self._plan_recovery(conn, item["task_row"], AGENT_OFFLINE,
-                                          item["agent_name"], error=item["error"])
+                rec, guard = self._plan_recovery_guarded(conn, item["task_row"], AGENT_OFFLINE,
+                                                         item["agent_name"], error=item["error"])
                 item["recovery"] = rec
+                item["guard"] = guard
                 item["retry"] = rec if (rec and rec["kind"] == "retry") else None
                 item["reassign"] = rec if (rec and rec["kind"] == "reassign") else None
                 item["blocked"] = [] if rec else _fail_dependents(conn, item["task_row"])
             conn.commit()
+        dispatched = []
         for item in failed:
+            rw = item.get("rework_fallback")
+            if rw is not None:
+                self.events.add(
+                    "error",
+                    f"{rw['category']} düzeltmesi başarısız ({rw['error']}); "
+                    f"incelenen önceki sürüm kullanılıyor, sorunlar review/{rw['category']}.md raporunda",
+                    agent=rw["agent_name"], task_id=rw["task_id"],
+                )
+                dispatched.extend(self._accept_after_review(rw["task_row"], rw["requirement_id"]))
+                continue
             self._report_failure(item["category"], AGENT_OFFLINE, item["hint"], item["recovery"],
-                                 item["blocked"], item["agent_name"], item["task_id"])
+                                 item["blocked"], item["agent_name"], item["task_id"],
+                                 guard=item.get("guard"))
         for item in failed:
             if not item.get("recovery"):
                 self._finalize_conflicts_for_task(item["task_id"])
-        if any(item.get("reassign") for item in failed):
+        if any(item.get("reassign") for item in failed) or any(d.get("reassigned") for d in dispatched):
             self.process_retries()
         return failed
 
@@ -672,16 +781,44 @@ class ControlCenter:
             self._write_project(row[0])
 
     # ---------- S4-05 + S4-06: yeniden deneme ve yeniden atama ----------
-    def _current_agent_id(self, conn, task_row: int) -> Optional[int]:
+    def _current_agent_info(self, conn, task_row: int) -> tuple[Optional[int], Optional[str]]:
         row = conn.execute(
-            "SELECT agent_id FROM task_routing WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+            """SELECT tr.agent_id, a.agent_name
+               FROM task_routing tr
+               JOIN agents a ON a.id = tr.agent_id
+               WHERE tr.task_id = ?
+               ORDER BY tr.id DESC LIMIT 1""",
             (task_row,),
         ).fetchone()
-        return row[0] if row else None
-    def _plan_retry(self, conn, task_row: int, failure_type: str) -> Optional[dict]:
+        return (row[0], row[1]) if row else (None, None)
+
+    def _current_agent_id(self, conn, task_row: int) -> Optional[int]:
+        return self._current_agent_info(conn, task_row)[0]
+
+    def _check_loop_guard(self, conn, task_row: int, failure_type: str, error: str = "",
+                          target_agent: Optional[str] = None,
+                          is_reassign: bool = False) -> GuardDecision:
+        return check_recovery_allowed(
+            conn,
+            task_row,
+            failure_type,
+            error=error,
+            max_total_attempts=self.max_total_attempts,
+            max_same_failure=self.max_same_failure,
+            target_agent=target_agent,
+            is_reassign=is_reassign,
+        )
+
+    def _plan_retry(self, conn, task_row: int, failure_type: str,
+                    error: str = "") -> Optional[dict]:
         """Geçici hata ve hak varsa görevi aynı ajana yeniden göndermeyi planlar."""
-        agent_id = self._current_agent_id(conn, task_row)
-        used = retries_used(conn, task_row, agent_id=agent_id)
+        if not self._check_loop_guard(conn, task_row, failure_type, error=error).allowed:
+            return None
+        agent_id, agent_name = self._current_agent_info(conn, task_row)
+        # Ekip modunda satırın agent_id'si makine değiştikçe güncellenir; makine başına
+        # sıfırlanıp N × MAX_TASK_RETRIES patlaması olmaması için görev genelinde sayılır.
+        scope_agent_id = None if (self.network == "team" or is_pool_agent(agent_name)) else agent_id
+        used = retries_used(conn, task_row, agent_id=scope_agent_id)
         if not is_transient(failure_type) or used >= self.max_retries:
             return None
         delay = backoff_delay(used + 1, self.retry_backoff)
@@ -691,8 +828,10 @@ class ControlCenter:
         return {**planned, "kind": "retry", "no": used + 1, "max": self.max_retries, "delay": delay}
 
     def _find_reassign_candidate(self, conn, task_row: int, failure_type: str,
-                                 current_agent: str) -> Optional[dict]:
+                                 current_agent: str, error: str = "") -> Optional[dict]:
         """S4-06: Görev başka bir ajana aktarılabilir mi? Adayı ve hariç tutulanları döner."""
+        if not self._check_loop_guard(conn, task_row, failure_type, error=error).allowed:
+            return None
         if self.max_reassignments <= 0 or not can_reassign(failure_type):
             return None
         if reassignments_used(conn, task_row) >= self.max_reassignments:
@@ -742,6 +881,11 @@ class ControlCenter:
         )
         if selection.agent_id is None:
             return None
+        if not self._check_loop_guard(
+            conn, task_row, failure_type, error=error,
+            target_agent=selection.agent_id, is_reassign=True,
+        ).allowed:
+            return None
         return {
             "target_agent": selection.agent_id,
             "score": selection.score,
@@ -749,17 +893,21 @@ class ControlCenter:
             "excluded": sorted(tried),
         }
 
-    def _can_recover(self, conn, task_row: int, failure_type: str, current_agent: str) -> bool:
+    def _can_recover(self, conn, task_row: int, failure_type: str,
+                     current_agent: str, error: str = "") -> bool:
         """Görev aynı ajanda yeniden denenecek veya başka ajana aktarılacak mı?"""
-        agent_id = self._current_agent_id(conn, task_row)
-        if is_transient(failure_type) and retries_used(conn, task_row, agent_id=agent_id) < self.max_retries:
+        if not self._check_loop_guard(conn, task_row, failure_type, error=error).allowed:
+            return False
+        agent_id, agent_name = self._current_agent_info(conn, task_row)
+        scope_agent_id = None if (self.network == "team" or is_pool_agent(agent_name or current_agent)) else agent_id
+        if is_transient(failure_type) and retries_used(conn, task_row, agent_id=scope_agent_id) < self.max_retries:
             return True
-        return self._find_reassign_candidate(conn, task_row, failure_type, current_agent) is not None
+        return self._find_reassign_candidate(conn, task_row, failure_type, current_agent, error=error) is not None
 
     def _plan_reassign(self, conn, task_row: int, failure_type: str,
                        from_agent: str, error: str = "") -> Optional[dict]:
         """Başarısız görevi daha önce denenmemiş en uygun ikinci ajana aktarır."""
-        cand = self._find_reassign_candidate(conn, task_row, failure_type, from_agent)
+        cand = self._find_reassign_candidate(conn, task_row, failure_type, from_agent, error=error)
         if cand is None:
             return None
         if cand["target_agent"] == POOL_AGENT:
@@ -784,16 +932,29 @@ class ControlCenter:
             "max": self.max_reassignments,
         }
 
+    def _plan_recovery_guarded(self, conn, task_row: int, failure_type: str,
+                               from_agent: str, error: str = "",
+                               allow_retry: bool = True) -> tuple[Optional[dict], GuardDecision]:
+        """Önce Loop Guard denetimi; uygunsa S4-05 (retry) veya S4-06 (reassign)."""
+        guard = self._check_loop_guard(conn, task_row, failure_type, error=error)
+        if not guard.allowed:
+            return None, guard
+        if allow_retry:
+            retry = self._plan_retry(conn, task_row, failure_type, error=error)
+            if retry is not None:
+                return retry, guard
+        reassigned = self._plan_reassign(conn, task_row, failure_type, from_agent, error=error)
+        return reassigned, guard
+
     def _plan_recovery(self, conn, task_row: int, failure_type: str,
                        from_agent: str, error: str = "", allow_retry: bool = True) -> Optional[dict]:
         """Önce aynı ajanda yeniden deneme (S4-05); olmazsa başka ajana aktarma (S4-06)."""
-        if allow_retry:
-            retry = self._plan_retry(conn, task_row, failure_type)
-            if retry is not None:
-                return retry
-        return self._plan_reassign(conn, task_row, failure_type, from_agent, error=error)
+        return self._plan_recovery_guarded(
+            conn, task_row, failure_type, from_agent, error=error, allow_retry=allow_retry,
+        )[0]
 
-    def _report_failure(self, category, failure_type, hint, recovery, blocked, agent, task_id) -> None:
+    def _report_failure(self, category, failure_type, hint, recovery, blocked, agent, task_id,
+                        guard: Optional[GuardDecision] = None) -> None:
         if recovery and recovery.get("kind") == "reassign":
             to_agent = recovery["to_agent"]
             if to_agent == POOL_AGENT:
@@ -814,6 +975,15 @@ class ControlCenter:
                                      f"({recovery['no']}/{recovery['max']}) — {hint}",
                             agent=agent, task_id=task_id, failure_type=failure_type, hint=hint)
             return
+        if task_id:
+            self.pool.cancel(task_id)
+        if guard is not None and not guard.allowed:
+            detail = {**guard.details, "failure_type": failure_type, "guard_code": guard.code}
+            self.events.add(
+                "loop_guard",
+                f"{category} durduruldu: {guard.reason}",
+                agent=agent, task_id=task_id, **detail,
+            )
         why = " (yeniden deneme hakkı bitti)" if is_transient(failure_type) else ""
         tail = f"; {len(blocked)} bağımlı görev çalıştırılmayacak" if blocked else ""
         self.events.add("error", f"{category} başarısız [{failure_type}]{why}: {hint}{tail}",
@@ -875,7 +1045,7 @@ class ControlCenter:
                 hint = self._record_failure_type(conn, item["task_row"], AGENT_OFFLINE,
                                                  item["agent_name"])
                 allow_retry = item.get("attempt_kind") != "reassign"
-                recovery = self._plan_recovery(
+                recovery, guard = self._plan_recovery_guarded(
                     conn, item["task_row"], AGENT_OFFLINE, item["agent_name"],
                     error=error, allow_retry=allow_retry,
                 )
@@ -887,7 +1057,7 @@ class ControlCenter:
                     blocked = _fail_dependents(conn, item["task_row"])
                 conn.commit()
             self._report_failure(item["category"], AGENT_OFFLINE, hint, recovery, blocked,
-                                 item["agent_name"], item["task_id"])
+                                 item["agent_name"], item["task_id"], guard=guard)
             if not recovery:
                 self._finalize_conflicts_for_task(item["task_id"])
             done.append({
@@ -987,7 +1157,9 @@ class ControlCenter:
                 with self._connect() as conn:
                     row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
                                        (info["task_id"],)).fetchone()
-                    will_recover = bool(row) and self._can_recover(conn, row[0], ft, agent)
+                    will_recover = bool(row) and self._can_recover(
+                        conn, row[0], ft, agent, error=info["error"]
+                    )
             info["dispatched"] = self._continue_chain(message, info, fail_dependents=not will_recover)
             if ft and row:  # sonuç kaydedildikten sonra türü yaz, gerekirse yeniden dene / aktar
                 with self._connect() as conn:
@@ -999,15 +1171,23 @@ class ControlCenter:
                     return info
                 with self._connect() as conn:
                     hint = self._record_failure_type(conn, row[0], ft, agent)
-                    recovery = self._plan_recovery(
-                        conn, row[0], ft, agent, error=info["error"]
-                    ) if will_recover else None
+                    if will_recover:
+                        recovery, guard = self._plan_recovery_guarded(
+                            conn, row[0], ft, agent, error=info["error"]
+                        )
+                    else:
+                        recovery = None
+                        guard = self._check_loop_guard(conn, row[0], ft, error=info["error"])
                     conn.commit()
                 info["retry"] = recovery if (recovery and recovery["kind"] == "retry") else None
                 info["reassign"] = recovery if (recovery and recovery["kind"] == "reassign") else None
+                info["guard"] = (
+                    {"allowed": guard.allowed, "code": guard.code, "reason": guard.reason, **guard.details}
+                    if guard is not None and not guard.allowed else None
+                )
                 # yeniden denenecekse / aktarılacaksa ya da hak bittiyse / kalıcı hataysa: tür + ipucu panele
                 self._report_failure(category, ft, hint, recovery, info.get("blocked", []),
-                                     agent, info["task_id"])
+                                     agent, info["task_id"], guard=guard)
             self._write_project(info["requirement_id"])
         return info
 
@@ -1406,18 +1586,25 @@ class ControlCenter:
                                        (item["task_id"],)).fetchone()
                     task_row = row[0] if row else None
                 rec, blocked, hint = None, [], self._hint(AGENT_OFFLINE, item["agent_name"])
+                guard = None
                 if task_row is not None:
                     hint = self._record_failure_type(conn, task_row, AGENT_OFFLINE, item["agent_name"])
-                    rec = self._plan_reassign(
-                        conn, task_row, AGENT_OFFLINE, item["agent_name"], error=item["error"] or ""
+                    guard = self._check_loop_guard(
+                        conn, task_row, AGENT_OFFLINE, error=item["error"] or ""
                     )
-                    if rec is None:
-                        rec = self._plan_retry(conn, task_row, AGENT_OFFLINE)
+                    if guard.allowed:
+                        rec = self._plan_reassign(
+                            conn, task_row, AGENT_OFFLINE, item["agent_name"], error=item["error"] or ""
+                        )
+                        if rec is None:
+                            rec = self._plan_retry(
+                                conn, task_row, AGENT_OFFLINE, error=item["error"] or ""
+                            )
                     if rec is None:
                         blocked = _fail_dependents(conn, task_row)
                 conn.commit()
             self._report_failure(item["category"], AGENT_OFFLINE, hint, rec, blocked,
-                                 item["agent_name"], item["task_id"])
+                                 item["agent_name"], item["task_id"], guard=guard)
             if rec is None:
                 self._finalize_conflicts_for_task(item["task_id"])
             item["reassigned"] = bool(rec and rec.get("kind") == "reassign")
@@ -1441,6 +1628,7 @@ class ControlCenter:
 
     def check_timeouts(self) -> list[dict]:
         self.check_review_timeouts()  # S4-04
+        self.check_exhausted_reclaims()  # S4-06 Loop Guard
         with self._connect() as conn:
             # S4-04: incelemesi süren görevlerin ajanı işini bitirdi; onlar zaman aşımına düşmez
             expired = expire_overdue(conn, self.task_timeout,
@@ -1449,24 +1637,48 @@ class ControlCenter:
                 row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
                                    (item["task_id"],)).fetchone()
                 if row:
+                    rework = self._fail_rework_if_active(
+                        conn, row[0], item["error"], item["agent_name"],
+                        item["category"], item["task_id"],
+                    )
+                    if rework is not None:
+                        item["rework_fallback"] = rework
+                        item["recovery"] = {"kind": "rework_fallback"}
+                        item["retry"] = None
+                        item["reassign"] = None
+                        item["blocked"] = []
+                        continue
                     # S4-05 + S4-06: hata türü + ipucu; hak varsa aynı ajana, yoksa başka ajana
                     item["hint"] = self._record_failure_type(conn, row[0], TIMEOUT,
                                                              item["agent_name"])
-                    rec = self._plan_recovery(conn, row[0], TIMEOUT, item["agent_name"],
-                                              error=item["error"])
+                    rec, guard = self._plan_recovery_guarded(conn, row[0], TIMEOUT, item["agent_name"],
+                                                             error=item["error"])
                     item["recovery"] = rec
+                    item["guard"] = guard
                     item["retry"] = rec if (rec and rec["kind"] == "retry") else None
                     item["reassign"] = rec if (rec and rec["kind"] == "reassign") else None
                     item["blocked"] = [] if rec else _fail_dependents(conn, row[0])
             if expired:
                 conn.commit()
+        dispatched = []
         for item in expired:
+            rw = item.get("rework_fallback")
+            if rw is not None:
+                self.events.add(
+                    "error",
+                    f"{rw['category']} düzeltmesi başarısız ({rw['error']}); "
+                    f"incelenen önceki sürüm kullanılıyor, sorunlar review/{rw['category']}.md raporunda",
+                    agent=rw["agent_name"], task_id=rw["task_id"],
+                )
+                dispatched.extend(self._accept_after_review(rw["task_row"], rw["requirement_id"]))
+                continue
             self._report_failure(item["category"], TIMEOUT, item.get("hint", ""), item.get("recovery"),
-                                 item.get("blocked", []), item["agent_name"], item["task_id"])
+                                 item.get("blocked", []), item["agent_name"], item["task_id"],
+                                 guard=item.get("guard"))
         for item in expired:
             if not item.get("recovery"):
                 self._finalize_conflicts_for_task(item["task_id"])
-        if any(item.get("reassign") for item in expired):
+        if any(item.get("reassign") for item in expired) or any(d.get("reassigned") for d in dispatched):
             self.process_retries()
         return expired
 

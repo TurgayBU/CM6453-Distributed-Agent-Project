@@ -59,14 +59,19 @@ def load_model_scores(path: Path = EVAL_JSON) -> dict:
 
 class TeamPool:
     def __init__(self, on_event: Optional[Callable] = None, model_scores: Optional[dict] = None,
-                 offline_after: float = OFFLINE_AFTER, clock: Callable[[], float] = time.time) -> None:
+                 offline_after: float = OFFLINE_AFTER, clock: Callable[[], float] = time.time,
+                 max_reclaims: int = 2) -> None:
         self._lock = threading.Lock()
         self._event = on_event or (lambda *a, **k: None)
         self.scores = model_scores if model_scores is not None else load_model_scores()
         self.offline_after = offline_after
         self._clock = clock
+        self.max_reclaims = max_reclaims
         self.members: dict = {}          # ad -> bilgi
         self.waiting: list = []          # hiçbir bilgisayara verilemeyen görevler (payload)
+        self.exhausted_reclaims: list = []  # max_reclaims aşılınca durdurulan görevler
+        self._reclaim_counts: dict[str, int] = {}
+        self._reclaim_excluded: dict[str, set[str]] = {}
 
     # ---------- üyeler ----------
     def skills_for(self, model: Optional[str]) -> dict:
@@ -127,14 +132,17 @@ class TeamPool:
         total = sum(float(w.get(k, 0) or 0) for k in SKILLS) or 1.0
         return sum(skills[k] * float(w.get(k, 0) or 0) for k in SKILLS) / total
 
-    @staticmethod
-    def _excluded_names(payload: dict) -> set[str]:
+    def _excluded_names(self, payload: dict) -> set[str]:
         ctx = payload.get("context") or {}
         raw = ctx.get("excluded_agents") or []
-        return {
+        names = {
             clean_name(str(x).replace(MEMBER_PREFIX, "", 1))
             for x in raw if x
         }
+        tid = payload.get("task_id")
+        if tid and tid in self._reclaim_excluded:
+            names |= self._reclaim_excluded[tid]
+        return names
 
     def has_alternative(self, excluded) -> bool:
         """Hariç tutulanlar dışında aktif bir ekip bilgisayarı var mı?"""
@@ -160,16 +168,67 @@ class TeamPool:
     def _reclaim(self) -> list:
         """Bağlantısı kopan bilgisayarların görevleri ortak sıranın başına döner (kilit
         tutulurken çağrılır). Çalışan bilgisayar görev sürerken de sormaya devam ettiği
-        için uzun LLM görevleri yanlışlıkla geri alınmaz."""
+        için uzun LLM görevleri yanlışlıkla geri alınmaz.
+
+        S4-06 Loop Guard: kopan makine task_id bazlı hariç tutulur ve geri alma
+        sayacı artırılır; `max_reclaims` aşılırsa görev kuyruğa geri konmaz."""
         lost = []
         for m in self.members.values():
             if self._active(m) or (m["running"] is None and not m["outbox"]):
                 continue
             tasks = ([m["running"]] if m["running"] else []) + m["outbox"]
-            self.waiting[:0] = tasks
             m["running"], m["outbox"] = None, []
-            lost.append((m["name"], tasks))
+            agent_id = MEMBER_PREFIX + m["name"]
+            requeued = []
+            for payload in tasks:
+                tid = payload.get("task_id")
+                if tid:
+                    count = self._reclaim_counts.get(tid, 0) + 1
+                    self._reclaim_counts[tid] = count
+                    self._reclaim_excluded.setdefault(tid, set()).add(m["name"])
+                else:
+                    count = 1
+                if self.max_reclaims >= 0 and count > self.max_reclaims:
+                    self.exhausted_reclaims.append({
+                        "task_id": tid,
+                        "category": payload.get("category") or payload.get("task_type"),
+                        "agent_name": agent_id,
+                        "reclaim_count": count,
+                        "max_reclaims": self.max_reclaims,
+                        "payload": payload,
+                    })
+                else:
+                    requeued.append(payload)
+            if requeued:
+                self.waiting[:0] = requeued
+                lost.append((m["name"], requeued))
         return lost
+
+    def drain_exhausted_reclaims(self) -> list:
+        """Geri alma sınırı aşılmış görevleri döndürür ve listeyi temizler."""
+        with self._lock:
+            items, self.exhausted_reclaims = self.exhausted_reclaims, []
+        return items
+
+    def cancel(self, task_id: str) -> int:
+        """Sonlandırılan görevin bekleyen/atamalı kopyalarını havuzdan temizler."""
+        if not task_id:
+            return 0
+        removed = 0
+        with self._lock:
+            before = len(self.waiting)
+            self.waiting = [t for t in self.waiting if t.get("task_id") != task_id]
+            removed += before - len(self.waiting)
+            for m in self.members.values():
+                ob_before = len(m["outbox"])
+                m["outbox"] = [t for t in m["outbox"] if t.get("task_id") != task_id]
+                removed += ob_before - len(m["outbox"])
+                if m["running"] and m["running"].get("task_id") == task_id:
+                    m["running"] = None
+                    removed += 1
+            self._reclaim_counts.pop(task_id, None)
+            self._reclaim_excluded.pop(task_id, None)
+        return removed
 
     def _report_reclaimed(self, lost: list) -> None:
         for name, tasks in lost:
@@ -234,6 +293,9 @@ class TeamPool:
                 return
             if m["running"] and m["running"].get("task_id") == task_id:
                 m["running"] = None
+            if ok and task_id:
+                self._reclaim_counts.pop(task_id, None)
+                self._reclaim_excluded.pop(task_id, None)
             m["done" if ok else "failed"] += 1
 
     def has_active(self) -> bool:
