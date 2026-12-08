@@ -323,6 +323,10 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         if path == "/api/activities":
             return self._send_json(HTTPStatus.OK, self._list_activities())
 
+        if path == "/api/master/models":   # Master kartındaki model seçimi
+            if self.control is None:
+                return self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "start.py ile başlatın"})
+            return self._send_json(HTTPStatus.OK, self.control.master_models())
         if path == "/api/progress":
             req_id = None
             for part in query.split("&"):
@@ -663,6 +667,9 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                 return self._send_json(HTTPStatus.OK, result)
             if path == "/api/reset":
                 return self._send_json(HTTPStatus.OK, self.control.reset())
+            if path == "/api/master/model":
+                return self._send_json(HTTPStatus.OK,
+                                       self.control.set_master_model(self._read_json().get("model", "")))
             if path == "/api/network":
                 mode = str(self._read_json().get("mode", ""))
                 self.control.set_network(mode)
