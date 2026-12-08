@@ -135,6 +135,8 @@ def main(argv=None) -> None:
                         help="Yerel modda bütün ajanlar bu Ollama modelini kullanır (ör. "
                              "qwen2.5-coder:7b): tek bilgisayarda modeller arasında yükleme "
                              "beklemesi olmaz")
+    parser.add_argument("--master", default=None,
+                        help="Master'ın yerel modeli (ör. qwen2.5-coder:7b); panelden de değiştirilebilir")
     parser.add_argument("--ekip", action="store_true",
                         help="Ekip modu: görevler 'Ekibe katıl' ile eklenen bilgisayarlara gider")
     args = parser.parse_args(argv)
@@ -144,6 +146,8 @@ def main(argv=None) -> None:
     if (args.tailscale or args.ekip) and args.host == "127.0.0.1":
         args.host = "0.0.0.0"  # uzaktaki ajanlar sonuçlarını panele gönderebilsin
 
+    if args.master:
+        config.MASTER_MODEL = args.master   # prepare_database Master kartını bu modelle yazar
     db_path = Path(config.DB_PATH)
     db_note = prepare_database(db_path, args.fresh)
 

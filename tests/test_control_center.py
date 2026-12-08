@@ -214,3 +214,26 @@ def test_uzak_master_modeli_yerel_listeye_gore_dusurulmez(db_path, monkeypatch):
     monkeypatch.setattr(control_center.config, "MASTER_OLLAMA_HOST", control_center.config.OLLAMA_HOST)
     cc._make_llm("ollama")
     assert yapilan["model"] == "qwen2.5-coder:7b"
+
+
+def test_master_modeli_panelden_secilir(db_path, monkeypatch):
+    """Ekip modunda Master'ı açılışta ya da panelden qwen2.5-coder:7b ile çalıştırabilmek (tek model
+    bellekte); kart o modeli ve ölçülmüş puanlarını gösterir, yüklü olmayan model reddedilir."""
+    from shared import config
+    monkeypatch.setattr(config, "MASTER_MODEL", "qwen3.5:9b-q8_0")
+    cc = ControlCenter(db_path, endpoints={})
+    try:
+        monkeypatch.setattr(cc, "_installed_models", lambda: ["qwen2.5-coder:7b", "qwen3.5:9b-q8_0"])
+        info = cc.master_models()
+        assert info == {"current": "qwen3.5:9b-q8_0", "installed": ["qwen2.5-coder:7b", "qwen3.5:9b-q8_0"]}
+        assert cc.set_master_model("qwen2.5-coder:7b")["current"] == "qwen2.5-coder:7b"
+        assert config.MASTER_MODEL == "qwen2.5-coder:7b"
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute("SELECT model_name, coding_score FROM agents WHERE agent_name='agent_mahmut'").fetchone()
+        assert row[0] == "qwen2.5-coder:7b" and row[1] is not None   # Sprint 2'de ölçülmüş model
+        with pytest.raises(ValueError, match="ollama pull gemma3:27b"):
+            cc.set_master_model("gemma3:27b")
+        assert config.MASTER_MODEL == "qwen2.5-coder:7b"
+        assert any("Master modeli değişti" in str(e) for e in cc.events.since(0))
+    finally:
+        cc.shutdown()

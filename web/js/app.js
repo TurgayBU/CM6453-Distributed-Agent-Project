@@ -220,6 +220,9 @@ const CATEGORY_MAP = {
 function renderAgentCards(agents) {
     const grid = document.getElementById("agents-grid");
     if (!grid) return;
+    // Master modeli seçilirken kartlar yeniden çizilirse açık seçim kutusu kapanır
+    const active = document.activeElement;
+    if (active && active.tagName === "SELECT" && grid.contains(active)) return;
 
     const colorMap = {
         purple: { bg: "bg-purple-500/15", text: "text-purple-400", border: "border-purple-500/20" },
@@ -410,8 +413,15 @@ function agentControlRow(agent, agentIdentifier, manualStatusRow) {
     }
     if (agent.managed === undefined) return manualStatusRow();
     if (agent.category === "master") {
-        return `<div class="flex items-center justify-between pt-1 text-[10px] text-gray-500">
-            <span>Master Agent bu panelin çalıştığı bilgisayarda çalışır</span></div>`;
+        const opts = (masterModels.installed || []).map(m =>
+            `<option value="${escapeHtml(m)}" ${m === masterModels.current ? "selected" : ""}>${escapeHtml(m)}</option>`).join("");
+        const pick = opts
+            ? `<label class="flex items-center gap-2">Master modeli
+                 <select onchange="setMasterModel(this.value)" title="Planı yapan model (DGX kullanılamazsa)"
+                         class="bg-surface-700 border border-surface-600 rounded px-1.5 py-0.5 text-[10px] text-gray-200 font-mono">${opts}</select></label>`
+            : "";
+        return `<div class="flex items-center justify-between gap-2 pt-1 text-[10px] text-gray-500">
+            <span>Master Agent bu panelin çalıştığı bilgisayarda çalışır</span>${pick}</div>`;
     }
     if (!agent.managed) {
         return `<div class="flex items-center justify-between pt-1 text-[10px] text-gray-500">
@@ -559,3 +569,28 @@ async function refreshData() {
     else if (currentView === "tasks") await loadTasks();
 }
 
+
+
+/* Master modeli seçimi: bu bilgisayarda yüklü Ollama modelleri (ör. qwen2.5-coder:7b ile tek model) */
+let masterModels = { current: "", installed: [] };
+async function loadMasterModels() {
+    try {
+        const r = await fetch("/api/master/models");
+        if (r.ok) masterModels = await r.json();
+    } catch (e) { /* panel tek başına açıldıysa seçim kutusu görünmez */ }
+}
+async function setMasterModel(model) {
+    try {
+        const r = await fetch("/api/master/model", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model }) });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "Model değiştirilemedi");
+        masterModels = data;
+        await loadDashboard(true);
+    } catch (e) {
+        alert(e.message);
+        await loadMasterModels();
+        await loadDashboard(true);
+    }
+}
+loadMasterModels().then(() => loadDashboard(true));

@@ -1387,6 +1387,30 @@ class ControlCenter:
             info["plan"] = ""
         return info
 
+    def master_models(self) -> dict:
+        """Panelin Master kartındaki seçim kutusu: bu bilgisayarda yüklü modeller ve şu anki Master."""
+        self._models_cache = None
+        return {"current": config.MASTER_MODEL, "installed": self._installed_models() or []}
+
+    def set_master_model(self, model: str) -> dict:
+        """Master'ın yerel modelini çalışırken değiştirir (sonraki plan ondan yapılır). Panelin Master
+        kartı da o modeli ve ölçülmüş puanlarını gösterir. Örn. 16 GB'lık Mac'te ekip üyesi
+        qwen2.5-coder:7b ile çalışırken Master da aynı modeli kullansın (tek model bellekte)."""
+        model = str(model or "").strip()
+        installed = self._installed_models() or []
+        if not model:
+            raise ValueError("Model seçilmedi")
+        if installed and model not in installed and f"{model}:latest" not in installed:
+            raise ValueError(f"{model} bu bilgisayarda yüklü değil (indirmek için: ollama pull {model})")
+        config.MASTER_MODEL = model
+        skills = self.pool.skills_for(model) if self.pool.is_measured(model) else {}
+        with self._connect() as conn:
+            conn.execute("UPDATE agents SET model_name = ?, coding_score = ?, reasoning_score = ?, "
+                         "context_score = ? WHERE agent_name = 'agent_mahmut'",
+                         (model, skills.get("coding"), skills.get("reasoning"), skills.get("context")))
+        self.events.add("system", f"Master modeli değişti: {model}", agent="Master")
+        return self.master_models()
+
     def _make_llm(self, mode: str):
         if self._llm_factory:
             return self._llm_factory(mode)
