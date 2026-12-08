@@ -215,3 +215,13 @@ def test_yeniden_atama_gecmisi_progress_cikisinda_gorunur(conn):
     assert be_failed["agent"] is None
     assert be_failed["reassigned_from"] == be_ag
     assert be_failed["reassigned_to"] == fallback
+
+
+def test_eksik_parca_varsa_kismen_basarili(conn):
+    """Tam deneme 20261202-125901: randevu oluşturma eklenemediği halde sonuç "done" görünüyordu."""
+    ids = baslat(conn)
+    sonuc(conn, ids, "database")
+    sonuc(conn, ids, "backend", summary="4 endpoint · fonksiyon fonksiyon: 4/5 parça (eksik: 1)")
+    sonuc(conn, ids, "frontend")
+    sonuc(conn, ids, "testing")
+    assert requirement_progress(conn)["state"] == "partial"

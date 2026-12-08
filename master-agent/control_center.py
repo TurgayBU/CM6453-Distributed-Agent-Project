@@ -40,6 +40,8 @@ from distribution import distribute, dispatch_ready, handle_result as save_and_d
 from db_writer import _fail_dependents, save_details, save_task_result  # noqa: E402
 import code_review  # noqa: E402
 from task_breakdown import break_down  # noqa: E402
+from build_plan import load_plan, make_plan, save_plan  # noqa: E402
+from plan_parts import BUILD_MODES  # noqa: E402
 from agent_server import WorkerAgent, make_server  # noqa: E402
 from result_receiver import ResultError, expire_overdue, receive_result  # noqa: E402
 from task_runner import TaskRunner, load_role, ollama_llm_factory  # noqa: E402
@@ -234,6 +236,11 @@ class _LoggingClient(HttpAgentClient):
         return ok
 
 
+def _master_host() -> str:
+    """Planı yapan Master'ın Ollama adresi (OLLAMA_MASTER_HOST verilmişse o, yoksa bu bilgisayar)."""
+    return getattr(config, "MASTER_OLLAMA_HOST", None) or config.OLLAMA_HOST
+
+
 class ControlCenter:
     def __init__(self, db_path: Path, endpoints: Optional[dict] = None,
                  poll_interval: float = 2.0, llm_factory: Optional[Callable] = None,
@@ -242,6 +249,7 @@ class ControlCenter:
                  network: Optional[str] = None,
                  network_endpoints: Optional[dict] = None,
                  projects_dir: Optional[Path] = None,
+                 model_override: Optional[str] = None,
                  github=None) -> None:
         """master_url : yerel ajanların TASK_RESULT göndereceği panel adresi
                         (ör. http://127.0.0.1:8000); start.py verir.
@@ -255,6 +263,7 @@ class ControlCenter:
         self.db_path = Path(db_path)
         self.master_url = master_url
         self.task_timeout = task_timeout if task_timeout is not None else config.TASK_TIMEOUT
+        self.build_mode = getattr(config, "BUILD_MODE", "tek")  # son yapımın biçimi (Sprint 5)
         self.network_endpoints = dict(network_endpoints or {
             "local": config.AGENT_ENDPOINTS, "tailscale": config.TAILSCALE_ENDPOINTS})
         self.network_endpoints.setdefault("team", {})  # ekip modunda sabit ajan yok
@@ -267,6 +276,12 @@ class ControlCenter:
         # sunucular (requirements-service/server.py yönetir)
         self.extra_listeners: dict = {}
         self.listener_error: Optional[str] = None  # Tailscale adresinde açılamadıysa sebebi
+        # start.py --model: yerel ajanların hepsi bu modeli kullanır (tek bilgisayarda modeller
+        # arasında yükleme beklemesi olmaz, eksik model sorunu olmaz)
+        self.model_override = model_override
+        # ekip modu: görevin (wire id) sonucu kabul edilen bilgisayar; görev yeniden
+        # gönderilince (inceleme düzeltmesi, yeniden deneme) silinir
+        self._pool_delivered: dict = {}
         self.projects_dir = Path(projects_dir) if projects_dir else config.PROJECTS_DIR
         self.github = github
         # Ekip modu: "Ekibe katıl" ile eklenen bilgisayarlar (team_pool.py)
@@ -279,6 +294,7 @@ class ControlCenter:
         self._sync_lock = threading.Lock()
         # Bu panelin kendisi bir ekibe katıldıysa (pool_worker.py)
         self.pool_worker = None
+        self.raif_worker = None   # ekip modunda RAIF DGX üyesi (sync_raif_member)
         self.poll_interval = poll_interval
         self.events = EventLog()
         self.local: dict[str, LocalAgent] = {}
@@ -332,6 +348,39 @@ class ControlCenter:
         return {name: (category, model) for name, category, model in rows}
 
     # ---------- ajanlar ----------
+    PREFERRED_MODELS = ("qwen2.5-coder:7b", "gemma3:4b", "qwen2.5:7b", "qwen3.5:4b")
+
+    def _installed_models(self) -> Optional[list]:  # noqa: D401
+        """Bu bilgisayarın Ollama'sındaki modeller (10 sn önbellek); Ollama kapalıysa None."""
+        cached = getattr(self, "_models_cache", None)
+        if cached and time.monotonic() - cached[0] < 10:
+            return cached[1]
+        try:
+            import pool_worker
+            models = pool_worker.ollama_models(config.OLLAMA_HOST)
+        except Exception:  # noqa: BLE001
+            models = None
+        self._models_cache = (time.monotonic(), models)
+        return models
+
+    def _usable_model(self, model: Optional[str], who: str) -> Optional[str]:
+        """Model bu bilgisayarda yüklü değilse yüklü bir modele düşer ve olay akışına yazar
+        (tek bilgisayarda çalışırken 'model yok' yüzünden adım düşmesin). Ollama kapalıysa
+        ya da hiç model yoksa olduğu gibi bırakır."""
+        installed = self._installed_models()
+        if not model or not installed:
+            return model
+        base = model.replace(" (no-think)", "")
+        names = {m: m for m in installed}
+        names.update({m[:-len(":latest")]: m for m in installed if m.endswith(":latest")})
+        if base in names:
+            return names[base]
+        choice = next((m for m in (self.model_override,) + self.PREFERRED_MODELS
+                       if m and m in names), installed[0])
+        self.events.add("system", f"{who}: {base} bu bilgisayarda yüklü değil, {names.get(choice, choice)} "
+                                  f"kullanılıyor (indirmek için: ollama pull {base})", agent=who)
+        return names.get(choice, choice)
+
     def start_local_agents(self) -> list[str]:
         """AGENT_ENDPOINTS'te adresi localhost olan ajanları bu bilgisayarda başlatır.
         Başka bilgisayardaki (Tailscale) ajanlara dokunmaz, sadece yoklar."""
@@ -346,6 +395,7 @@ class ControlCenter:
             category, model = info.get(name, (None, None))
             if category not in WORKER_CATEGORIES:
                 continue
+            model = self._usable_model(self.model_override or model, name)
             local = LocalAgent(name, category, model, url, master_url=self.master_url)
             try:
                 local.start()
@@ -408,6 +458,7 @@ class ControlCenter:
     def _pool_assign(self, message: dict) -> bool:
         """'ekip' ajanına gelen görevi o an boşta olan bilgisayara verir; yoksa sıraya koyar.
         Bilgisayar görevi bir sonraki sorusunda (/api/pool/next) alır."""
+        self._pool_delivered.pop(str(message.get("task_id") or ""), None)  # yeni gönderim
         title = message.get("title") or message.get("category")
         member = self.pool.assign(message)
         if member:
@@ -447,12 +498,13 @@ class ControlCenter:
             conn.commit()
 
     def pool_next(self, name: str, model: str, ip: Optional[str] = None,
-                  platform: Optional[str] = None, busy: Optional[bool] = None) -> dict:
+                  platform: Optional[str] = None, busy: Optional[bool] = None,
+                  kinds: Optional[list] = None, prefer: Optional[list] = None) -> dict:
         """Katılan bilgisayar soruyor: 'bana iş var mı?'. Aynı zamanda varlık sinyalidir."""
         if self.network != "team":
             return {"team_mode": False, "task": None,
                     "message": "Master ekip modunda değil; panelde sağ üstten 'Ekip' seçilmeli."}
-        member = self.pool.touch(name, model, ip=ip, platform=platform)
+        member = self.pool.touch(name, model, ip=ip, platform=platform, kinds=kinds, prefer=prefer)
         payload, from_queue = self.pool.next_for(member["name"], busy=busy)
         if payload is not None and from_queue:
             self.events.add("assign", f"TASK_ASSIGN → {MEMBER_PREFIX}{member['name']}: "
@@ -465,8 +517,42 @@ class ControlCenter:
         return {"team_mode": True, "name": member["name"], "agent_name": MEMBER_PREFIX + member["name"],
                 "task": payload}
 
+    def pool_info(self) -> dict:
+        """GET /api/pool/info: ağdaki 'Ekibe katıl' kartları açık ekipleri bununla bulur."""
+        snap = self.pool.snapshot() if self.network == "team" else {"active": 0, "waiting": 0}
+        return {"team_mode": self.network == "team",
+                "name": socket.gethostname().split(".")[0].lower(),
+                "active": snap["active"], "waiting": snap["waiting"]}
+
     def pool_leave(self, name: str) -> None:
         self.pool.leave(name)
+
+    def pool_giveback(self, name: str, task_id: str, reason: str = "") -> bool:
+        """Üye görevi yapamadı (RAIF işi başarısız): görev ekipteki başka bilgisayara gider."""
+        return self.pool.give_back(name, task_id, reason)
+
+    # ---------- RAIF DGX ekip üyesi (raif_worker.py) ----------
+    def sync_raif_member(self) -> None:
+        """Ekip modunda ve shared/raif_local.json varsa RAIF DGX ekibe katılır (backend gibi
+        büyük işleri o yapar); değilse durdurulur. RAIF'e ulaşılamazsa üye kendiliğinden
+        katılmaz, sistem eskisi gibi akar."""
+        conf = None
+        if self.network == "team":
+            try:
+                import raif_client
+                conf = raif_client.settings()
+            except ImportError:
+                conf = None
+        if conf and conf.get("tasks"):
+            if self.raif_worker is None or not self.raif_worker.running:
+                from raif_worker import RaifWorker
+                self.raif_worker = RaifWorker(self, conf)
+                self.raif_worker.start()
+                self.events.add("system", f"RAIF DGX ekip üyesi açıldı ({conf['model']}; "
+                                          f"üstlendiği görevler: {', '.join(conf['tasks'])})")
+        elif self.raif_worker is not None:
+            self.raif_worker.stop()
+            self.raif_worker = None
 
     # ---------- bu panelin ekibe katılması (pool_worker.py) ----------
     def join_status(self, refresh: bool = False) -> dict:
@@ -475,7 +561,8 @@ class ControlCenter:
         cached = getattr(self, "_join_defaults", None)
         if refresh or cached is None or time.monotonic() - cached[0] > 20:
             port = (urlparse(self.master_url).port if self.master_url else None) or 8000
-            cached = self._join_defaults = (time.monotonic(), pool_worker.join_defaults(port))
+            cached = self._join_defaults = (time.monotonic(), pool_worker.join_defaults(
+                port, team_mode_here=self.network == "team"))
         status = self.pool_worker.status() if self.pool_worker else {"active": False}
         return {**cached[1], **status}
 
@@ -530,6 +617,7 @@ class ControlCenter:
         for name in changed:
             self.status.pop(name, None)
             self.last_seen.pop(name, None)
+        self._join_defaults = None  # "Ekibe katıl": bu bilgisayar Master mı, değişti
         dropped = [n for n in changed if n not in new]  # ör. ekip modunda sabit ajan yok
         if dropped:
             with self._connect() as conn:
@@ -540,6 +628,7 @@ class ControlCenter:
                  "team": "Ekip (katılan bilgisayarlar)"}.get(mode, "Yerel (bu bilgisayar)")
         self.events.add("system", f"Ağ modu: {label}")
         self.start_local_agents()
+        self.sync_raif_member()
         self.poll_once()
         return self.network_info()
 
@@ -1024,6 +1113,7 @@ class ControlCenter:
                 ok, error = False, f"{item['agent_name']} ajanına ulaşılamadı: {exc}"
             with self._connect() as conn:
                 if ok:
+                    self._pool_delivered.pop(str(item["task_id"] or ""), None)
                     mark_retry_sent(conn, item["routing_id"])
                     conn.commit()
                     self._sync_pool_routing()
@@ -1118,9 +1208,31 @@ class ControlCenter:
         self._sync_pool_routing()  # ekipten gelen sonuç, ataması DB'ye yazılmadan gelmiş olabilir
         if self._is_review_result(message):  # S4-04: review ajanının inceleme sonucu
             return self._record_review_result(message)
+        wire, sender = str(message.get("task_id") or ""), str(message.get("agent_name") or "")
+        delivered = self._pool_delivered.get(wire)
+        if sender.startswith(MEMBER_PREFIX) and delivered and delivered != sender:
+            # Görev, bağlantısı koptu sanılan bilgisayardan başkasına da verilmişti ve onlardan
+            # birinin sonucu zaten kabul edildi (görev incelemede bekliyor olabilir): ikinci
+            # sonuç yok sayılır, bilgisayar boşa çıkar.
+            self.pool.release(sender, wire)
+            self.events.add("system", f"TASK_RESULT ← {sender}: görev {delivered} tarafından "
+                                      "bitirilmişti, bu sonuç yok sayıldı", agent=sender, task_id=wire)
+            return {"task_id": wire, "agent_name": sender, "recorded": False,
+                    "reason": f"Görevin sonucu {delivered} tarafından zaten gönderildi"}
         with self._connect() as conn:
             info = receive_result(conn, message)
         agent, category = info["agent_name"], info["category"]
+        sender = info.get("sender") or agent
+        if info["recorded"] and str(sender).startswith(MEMBER_PREFIX):
+            self._pool_delivered[wire] = sender
+            while len(self._pool_delivered) > 500:
+                self._pool_delivered.pop(next(iter(self._pool_delivered)))
+        if info.get("took_over_from"):
+            self.events.add("system", f"{agent}: geç gelen sonuç kabul edildi (görev bağlantısı koptu "
+                                      f"sanılıp {info['took_over_from']} üzerine alınmıştı)",
+                            agent=agent, task_id=info["task_id"])
+        if not info["recorded"] and str(sender).startswith(MEMBER_PREFIX):
+            self.pool.release(sender, info["task_id"])  # görevi başkası bitirdi: bilgisayar boşa çıksın
         if not info["recorded"]:
             self.events.add("system", f"TASK_RESULT ← {agent}: {category} için {info['reason']}",
                             agent=agent, task_id=info["task_id"])
@@ -1547,8 +1659,13 @@ class ControlCenter:
     def _client_for(self, requirement_id) -> "_LoggingClient":
         client = self._clients.get(requirement_id)
         if client is None:  # ör. sistem yeniden başlatıldıktan sonra gelen sonuç
+            context = {}
+            with self._connect() as conn:  # parça parça yapımın planı kaybolmasın
+                plan = load_plan(conn, requirement_id)
+            if plan:
+                context = {"build_mode": "parca", "plan": plan}
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
-                                    pool_assign=self._pool_assign)
+                                    context=context, pool_assign=self._pool_assign)
         return client
 
     def _continue_chain(self, message: dict, info: dict, fail_dependents: bool = True) -> list:
@@ -1631,7 +1748,9 @@ class ControlCenter:
         self.check_exhausted_reclaims()  # S4-06 Loop Guard
         with self._connect() as conn:
             # S4-04: incelemesi süren görevlerin ajanı işini bitirdi; onlar zaman aşımına düşmez
-            expired = expire_overdue(conn, self.task_timeout,
+            # parça parça yapımda bir adım birkaç kısa LLM çağrısından oluşur: süre iki katı
+            timeout = self.task_timeout * (2 if self.build_mode == "parca" else 1)
+            expired = expire_overdue(conn, timeout,
                                      skip=code_review.open_review_task_rows(conn))
             for item in expired:  # S3-07: zaman aşımına uğrayanı bekleyenler de failed olur
                 row = conn.execute("SELECT id FROM tasks WHERE task_id = ?",
@@ -1685,24 +1804,38 @@ class ControlCenter:
     # ---------- LLM ----------
     def llm_status(self) -> dict:
         from llm_client import OllamaClient
-        client = OllamaClient(model=config.MASTER_MODEL, base_url=config.OLLAMA_HOST,
+        client = OllamaClient(model=config.MASTER_MODEL, base_url=_master_host(),
                               think=getattr(config, "OLLAMA_THINK", None))
-        return {"ollama": client.health_check(), "model": config.MASTER_MODEL}
+        info = {"ollama": client.health_check(), "model": config.MASTER_MODEL}
+        try:   # plan analizi RAIF DGX'te mi (shared/raif_local.json)
+            import raif_client
+            info["plan"] = raif_client.label()
+        except Exception:  # noqa: BLE001
+            info["plan"] = ""
+        return info
 
     def _make_llm(self, mode: str):
         if self._llm_factory:
             return self._llm_factory(mode)
         if mode == "ollama":
             from llm_client import OllamaClient
-            return OllamaClient(model=config.MASTER_MODEL, base_url=config.OLLAMA_HOST,
+            uzak = _master_host() != config.OLLAMA_HOST
+            # Uzak Master (ör. DGX) kendi model listesini taşır; yerel listeye göre düşürülmez
+            model = config.MASTER_MODEL if uzak else self._usable_model(config.MASTER_MODEL, "Master")
+            return OllamaClient(model=model, base_url=_master_host(),
                                 timeout=config.OLLAMA_TIMEOUT,
                                 think=getattr(config, "OLLAMA_THINK", None))
         from main import MockLLM
         return MockLLM()
 
     # ---------- görev dağıtımı ----------
-    def run(self, requirement: str, mode: str = "mock") -> dict:
-        """Gereksinimi böler, ajanlara dağıtır, sonucu döndürür."""
+    def run(self, requirement: str, mode: str = "mock", build_mode: Optional[str] = None) -> dict:
+        """Gereksinimi böler, ajanlara dağıtır, sonucu döndürür.
+        build_mode: "tek" (her ajan dosyasını tek seferde yazar) ya da "parca" (Sprint 5:
+        Master önce plan.md hazırlar, ajanlar dosyalarını parça parça büyütür)."""
+        build_mode = build_mode or getattr(config, "BUILD_MODE", "tek")
+        if build_mode not in BUILD_MODES:
+            raise ValueError(f"Bilinmeyen yapım biçimi: {build_mode} (tek / parca)")
         text = " ".join(str(requirement or "").split())
         if len(text) < getattr(config, "MIN_REQUIREMENT_LENGTH", 10):
             raise ValueError("Gereksinim en az 10 karakter olmalı.")
@@ -1716,12 +1849,25 @@ class ControlCenter:
             if team and not self.pool.has_active():
                 raise RuntimeError("Ekipte aktif bilgisayar yok. Ekip arkadaşları kendi panellerindeki "
                                    "'Ekibe katıl' kartından modellerini seçip Aktif et'e basmalı.")
-            tasks = break_down(self._make_llm(mode), text)
+            llm = self._make_llm(mode)
+            tasks = break_down(llm, text)
             self.events.add("run", f"Gereksinim {len(tasks)} alt göreve bölündü")
             # S3-05: ajan görevi çalıştırırken gereksinimi ve LLM modunu bilsin
+            shared_context = {"requirement": text, "llm": mode}
+            plan = None
+            if build_mode == "parca":
+                # Sprint 5: plan parça parça detaylandırılır; her adım mesaj akışında görünür
+                plan = make_plan(llm, text, on_step=lambda msg: self.events.add("run", msg))
+                if plan.get("fallback"):
+                    self.events.add("run", "Plan parçalara bölünemedi: bu yapım tek seferde yapılıyor")
+                    plan, build_mode = None, "tek"
+                else:
+                    shared_context.update(build_mode="parca", plan=plan)
+                    from task_dependencies import parallel_with_plan
+                    parallel_with_plan(tasks)   # frontend backend'i beklemez, aynı anda çalışır
+            self.build_mode = build_mode
             client = _LoggingClient(self.events, self.endpoints, timeout=config.DISPATCH_TIMEOUT,
-                                    context={"requirement": text, "llm": mode},
-                                    pool_assign=self._pool_assign)
+                                    context=shared_context, pool_assign=self._pool_assign)
             self._begin_distributing()
             try:
                 with self._connect() as conn:
@@ -1735,6 +1881,11 @@ class ControlCenter:
                         result = distribute(conn, text, tasks, send=client, endpoints=self.endpoints,
                                             config=config)
                 self._clients[result["requirement_id"]] = client
+                if plan is not None:
+                    with self._connect() as conn:
+                        save_plan(conn, result["requirement_id"], plan)
+                        conn.commit()
+                    self._write_project(result["requirement_id"])
                 self._sync_pool_routing()
             finally:
                 self._finish_distributing()
@@ -1749,6 +1900,9 @@ class ControlCenter:
             return {
                 "requirement_id": result["requirement_id"],
                 "llm": mode,
+                "build_mode": build_mode,
+                "master_usage": llm.usage() if callable(getattr(llm, "usage", None)) else None,
+                "plan_parts": [p["name"] for p in plan["parts"]] if plan else [],
                 "sent": result["sent"],
                 "waiting": result.get("waiting", 0),
                 "failed": result["failed"],
@@ -1798,3 +1952,6 @@ class ControlCenter:
         if self.pool_worker is not None:
             self.pool_worker.stop()
             self.pool_worker = None
+        if self.raif_worker is not None:
+            self.raif_worker.stop()
+            self.raif_worker = None

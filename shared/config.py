@@ -29,12 +29,33 @@ def _ollama_url(value: str) -> str:
 # OLLAMA_HOST ortam değişkeniyle değiştirilebilir
 # (ör. WSL'de Ollama Windows'taysa: export OLLAMA_HOST=http://192.168.176.1:11434)
 OLLAMA_HOST = _ollama_url(os.environ.get("OLLAMA_HOST", ""))
+# Planı yapan Master başka bir Ollama'ya bağlanabilir: OLLAMA_MASTER_HOST (ör. üniversitenin DGX
+# Spark'ına kurulan SSH tüneli → http://localhost:11500). Boşsa Master da bu bilgisayarınkini
+# kullanır; kodu yazan ajanlar her durumda OLLAMA_HOST'u kullanır.
+MASTER_OLLAMA_HOST = _ollama_url(os.environ.get("OLLAMA_MASTER_HOST", "")) or OLLAMA_HOST
 DEFAULT_MODEL = "llama3.2"
 
 # Master Agent settings (S1-05)
-MASTER_MODEL = "qwen3.5:4b"  # model değerlendirmesinde Master için önerilen (S2-02)
+# model değerlendirmesinde Master için önerilen (S2-02); OLLAMA_MASTER_MODEL ya da tam_deneme --master ile değişir
+# Sprint 5: 9B Master planı temiz yazar (4B'de analiz JSON'u sık bozuluyor, tablolar düşüyordu);
+# kodu yazan ajanlar qwen2.5-coder:7b'de kalır.
+# DGX ayarlıysa (shared/raif_local.json) plan DGX'te yapılır; Master'ın yerel modeli yalnızca yedektir.
+# O zaman varsayılan, ekip üyesinin zaten yüklü 7B modelidir: 9B (~10 GB) + 7B birlikte 16 GB'lık
+# Mac'i takasa sokup dondurdu (5 Ara). OLLAMA_MASTER_MODEL her zaman önceliklidir.
+_RAIF_CONF = os.environ.get("CM_RAIF_CONFIG") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                              "raif_local.json")
+_DGX = os.environ.get("CM_RAIF", "1") != "0" and os.path.isfile(_RAIF_CONF)
+MASTER_MODEL = os.environ.get("OLLAMA_MASTER_MODEL") or ("qwen2.5-coder:7b" if _DGX else "qwen3.5:9b-q8_0")
 OLLAMA_THINK = False  # qwen3.5 düşünme modu kapalı; None verilirse Ollama varsayılanı kullanılır
 OLLAMA_TIMEOUT = 120  # seconds, LLM isteği zaman aşımı
+# Bağlam uzunluğu (token). Ollama'nın varsayılanı (2048-4096) uzun prompt'un başını sessizce
+# keser; ajan prompt'ları (kurallar + belge + önceki kod) 4-8 bin token. Bellek azsa düşürün:
+# export OLLAMA_NUM_CTX=8192
+OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX") or 16384)
+# Bir cevabın en fazla token sayısı (Ollama num_predict). Küçük modeller bazen kendini tekrar eden
+# bir döngüye girer ve zaman aşımına kadar yazar; tek seferde bütün app.py ~3000 token tutar.
+# Parça parça yazımda roller daha küçük sınır verir (fonksiyonlar/testler için 800-1600).
+OLLAMA_NUM_PREDICT = int(os.environ.get("OLLAMA_NUM_PREDICT") or 6000)
 MIN_REQUIREMENT_LENGTH = 10  # karakter, temizlenmiş gereksinim için alt sınır
 
 # Redis (task queue) settings
@@ -45,6 +66,9 @@ REDIS_DB = 0
 # Agent settings
 HEARTBEAT_INTERVAL = 30  # seconds
 TASK_TIMEOUT = 900  # 15 minutes
+# Sprint 5: "tek" = her ajan dosyasını tek seferde yazar; "parca" = Master önce plan.md
+# hazırlar, ajanlar dosyalarını parça parça büyütür (panelde ve tam_deneme --parca ile seçilir)
+BUILD_MODE = "parca"  # Sprint 5: plan + parça parça yapım (iskelet + fonksiyon); "tek" eski yöntem
 
 # S4-05: geçici hatalarda (Ollama kapalı, ajan kapandı, zaman aşımı) aynı ajana yeniden deneme
 MAX_TASK_RETRIES = 3        # en fazla kaç kez

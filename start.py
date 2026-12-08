@@ -71,13 +71,16 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         from migrate_review import migrate_review
         migrate_review(db_path, verbose=False)
         with sqlite3.connect(db_path) as conn:
-            added = seed_agents(conn)
+            seed_agents(conn)
             from migrate_reassign import add_reassign_columns
             add_reassign_columns(conn)
-        if added:  # yeni eklenen ajanların (agent_ilayda, agent_melisa_review) puanları da yazılsın
-            from import_model_scores import import_scores
-            with contextlib.redirect_stdout(io.StringIO()):
-                import_scores()
+        # Ajan modelleri ve puanları her başlatmada koddaki AGENT_MODELS'ten yazılır. Önceden yalnızca
+        # yeni ajan eklenince yazılıyordu; Sprint 5'te Master 9B'ye, backend/testing 7B'ye geçince
+        # eski veritabanında 4B / gemma kalıyordu (panel yanlış modeli gösteriyordu).
+        from import_model_scores import import_scores
+        with contextlib.redirect_stdout(io.StringIO()):
+            import_scores()
+        _sync_master_model(db_path)
         return "mevcut veritabanı kullanılıyor"
 
     from seed_agents import seed_agents
@@ -91,7 +94,18 @@ def prepare_database(db_path: Path, fresh: bool) -> str:
         add_reassign_columns(conn)
     with contextlib.redirect_stdout(io.StringIO()):  # import betiğinin satır satır çıktısını gizle
         import_scores()
+    _sync_master_model(db_path)
     return "veritabanı sıfırdan kuruldu"
+
+
+def _sync_master_model(db_path: Path) -> None:
+    """Panelin Master kartı, Master'ın gerçekten kullandığı modeli göstersin (OLLAMA_MASTER_MODEL ile
+    değiştirildiyse de). Ölçülmemiş modelin puanları boş kalır."""
+    if AGENT_MODELS.get("agent_mahmut") == config.MASTER_MODEL:
+        return
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE agents SET model_name = ?, coding_score = NULL, reasoning_score = NULL, "
+                     "context_score = NULL WHERE agent_name = 'agent_mahmut'", (config.MASTER_MODEL,))
 
 
 def tailscale_instructions(endpoints: dict, port: int) -> str:
@@ -121,6 +135,10 @@ def main(argv=None) -> None:
     parser.add_argument("--no-browser", action="store_true", help="Tarayıcıyı açma")
     parser.add_argument("--tailscale", action="store_true",
                         help="Ajanlar Tailscale'deki bilgisayarlarda (config.TAILSCALE_ENDPOINTS)")
+    parser.add_argument("--model", default=None,
+                        help="Yerel modda bütün ajanlar bu Ollama modelini kullanır (ör. "
+                             "qwen2.5-coder:7b): tek bilgisayarda modeller arasında yükleme "
+                             "beklemesi olmaz")
     parser.add_argument("--ekip", action="store_true",
                         help="Ekip modu: görevler 'Ekibe katıl' ile eklenen bilgisayarlara gider")
     args = parser.parse_args(argv)
@@ -135,8 +153,11 @@ def main(argv=None) -> None:
 
     # S3-05: yerel ajanlar görev sonuçlarını panelin /api/results adresine gönderir
     from github_publisher import GitHubSession
+    extra = {"model_override": args.model} if args.model else {}
     control = ControlCenter(db_path, endpoints=endpoints, master_url=f"http://127.0.0.1:{args.port}",
-                            github=GitHubSession())
+                            github=GitHubSession(), **extra)
+    if args.model:
+        print(f"Yerel ajanların hepsi {args.model} modelini kullanacak.")
     control.events.add("system", f"Sistem başlatıldı ({db_note})")
     if args.tailscale:
         print(tailscale_instructions(endpoints, args.port))

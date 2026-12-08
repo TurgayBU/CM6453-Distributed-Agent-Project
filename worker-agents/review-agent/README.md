@@ -82,6 +82,37 @@ python3 worker-agents/review-agent/role.py --project projects/1 --category backe
 
 Ciddi sorun varsa çıkış kodu 2 olur ve rapor `projects/1/review/backend.md` dosyasına yazılır.
 
+## Gerçek modelle demo (Sprint 5)
+
+[`inceleme_demo.py`](../../inceleme_demo.py), sistemdeki inceleme akışını tek bilgisayarda ve panelsiz çalıştırır:
+
+1. Hatalı bir backend'le başlar: örnek kütüphane API'si + SQL injection içeren bir arama özelliği.
+2. Review ajanı kodu inceler.
+3. Ciddi sorunlar backend ajanının düzeltme yoluyla gerçek modele gönderilir.
+4. Düzeltilen kod derlenir, sunucu başlatılır ve endpoint'ler denenir.
+5. Kod tekrar incelenir.
+
+```bash
+python3 inceleme_demo.py                 # qwen2.5-coder:7b, en fazla 2 düzeltme turu
+```
+
+İlk gerçek çalıştırma (2026-12-02, MacBook Pro M2 16 GB, `qwen2.5-coder:7b`):
+
+| Tur | Ciddi | Ne oldu |
+|---|---|---|
+| 1 | 3 | SQL injection + `do_POST` / `do_PUT`'ta hata yönetimi yok → backend ajanına geri gönderildi, model 73 sn'de düzeltti |
+| 2 | 1 | İstek gövdesi hâlâ try'sız okunuyordu → tekrar gönderildi, 86 sn'de düzeltildi |
+| 3 | 0 | ✅ Onaylandı |
+
+Toplam yaklaşık 3,5 dakika sürdü. Arama sorgusu `f"... LIKE '%{q}%'"` iken `"... LIKE ?", (f"%{q}%",)` oldu.
+
+Bu deneme backend ajanının canlı kontrolünde bir hata da ortaya çıkardı:
+- Kontrol, ödünç kaydı için önce `deneme@example.com` ile bir üye ekliyor, sonra üye eklemeyi aynı e-postayla deniyordu.
+- Hata yönetimi eklenmiş doğru kod, bu çakışmada `400 UNIQUE` döndüğü için 3 kez reddedildi.
+- Hata yönetimi olmayan eski kod ise çöküp cevap vermediği için kontrolden geçiyordu.
+
+Bağlantı için eklenen kayıt artık farklı değerler kullanıyor (`deneme1@example.com`). Testi: `tests/test_backend_role.py::test_roundtrip_reference_record_does_not_collide_with_unique_fields`.
+
 ## Testler
 
 ```bash

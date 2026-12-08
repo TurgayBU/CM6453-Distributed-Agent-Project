@@ -187,3 +187,30 @@ def test_gorev_rozeti_db_degil_ajanin_kuyrugundan_gelir(db_path):
         assert cc.agent_runtime("agent_esra")["current_task"] is None
     finally:
         cc.shutdown()
+
+
+def test_uzak_master_modeli_yerel_listeye_gore_dusurulmez(db_path, monkeypatch):
+    """Master DGX gibi başka bir Ollama'daysa model orada yüklüdür: yerel listeye bakıp
+    düşürmek yanlış olur (bu bilgisayarda qwen3:30b-a3b yok ama uzakta var)."""
+    import control_center
+
+    cc = ControlCenter(db_path)
+    monkeypatch.setattr(cc, "_installed_models", lambda: ["qwen2.5-coder:7b"])
+    monkeypatch.setattr(control_center.config, "MASTER_MODEL", "qwen3:30b-a3b")
+    yapilan = {}
+
+    class SahteIstemci:
+        def __init__(self, model, base_url, **kwargs):
+            yapilan.update(model=model, base_url=base_url)
+
+    monkeypatch.setitem(sys.modules, "llm_client", type(sys)("llm_client"))
+    sys.modules["llm_client"].OllamaClient = SahteIstemci
+
+    monkeypatch.setattr(control_center.config, "MASTER_OLLAMA_HOST", "http://localhost:11500")
+    cc._make_llm("ollama")
+    assert yapilan == {"model": "qwen3:30b-a3b", "base_url": "http://localhost:11500"}
+
+    # aynı bilgisayardaysa eski davranış: yüklü olmayan model yüklü olana düşer
+    monkeypatch.setattr(control_center.config, "MASTER_OLLAMA_HOST", control_center.config.OLLAMA_HOST)
+    cc._make_llm("ollama")
+    assert yapilan["model"] == "qwen2.5-coder:7b"

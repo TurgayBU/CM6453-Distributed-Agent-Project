@@ -459,3 +459,183 @@ def test_rerun_tests_endpoint_updates_details_without_calling_llm(tmp_path):
 
 
 
+
+
+def test_testlerin_hepsi_kendi_hatasiyla_kalirsa_test_dosyasi_bozuktur():
+    """Tam deneme (kütüphane): 5 testin 5'i 'NameError: name SCHEMA is not defined' ile kaldı
+    ve 'backend testleri geçemedi' sayıldı; sorun testteydi, test yeniden yazılmalıydı."""
+    import unittest_report as u
+    app = "TABLES = ['books']\ndef list_books():\n    return []\n"
+    broken = ("import unittest, app\nclass T(unittest.TestCase):\n"
+              "    def test_a(self): self.assertIn('books', SCHEMA)\n"
+              "    def test_b(self): self.assertTrue(SCHEMA)\n")
+    r = u.run_unittest(broken, app)
+    assert r["failure_kind"] == u.TEST_FILE_BROKEN and "NameError" in r["error"]
+    backend_bug = ("import unittest, app\nclass T(unittest.TestCase):\n"
+                   "    def test_a(self): self.assertEqual(app.list_books(), [1])\n"
+                   "    def test_b(self): self.assertTrue(app.TABLES)\n")
+    assert u.run_unittest(backend_bug, app)["failure_kind"] == u.BACKEND_FAILURE
+    mixed = broken.replace("self.assertTrue(SCHEMA)", "self.assertEqual(app.list_books(), [1])")
+    assert u.run_unittest(mixed, app)["failure_kind"] == u.BACKEND_FAILURE   # biri gerçek bulgu
+
+
+# Tam deneme (27 Kasım, qwen2.5-coder:7b): 3 denemenin 3'ünde de bu kalıp; testler hiç bitmedi
+HANGING_TESTS = """import unittest
+import threading
+import time
+import urllib.request
+from http.server import HTTPServer
+from app import Handler, ENDPOINTS, SCHEMA, db
+
+class TestLibraryAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server_thread = threading.Thread(target=lambda: HTTPServer(("0.0.0.0", 9000), Handler).serve_forever())
+        cls.server_thread.start()
+        time.sleep(1)  # Wait for the server to start
+
+    @classmethod
+    def tearDownClass(cls):
+        conn = db()
+        conn.execute("DELETE FROM Books")
+        conn.commit()
+        conn.close()
+        cls.server_thread.join()
+
+    def test_list_books(self):
+        response = urllib.request.urlopen("http://0.0.0.0:9000/api/books")
+        self.assertEqual(response.status, 200)
+
+if __name__ == "__main__":
+    unittest.main()
+"""
+
+
+def test_kapanmayan_sunucu_calistirmadan_yakalanir():
+    problem = role.server_lifecycle_problem(HANGING_TESTS)
+    assert problem and "shutdown()" in problem and "daemon=True" in problem
+    joined = HANGING_TESTS.replace("cls.server_thread.join()", "cls.server.shutdown()\n        cls.server_thread.join()")
+    assert "join()" in role.server_lifecycle_problem(joined)
+    assert role.server_lifecycle_problem(role.TEST_SKELETON) is None
+    v = role.validate(HANGING_TESTS, {"files": {"backend/app.py": "x = 1"}})
+    assert not v.ok and "shutdown" in v.reason                 # 30 sn beklemeden
+
+
+def test_iskelet_prompta_girer_ve_kendisi_calisir():
+    import unittest_report as u
+    prompt = role.build_prompt({"title": "Testler"}, {})
+    assert "setUpClass" in prompt and "port 0" in prompt and "NEVER call join()" in prompt
+    app = ("import json\nfrom http.server import BaseHTTPRequestHandler\n"
+           "class Handler(BaseHTTPRequestHandler):\n"
+           "    def log_message(self, *a): pass\n"
+           "    def do_GET(self):\n"
+           "        body = json.dumps([]).encode()\n"
+           "        self.send_response(200); self.end_headers(); self.wfile.write(body)\n")
+    report = u.run_unittest(role.TEST_SKELETON, app, timeout=20)
+    assert report["failure_kind"] is None and report["passed"] == 1
+
+
+NOTES_APP = '''import json
+import sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+DB = "app.db"
+SCHEMA = """
+CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL);
+"""
+ENDPOINTS = [{"method": "POST", "path": "/api/notes", "description": "Create a note"}]
+
+
+def db():
+    return sqlite3.connect(DB)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        try:
+            conn = db()
+            cur = conn.execute("INSERT INTO notes (title) VALUES (?)", (data["title"],))
+            conn.commit()
+            status, body = 201, {"id": cur.lastrowid}
+        except sqlite3.Error as exc:
+            status, body = 500, {"error": str(exc)}
+        out = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(out)
+
+
+if __name__ == "__main__":
+    db().executescript(SCHEMA)
+    HTTPServer(("0.0.0.0", 9000), Handler).serve_forever()
+'''
+
+NOTES_TEST_NO_TABLES = '''import json
+import threading
+import unittest
+import urllib.request
+from http.server import HTTPServer
+
+from app import Handler
+
+
+class TestAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_create_note(self):
+        req = urllib.request.Request(self.base + "/api/notes", data=json.dumps({"title": "a"}).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 201)
+            self.assertIn("id", json.loads(resp.read()))
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
+def test_tablolar_test_oncesi_kurulur():
+    """Tam deneme (27 Kasım, not uygulaması): backend tabloları yalnızca __main__'de kuruyor,
+    testler app'i import ettiği için her istek 'no such table' ile 500 döndü; doğru backend
+    0/3 test geçti. Artık testler tablolar kurulmuş halde çalışır."""
+    report = role.run_saved_tests(NOTES_TEST_NO_TABLES, NOTES_APP)
+    assert report["passed"] == 1 and report["failed"] == 0 and report["failure_kind"] is None, report
+
+
+def test_iskelet_tablolari_kendisi_de_kurar():
+    """Proje indirilip testler elle çalıştırılınca da (python -m unittest) tablolar olsun;
+    şema 'IF NOT EXISTS' içermese de ikinci kurulum testi bozmasın."""
+    skeleton = role.TEST_SKELETON.replace('status, body = self.request("GET", "/api/books")',
+                                          'status, body = self.request("POST", "/api/notes", {"title": "a"})'
+                                          ).replace("self.assertEqual(status, 200)", "self.assertEqual(status, 201)"
+                                          ).replace("self.assertIsInstance(body, list)", "self.assertIn('id', body)")
+    assert '"POST", "/api/notes"' in skeleton
+    assert "conn.executescript" in skeleton
+    report = role.run_saved_tests(skeleton, NOTES_APP)
+    assert report["failure_kind"] is None and report["passed"] == 1, report
+
+
+def test_test_icinden_test_cagrisi_reddedilir():
+    """Tam deneme (27 Kasım, 2. kısa koşu): test_get_note `_, note = self.test_create_note()`
+    yaptı; 3 testin 2'si 'cannot unpack non-iterable NoneType' ile kaldı."""
+    code = NOTES_TEST_NO_TABLES.replace(
+        "    def test_create_note(self):",
+        "    def test_get_note(self):\n        _, note = self.test_create_note()\n\n    def test_create_note(self):")
+    check = role.validate(code, {"files": {"backend/app.py": NOTES_APP}})
+    assert not check.ok and "self.test_create_note()" in check.reason and "yardımcı metot" in check.reason
+    assert "Never call one test method from another" in role.build_prompt({"title": "t"}, {})
+    # test_ ile başlamayan yardımcı serbest
+    assert role.test_call_problem("def create(self): ...\n    self.create()\n    self.testing_mode()") is None
+

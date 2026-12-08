@@ -25,6 +25,22 @@ CATEGORY_DEPENDENCIES = {
 }
 
 
+# Sprint 5, parça parça yapım: frontend sözleşmeden yazılır, backend'in dosyasına ihtiyacı yok.
+# Database bitince backend (ekip modunda RAIF DGX) ve frontend (bilgisayar) aynı anda çalışır;
+# önceden bilgisayar backend bitene kadar boş bekliyordu (yapım 12: 1:36 boşta). Backend bir
+# endpoint'i yazamazsa entegrasyon bunu yakalar, çakışma çözümü (S4-07) düzeltme gönderir.
+PLAN_DEPENDENCIES = {"frontend": ["database"]}
+
+
+def parallel_with_plan(tasks):
+    """Plan (sözleşme) varken frontend backend'i beklemez."""
+    for t in tasks:
+        if t.get("category") in PLAN_DEPENDENCIES:
+            t["depends_on"] = list(PLAN_DEPENDENCIES[t["category"]])
+    validate_dependencies(tasks)
+    return tasks
+
+
 class DependencyError(ValueError):
     """Görev sırası bağımlılık kuralını bozuyor."""
 

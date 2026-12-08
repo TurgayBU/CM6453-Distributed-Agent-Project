@@ -156,3 +156,14 @@ def test_bilinmeyen_ip_de_hatirlanan_secim(started, monkeypatch):
     join.save_choice("agent_merve")
     join.main([])
     assert started["argv"][1] == "agent_merve"
+
+
+def test_master_bilgisayar_kendi_ekibine_kendi_adresiyle_katilir():
+    """20261204: Master olan bilgisayarda 'Ekibe katıl' kartı tarayıcının hatırladığı eski bir
+    Master adresini (başka ekip) kullandı; ekip arkadaşı bağlanamadı ("Master cevap vermedi").
+    team_mode_here iken kayıtlı adres kullanılmaz, kendi adresi (default_master) gelir."""
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "web" / "js" / "join.js").read_text(encoding="utf-8")
+    assert "const savedOk = !st.team_mode_here && saved.master_url" in js
+    import pool_worker
+    assert pool_worker.join_defaults(8000, team_mode_here=True)["default_master"] == "http://127.0.0.1:8000"

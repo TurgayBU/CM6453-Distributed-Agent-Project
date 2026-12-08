@@ -113,6 +113,28 @@ def _routing_history(conn, row_id: int, routing_cols: set[str]):
     return history, reassigned_from, reassigned_to
 
 
+def _plan_card(conn, req_id: int) -> Optional[dict]:
+    """Panelin Plan kartı: planı kim yaptı (RAIF DGX / yerel model / dosya), tablolar, parçalar.
+    Plan yoksa (tek seferde yapım) None."""
+    if not _table_exists(conn, "build_plans"):
+        return None
+    row = conn.execute("SELECT plan FROM build_plans WHERE requirement_id = ?", (req_id,)).fetchone()
+    if not row:
+        return None
+    try:
+        plan = json.loads(row[0])
+    except (ValueError, TypeError):
+        return None
+    if not plan.get("planner"):
+        return None   # bu bilgi eklenmeden önceki plan: kimin yaptığı bilinmiyor, kart gösterilmez
+    contract = plan.get("contract") or {}
+    tables = [e.get("name") for e in contract.get("entities") or []] or list(plan.get("resources") or {})
+    return {**plan["planner"],
+            "tables": [t for t in tables if t],
+            "parts": [p.get("name") for p in plan.get("parts") or []],
+            "endpoints": len(contract.get("endpoints") or [])}
+
+
 def requirement_progress(conn, requirement_id: Optional[int] = None,
                          now: Optional[datetime] = None) -> Optional[dict]:
     """Gereksinimin adım adım durumu. Gereksinim yoksa None."""
@@ -220,10 +242,13 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
         step["review"] = code_review.review_view(conn, row_id) if has_reviews else None
         report = code_review.report_for_task(conn, row_id) if has_reviews else None
         if report:
-            path, text = report
+            # report_text: "text" adı gereksinim metnini (yukarıda) ezip panelin başlığında
+            # inceleme raporunu gösteriyordu
+            path, report_text = report
             step["files"] = [f for f in step["files"] if f["path"] != path] + [{
-                "path": path, "lines": text.count("\n") + (0 if text.endswith("\n") or not text else 1),
-                "bytes": len(text.encode("utf-8"))}]
+                "path": path,
+                "lines": report_text.count("\n") + (0 if report_text.endswith("\n") or not report_text else 1),
+                "bytes": len(report_text.encode("utf-8"))}]
         steps.append(step)
 
     order = {c: i for i, c in enumerate(PIPELINE)}
@@ -235,16 +260,19 @@ def requirement_progress(conn, requirement_id: Optional[int] = None,
     finished = total > 0 and counts["pending"] + counts["in_progress"] == 0
     if not finished:
         state = "running"
-    elif counts["failed"] == 0:
+    elif counts["failed"] == 0 and not any("(eksik:" in str(st.get("summary") or "") for st in steps):
         state = "done"
     elif counts["done"] == 0:
         state = "failed"
     else:
+        # bir adım başarısız ya da bir parçası eklenemedi (tam deneme 20261202-125901: randevu
+        # oluşturma eklenemediği halde sonuç "done" görünüyordu)
         state = "partial"
     end = (last_finish or now) if finished else now
 
     from conflict_resolution import conflict_records
     return {
+        "plan": _plan_card(conn, req_id),
         "conflicts": conflict_records(conn, req_id),
         "requirement": {"id": req_id, "text": text},
         "state": state,

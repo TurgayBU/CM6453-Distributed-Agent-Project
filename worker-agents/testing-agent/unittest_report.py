@@ -72,6 +72,19 @@ def parse_unittest_output(output: str) -> dict:
     }
 
 
+def failure_lines(output: str) -> dict:
+    """{"TestAPI.test_x": "AssertionError: 3 != 1", ...}: her geçmeyen testin son hata satırı."""
+    out = {}
+    for block in re.split(r"^={50,}$", output or "", flags=re.M)[1:]:
+        head = _NAME_RE.search(block)
+        if not head:
+            continue
+        errors = [ln.strip() for ln in block.splitlines()
+                  if re.match(r"^[A-Za-z_][\w.]*(Error|Exception)\b", ln.strip())]
+        out.setdefault(_test_name(head.group(2), head.group(3)), (errors[-1] if errors else "")[:300])
+    return out
+
+
 def _last_line(text: str) -> str:
     lines = [ln.strip() for ln in (text or "").strip().splitlines() if ln.strip()]
     return lines[-1] if lines else ""
@@ -87,6 +100,29 @@ def _load_error(output: str) -> str:
     return ""
 
 
+TEST_CODE_ERRORS = ("NameError", "ImportError", "ModuleNotFoundError", "SyntaxError",
+                    "IndentationError", "UnboundLocalError")
+
+
+def _own_errors(output: str) -> list:
+    """Her başarısız testin hatası testin kendi kodundaysa (son çerçeve test dosyası ve hata
+    NameError/ImportError gibi) o hata satırı. Hata backend'den geliyorsa ya da bir assertion ise
+    o test için None. Tam denemede 5 testin 5'i 'NameError: name SCHEMA is not defined' ile kaldı:
+    sorun backend'de değil, testteydi."""
+    out = []
+    for block in re.split(r"^={50,}$", output or "", flags=re.M)[1:]:
+        if "Traceback" not in block:
+            continue
+        frames = re.findall(r'File "([^"]+)", line \d+', block)
+        errors = [ln.strip() for ln in block.splitlines()
+                  if re.match(r"^[A-Za-z_][\w.]*(Error|Exception)\b", ln.strip())]
+        last_frame = Path(frames[-1]).name if frames else ""
+        error = errors[-1] if errors else ""
+        mine = (last_frame.startswith("test") and error.split(":")[0] in TEST_CODE_ERRORS)
+        out.append(error if mine else None)
+    return out
+
+
 def classify(output: str, returncode: int, report: dict) -> Optional[str]:
     """Çıktıya göre başarısızlık türü; testlerin hepsi geçtiyse None."""
     output = output or ""
@@ -95,6 +131,9 @@ def classify(output: str, returncode: int, report: dict) -> Optional[str]:
     if report["tests_run"] == 0:
         return TEST_FILE_BROKEN  # "Ran 0 tests": test bulunamadı ya da setUpClass çöktü
     if report["failed"]:
+        own = _own_errors(output)
+        if report["failed"] >= report["tests_run"] and own and all(own):
+            return TEST_FILE_BROKEN  # testlerin hepsi kendi hatasıyla kalıyor (ör. NameError)
         return BACKEND_FAILURE
     if returncode != 0:
         return TEST_FILE_BROKEN  # testler geçti ama süreç hatayla bitti
@@ -107,7 +146,31 @@ def broken_reason(output: str, returncode: int, report: dict) -> str:
     if returncode < 2 and not any(m in output for m in _BROKEN_MARKERS) and report["tests_run"] == 0:
         return "test dosyası çalıştırılamadı: hiç test çalışmadı (Ran 0 tests)" + \
             (f"; {error}" if error else "")
+    own = [e for e in _own_errors(output) if e]
+    if own and report.get("tests_run") and returncode < 2 and \
+            not any(m in output for m in _BROKEN_MARKERS):
+        return (f"testlerin hepsi testin kendi hatasıyla kalıyor: {own[0]} (testte tanımlanmamış ya "
+                "da import edilmemiş bir ad var; backend'deki adları app.<ad> diye kullan)")
     return f"test dosyası çalıştırılamadı: {error or _last_line(output) or f'çıkış kodu {returncode}'}"
+
+
+_CREATE_TABLES = ("import sqlite3, app\n"
+                  "schema = getattr(app, 'SCHEMA', None)\n"
+                  "if isinstance(schema, str) and schema.strip():\n"
+                  "    with sqlite3.connect(getattr(app, 'DB', 'app.db')) as conn:\n"
+                  "        conn.executescript(schema)\n")
+
+
+def _create_tables(cwd: str, env: dict) -> None:
+    """Backend tablolarını yalnızca doğrudan başlatılınca (__main__) kurar; testler ise app'i
+    import eder. Tam denemede (not uygulaması) testler tabloyu kurmadığı için her istek
+    'no such table' ile 500 döndü ve doğru backend 0/3 test geçti. Uygulama nasıl
+    çalışıyorsa (run.py → app.py) testler de öyle, tablolar kurulmuş halde çalışsın."""
+    try:
+        subprocess.run([sys.executable, "-c", _CREATE_TABLES], cwd=cwd, capture_output=True,
+                       timeout=10, env=env, stdin=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError):
+        pass  # tablolar kurulamazsa testler zaten hatayı gösterir
 
 
 def run_unittest(test_code: str, app_code: str, timeout: float = 30) -> dict:
@@ -122,6 +185,7 @@ def run_unittest(test_code: str, app_code: str, timeout: float = 30) -> dict:
         tmp_path = Path(tmp)
         (tmp_path / "app.py").write_text(app_code, encoding="utf-8")
         (tmp_path / "test_app.py").write_text(test_code, encoding="utf-8")
+        _create_tables(tmp, env)
         try:
             proc = subprocess.run(
                 [sys.executable, "-m", "unittest", "test_app", "-v"],
@@ -131,14 +195,18 @@ def run_unittest(test_code: str, app_code: str, timeout: float = 30) -> dict:
         except subprocess.TimeoutExpired:
             report = parse_unittest_output("")
             report.update(failure_kind=TEST_FILE_BROKEN,
-                          error=(f"testler {timeout:.0f} sn içinde bitmedi; sonsuz döngü veya "
-                                 "sunucuyu kapatmayan bir setUp olabilir"))
+                          error=(f"testler {timeout:.0f} sn içinde bitmedi: büyük ihtimalle sunucu "
+                                 "kapatılmıyor. Sunucuyu setUpClass'ta HTTPServer((\"127.0.0.1\", 0), "
+                                 "app.Handler) ile başlat, serve_forever'ı daemon=True bir thread'de "
+                                 "çalıştır, tearDownClass'ta server.shutdown() ve server.server_close() "
+                                 "çağır; thread.join() kullanma. İstekler timeout=5 ile yapılsın"))
             return report
     output = (proc.stderr or "") + "\n" + (proc.stdout or "")
     report = parse_unittest_output(output)
     kind = classify(output, proc.returncode, report)
     report["failure_kind"] = kind
     report["error"] = ""
+    report["failure_lines"] = failure_lines(output) if report.get("failed") else {}
     if kind == TEST_FILE_BROKEN:
         report["error"] = broken_reason(output, proc.returncode, report)
         # Yüklenemeyen modül unittest'te sahte bir "_FailedTest" olarak sayılır; bu sayılar

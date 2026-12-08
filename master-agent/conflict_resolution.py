@@ -1,5 +1,7 @@
 """S4-07: bounded revision workflow for structured integration findings."""
 import json
+import re
+import sqlite3
 import uuid
 from pathlib import PurePosixPath
 
@@ -77,12 +79,76 @@ def _findings(message):
     return checks, result, details.get('file_collisions', [])
 
 
+def _norm(name):
+    name = re.sub(r'[^a-z0-9]', '', str(name).lower())
+    return name[:-2] if name.endswith('es') and len(name) > 4 else name[:-1] if name.endswith('s') else name
+
+
+def _schema_tables(conn, req):
+    """Veritabanı adımının ürettiği şemadaki tablo adları (normalize edilmiş)."""
+    try:
+        row = conn.execute(
+            "SELECT r.output FROM task_results r JOIN tasks t ON t.id = r.task_id "
+            "WHERE t.requirement_id = ? AND t.category = 'database' AND r.result_status = 'done' "
+            "ORDER BY r.id DESC LIMIT 1", (req,)).fetchone()
+        files = json.loads(row[0]) if row and row[0] else {}
+    except (sqlite3.Error, ValueError, TypeError):
+        return set()
+    sql = ' '.join(v for k, v in (files.items() if isinstance(files, dict) else [])
+                   if str(k).endswith('.sql') and isinstance(v, str))
+    return {_norm(t) for t in re.findall(r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`\[]?(\w+)',
+                                          sql, flags=re.I)}
+
+
+ENDPOINT_CALL = re.compile(r'^frontend\s+[A-Z]+\s+(/api/[^\s,]+)')
+
+
+def _resource(path):
+    parts = str(path).split('/')
+    return _norm(parts[2]) if len(parts) > 2 and parts[1] == 'api' else ''
+
+
+def _backend_resources(conn, req):
+    """Backend'in ENDPOINTS'indeki kaynaklar (/api/<kaynak>/..., normalize edilmiş)."""
+    try:
+        row = conn.execute(
+            "SELECT r.output FROM task_results r JOIN tasks t ON t.id = r.task_id "
+            "WHERE t.requirement_id = ? AND t.category = 'backend' AND r.result_status = 'done' "
+            "ORDER BY r.id DESC LIMIT 1", (req,)).fetchone()
+        files = json.loads(row[0]) if row and row[0] else {}
+    except (sqlite3.Error, ValueError, TypeError):
+        return set()
+    code = ' '.join(v for k, v in (files.items() if isinstance(files, dict) else [])
+                    if str(k).endswith('.py') and isinstance(v, str))
+    # ENDPOINTS = [{"method": "GET", "path": "/api/books", ...}, ...]
+    paths = re.findall(r'["\']path["\']\s*:\s*["\'](/api/[^"\']+)', code)
+    return {_resource(p) for p in paths} - {''}
+
+
+def _blame_backend_for_missing_resources(findings, tables, backend=frozenset()):
+    """Frontend şemadaki bir tablonun adresini çağırıyor ama backend'de o kaynak hiç yoksa
+    eksik olan backend'dir (ör. kütüphane: frontend /api/members çağırıyor, backend yalnızca
+    books yazmış). Frontend'i 'olmayan adresi çağırma' diye düzeltmek uygulamayı küçültür.
+    Kaynak backend'de varsa (/api/books varken frontend /api/book çağırıyor) hata frontend'de."""
+    out = []
+    for key, owner, problem in findings:
+        m = ENDPOINT_CALL.match(problem) if key == 'endpoints' and owner == 'frontend' else None
+        if m and tables:
+            res = _resource(m.group(1))
+            if res in tables and res not in backend:
+                owner = 'backend'
+        out.append((key, owner, problem))
+    return out
+
+
 def _requeue(conn, row, problems):
     """Reuse the pipeline step, but use a fresh wire ID so late results cannot win."""
     task_row, category, description, route_id, agent_id, raw, agent_name = row
     payload = json.loads(raw)
     new_id = str(uuid.uuid4())
     payload['task_id'] = new_id
+    # Ekip modu: düzeltme, ilk kodu yazan bilgisayara (ya da en az onun kadar iyi modele) gider
+    payload['context'] = {**(payload.get('context') or {}), 'previous_agent': agent_name}
     payload['description'] = description + ('\nS4-07 REVISION: fix the following conflicts without changing upstream contracts:\n' + '\n'.join(problems) if problems else '')
     # S4-06: revizyon turunda önceki başarısız aktarım metadata'sı taşınmasın
     ctx = payload.get('context')
@@ -119,6 +185,8 @@ def record_collisions(conn, req, collisions):
 def plan_resolution(conn, message, req):
     """Called after saving an integration result, before dispatching ready tasks."""
     checks, findings, collisions = _findings(message)
+    findings = _blame_backend_for_missing_resources(findings, _schema_tables(conn, req),
+                                                    _backend_resources(conn, req))
     if not checks and not collisions:
         return
     _ensure(conn)
@@ -147,11 +215,11 @@ def plan_resolution(conn, message, req):
         _add(conn, req, key, category, problem, 'detected')
         if category in by_category:
             grouped.setdefault(category, []).append(problem)
-    # A backend revision can invalidate both consumers. Regenerate them after it.
-    if 'backend' in grouped:
-        for category in ('frontend', 'testing'):
-            if category in by_category:
-                grouped.setdefault(category, ['Backend was revised; regenerate against the updated backend contract.'])
+    # A backend revision can invalidate the tests (they import the backend). The frontend is
+    # regenerated only for its own problems: when the backend just adds the endpoints the
+    # frontend already calls, rewriting a working (reviewed) frontend only adds risk.
+    if 'backend' in grouped and 'testing' in by_category:
+        grouped.setdefault('testing', ['Backend was revised; regenerate against the updated backend contract.'])
     if 'integration' not in by_category or not grouped:
         for record in conflict_records(conn, req):
             if record['status'] == 'detected':

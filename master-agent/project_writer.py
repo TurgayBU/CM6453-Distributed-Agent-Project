@@ -12,6 +12,7 @@ Her TASK_RESULT geldiğinde (ControlCenter) o gereksinimin klasörü güncelleni
         testing/test_app.py
         integration/report.md    S4-02: dosyalar birbirine uyuyor mu (uyumsuzluk varsa da yazılır)
         review/<adım>.md         S4-04: kod incelemesi raporları (güvenlik, hata yönetimi)
+        plan.md                  Sprint 5: parça parça yapımda Master'ın planı
 
     collect_files(conn, requirement_id) -> {"yol": "içerik"}   (veritabanındaki son sonuçlardan)
     write_project(conn, requirement_id, root) -> dict | None    (dosya yoksa None)
@@ -26,6 +27,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
+from build_plan import load_plan, plan_markdown
 from code_review import review_reports
 from progress import PIPELINE, requirement_progress
 
@@ -41,6 +43,7 @@ RUN_PY = '''"""Üretilen uygulamayı başlatır: backend'i çalıştırır, aray
 Kapatmak için Ctrl+C. CM6453 Agent Platform tarafından üretildi.
 """
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -50,6 +53,28 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE / "backend" / "app.py"
 FRONTEND = HERE / "frontend" / "index.html"
+DB_FILE = HERE / "backend" / "app.db"
+SCHEMA = HERE / "database" / "schema.sql"
+SAMPLES = HERE / "database" / "seed.sql"
+
+
+def load_samples():
+    """İlk çalıştırmada örnek kayıtları ekler (database/seed.sql); veritabanı varsa dokunmaz."""
+    if DB_FILE.exists() or not SAMPLES.exists() or not SCHEMA.exists():
+        return 0
+    try:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+            before = conn.total_changes
+            conn.executescript(SAMPLES.read_text(encoding="utf-8"))
+            added = conn.total_changes - before
+        print(f"Örnek veriler eklendi ({added} kayıt)")
+        return added
+    except sqlite3.Error as exc:
+        DB_FILE.unlink(missing_ok=True)   # yarım kalan veritabanı bırakılmaz: uygulama boş başlar
+        print(f"Örnek veriler eklenemedi ({exc}); uygulama boş başlıyor")
+        return 0
 PORT = 9000  # Backend Agent'ın varsayılan portu; arayüz API_BASE ile buna bağlanır
 
 
@@ -67,6 +92,13 @@ def wait_for_port(port, timeout=15.0):
 def main():
     if not BACKEND.exists():
         sys.exit("backend/app.py yok: bu yapımda backend üretilmemiş.")
+    try:  # port doluysa (ör. önceki bir run.py hâlâ açık) yeni backend başlayamaz; sayfa eskisine bağlanır
+        with socket.create_connection(("127.0.0.1", PORT), timeout=0.5):
+            sys.exit(f"{PORT} portu zaten kullanımda: büyük ihtimalle önceki bir run.py hâlâ açık. "
+                     "O pencerede Ctrl+C ile kapatıp yeniden deneyin.")
+    except OSError:
+        pass
+    load_samples()
     server = subprocess.Popen([sys.executable, BACKEND.name], cwd=BACKEND.parent)
     try:
         if not wait_for_port(PORT):
@@ -75,6 +107,8 @@ def main():
         if FRONTEND.exists():
             webbrowser.open(FRONTEND.as_uri())
             print(f"Arayüz açıldı: {FRONTEND}")
+        else:
+            print("frontend/index.html yok: bu yapımda arayüz üretilmedi (yalnızca API çalışıyor)")
         print("Kapatmak için Ctrl+C")
         server.wait()
     except KeyboardInterrupt:
@@ -142,6 +176,13 @@ def collect_files(conn, requirement_id: int) -> dict:
         report = 'integration/report.md'
         files[report] = files.get(report, '# Integration report\n') + report_section(records)
 
+    plan = load_plan(conn, requirement_id)  # Sprint 5: parça parça yapımın planı
+    if plan:
+        files["plan.md"] = plan_markdown(plan)
+        for name, text in (plan.get("spec") or {}).items():  # Master'ın belge seti
+            if isinstance(text, str) and safe_path(f"docs/{name}") is not None:
+                files[f"docs/{name}"] = text
+
     if files:
         for path, content in review_reports(conn, requirement_id).items():
             safe = safe_path(path)
@@ -186,6 +227,9 @@ def build_readme(progress: dict, files: dict) -> str:
         "",
         "Backend `http://localhost:9000` adresinde açılır, arayüz tarayıcıda açılır.",
     ]
+    if "database/seed.sql" in files:
+        lines += ["", "İlk çalıştırmada `database/seed.sql`'deki örnek kayıtlar eklenir; baştan başlamak için "
+                      "`backend/app.db`'yi silin."]
     if "testing/test_app.py" in files:
         lines += [
             "",

@@ -348,3 +348,30 @@ def test_s407_test_contract_detection():
 
 def test_s407_test_contract_valid_parameter_path():
     assert role.test_contract_problems(APP, TESTS) == []
+
+
+def test_endpoint_aciklamasi_sql_sanilmaz():
+    """Tam deneme (27 Kasım): 'Update a book by ID' açıklaması UPDATE ile başladığı için SQL
+    sanıldı, 'a' tablo sayıldı; integration yanlış alarm verdi, backend boşuna geri gönderildi."""
+    code = '''
+ENDPOINTS = [{"method": "PUT", "path": "/api/books/<id>", "description": "Update a book by ID"},
+             {"method": "DELETE", "path": "/api/books/<id>", "description": "Delete from the list"},
+             {"method": "GET", "path": "/api/books", "description": "Select books from catalog"}]
+def f(c):
+    c.execute("UPDATE books SET title = ? WHERE id = ?", (1, 2))
+    c.execute("select * from members m join loans l on l.member_id = m.id")
+    c.execute("INSERT OR IGNORE INTO payments (x) VALUES (?)", (1,))
+    c.execute("DELETE FROM borrow_transactions WHERE id=?", (1,))
+    c.execute("WITH t AS (SELECT 1) SELECT * FROM t")
+'''
+    assert role.backend_tables(code) == ["books", "members", "loans", "payments", "borrow_transactions"]
+
+
+
+def test_testler_tablolar_kurulmus_calisir():
+    """Tam deneme (not uygulaması): backend tabloları yalnızca __main__'de kuruyor, testler
+    kurmuyordu; her istek 'no such table' ile 500 döndü ve doğru backend 0/3 geçti."""
+    import re as _re
+    no_setup = _re.sub(r"\n[ \t]*[^\n]*executescript\(SCHEMA\)[^\n]*", "", TESTS)
+    check = role.check_tests(context(**{"testing/test_app.py": no_setup}))
+    assert check.status == "pass", (check.detail, check.problems)

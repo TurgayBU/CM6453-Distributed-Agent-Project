@@ -268,3 +268,15 @@ def test_http_istemcisi_context_gonderir():
                                 "description": "x", "requirements": {},
                                 "context": {"files": {"database/schema.sql": "S"}}})
     assert giden["context"] == {"files": {"database/schema.sql": "S"}}
+
+
+def test_ayni_anda_hazir_olanlarda_backend_once_dagitilir(conn):
+    """Proje 20 (kütüphane): planlı yapımda database bitince frontend ve backend birlikte hazır oldu;
+    frontend (daha küçük id) önce dağıtıldı, DGX frontend'i aldı, backend Mac'teki 7B'ye kaldı."""
+    from task_dependencies import parallel_with_plan
+    tasks = parallel_with_plan(gorevler())
+    routes = dispatch(tasks)
+    req_id = save_run(conn, "Kütüphane sistemi", tasks, routes)
+    ids = {r["task"].task_type: r["task"].task_id for r in routes}
+    save_result(conn, ids["database"], None, None, "done")
+    assert [h["category"] for h in ready_tasks(conn, req_id)] == ["backend", "frontend"]

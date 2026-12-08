@@ -55,13 +55,15 @@ async function loadSystem() {
     const ollamaText = document.getElementById("llm-ollama-text");
     if (ollamaInput && ollamaText) {
         ollamaInput.disabled = !llm.ollama;
-        ollamaText.textContent = llm.model ? `Ollama (${llm.model})` : "Ollama";
+        ollamaText.textContent = (llm.model ? `Ollama (${llm.model})` : "Ollama") + (llm.plan ? ` · plan: ${llm.plan}` : "");
         document.getElementById("llm-ollama-label").title = llm.ollama
             ? "Gerçek LLM ile görev bölme (30-90 sn sürebilir)"
             : "Ollama çalışmıyor veya erişilemiyor";
         document.getElementById("llm-ollama-label").classList.toggle("opacity-40", !llm.ollama);
         if (!llm.ollama && ollamaInput.checked) {
             document.querySelector('input[name="llm-mode"][value="mock"]').checked = true;
+        } else if (llm.ollama && !window.LLM_CHOSEN) {
+            ollamaInput.checked = true;   // Ollama hazırsa varsayılan gerçek model; sahte LLM yalnızca deneme için
         }
     }
     renderSystemStrip();
@@ -101,7 +103,7 @@ function renderSystemStrip(agents) {
         chip(true, "server", "Panel çalışıyor"),
         agentChip,
         chip(llm.ollama ? true : null, "brain",
-            llm.ollama ? `Ollama hazır (${llm.model})` : "Ollama kapalı · sahte LLM kullanılır",
+            llm.ollama ? `Ollama hazır (${llm.model})` + (llm.plan ? ` · plan: ${llm.plan}` : "") : "Ollama kapalı · sahte LLM kullanılır",
             llm.ollama ? "" : "Gerçek LLM için Ollama'yı açın ve modeli indirin: ollama pull " + (llm.model || "")),
         chip(null, "database", "SQLite"),
     ].join("");
@@ -165,29 +167,16 @@ function prependEvents(events) {
 }
 
 // ====== GÖREV VER ======
-const HOW_IT_WORKS = [
-    ["split", "Böl", "Master Agent gereksinimi frontend, backend, database ve testing görevlerine ayırır ve sona integration adımını ekler; her göreve coding / reasoning / context ağırlığı verir."],
-    ["scale", "Seç", "Her görev için o kategorideki müsait ajanlar puanlanır: ajanın ölçülmüş skoru × görevin ağırlığı. En yüksek puanlı ajan seçilir."],
-    ["send", "Gönder", "Görev TASK_ASSIGN mesajıyla ajana gider; ajan TASK_ACK ile kabul eder ya da sebebiyle reddeder."],
-    ["database", "Kaydet", "Sonuç veritabanına yazılır, ajan meşgul olur. Hepsini sağdaki mesaj akışında ve aşağıdaki ajan kartlarında görürsün."],
-];
-
+// Sonuç alanı boşken bir şey gösterilmez (eski "Görevleri dağıt'a basınca ne olur?" anlatımı
+// Sprint 2'nin puanlama akışını anlatıyordu, artık geçerli değil)
 function renderHowItWorks() {
     const el = document.getElementById("run-result");
-    if (!el) return;
-    el.innerHTML = `
-        <p class="text-[11px] uppercase tracking-wider text-gray-500 mb-3">Görevleri dağıt'a basınca ne olur?</p>
-        <ol class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            ${HOW_IT_WORKS.map(([icon, title, text], i) => `
-                <li class="flex gap-3 rounded-lg bg-surface-700/60 border border-surface-600/60 p-3">
-                    <span class="w-7 h-7 rounded-full bg-accent-purple/15 text-purple-400 flex items-center justify-center shrink-0">
-                        <i data-lucide="${icon}" class="w-3.5 h-3.5"></i></span>
-                    <div><p class="text-sm font-semibold">${i + 1}. ${title}</p>
-                        <p class="text-xs text-gray-500 mt-0.5 leading-relaxed">${text}</p></div>
-                </li>`).join("")}
-        </ol>`;
-    renderIcons();
+    if (el) el.innerHTML = "";
 }
+
+document.addEventListener("change", (e) => {
+    if (e.target && e.target.name === "llm-mode") window.LLM_CHOSEN = true;
+});
 
 function setRunEnabled(enabled) {
     const btn = document.getElementById("btn-run");
@@ -215,6 +204,7 @@ async function runRequirement() {
         return;
     }
     const mode = document.querySelector('input[name="llm-mode"]:checked')?.value || "mock";
+    const buildMode = document.querySelector('input[name="build-mode"]:checked')?.value || "parca";
     showRunError("");
     runInProgress = true;
     setRunEnabled(false);
@@ -229,7 +219,7 @@ async function runRequirement() {
     try {
         const result = await controlFetch("/run", {
             method: "POST",
-            body: JSON.stringify({ requirement: text, llm: mode }),
+            body: JSON.stringify({ requirement: text, llm: mode, build_mode: buildMode }),
         });
         renderRunResult(result);
     } catch (e) {
@@ -305,6 +295,7 @@ function renderRunResult(result) {
                <span class="text-gray-500 text-xs ml-1">(${llmLabel}, ${(result.duration_ms / 1000).toFixed(1)} sn)</span></p>
             <p class="text-[11px] text-gray-500">C = coding · R = reasoning · X = context ağırlığı</p>
         </div>
+        ${(result.plan_parts || []).length ? `<p class="text-xs text-gray-300 mb-2"><span class="text-accent-cyan font-semibold">Parça parça yapım</span> · plan.md: ${result.plan_parts.map((p, i) => `${i + 1}. ${escapeHtml(p)}`).join(" → ")}</p>` : ""}
         <div class="overflow-x-auto"><table class="w-full text-left">
             <thead><tr class="text-[10px] uppercase tracking-wider text-gray-500 border-b border-surface-600/50">
                 <th class="py-2 pr-3 font-medium">Kategori</th><th class="py-2 pr-3 font-medium">Alt görev</th>

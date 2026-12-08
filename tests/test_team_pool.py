@@ -234,7 +234,7 @@ def test_iki_bilgisayarla_uctan_uca(master):
 
 def test_bu_bilgisayari_ekibe_katma_yalnizca_yerelden(master, monkeypatch):
     center, url, _ = master
-    monkeypatch.setattr(pool_worker, "join_defaults", lambda port=8000: {
+    monkeypatch.setattr(pool_worker, "join_defaults", lambda port=8000, **kw: {
         "device_name": "turgay-macbook-air", "ip": "100.76.63.71", "models": ["gemma3:4b"],
         "default_master": url, "ollama_ok": True, "platform": "Darwin"})
     st = requests.get(f"{url}/api/pool/local", timeout=5).json()
@@ -433,6 +433,8 @@ def test_ekipte_cakisma_cozumu(master):
                 seen["frontend"] += 1
                 if seen["frontend"] == 2:
                     seen["revision"] = t.get("description", "")
+                    seen["previous_agent"] = (ctx or {}).get("previous_agent")
+                    seen["revision_files"] = (ctx or {}).get("revision_files")
             return {"status": "done", "files": {f"{category}/x.txt": "ok"}}
         return SimpleNamespace(run=run)
 
@@ -448,9 +450,18 @@ def test_ekipte_cakisma_cozumu(master):
             with sqlite3.connect(db_path) as conn:
                 rows = dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
                                          (req_id,)).fetchall())
-            return seen["integration"] >= 2 and set(rows.values()) == {"done"}
+                try:  # tablo ilk çakışmada oluşturulur
+                    resolved = conn.execute(
+                        "SELECT COUNT(*) FROM conflicts WHERE status = 'resolved'").fetchone()[0]
+                except sqlite3.OperationalError:
+                    resolved = 0
+            # çakışma kaydı, görevler 'done' olduktan hemen sonra güncellenir: onu da bekle
+            return seen["integration"] >= 2 and set(rows.values()) == {"done"} and resolved
         assert wait_for(finished, 60), seen
         assert seen["frontend"] == 2 and "S4-07 REVISION" in seen["revision"] and problem in seen["revision"]
+        # düzeltme, ilk kodu yazan bilgisayarı ve önceki dosyayı bilir (context'te kaybolmaz)
+        assert str(seen.get("previous_agent") or "").startswith("ekip/"), seen
+        assert seen.get("revision_files") == {"frontend/x.txt": "ok"}, seen
         with sqlite3.connect(db_path) as conn:
             conflicts = conn.execute("SELECT category, status FROM conflicts WHERE requirement_id = ?",
                                      (req_id,)).fetchall()
@@ -484,3 +495,285 @@ def test_macte_tailscale_ip_arayuzden_bulunur(monkeypatch):
     assert control_center.detect_tailscale_ip() == "100.76.63.71"
     assert calls == ["ifconfig"]                         # 30 sn saklanır
     control_center._ts_cache.update(at=0.0, ip=None)
+
+
+def test_olcum_adi_ile_ollama_adi_eslesir():
+    """Ölçüm dosyasında "qwen3.5:4b (no-think)", Ollama'da "qwen3.5:4b": aynı model sayılır
+    (ajanlar da düşünme kapalı çalıştırır). Önce eşleşmediği için ortalama 60 görünüyordu."""
+    pool = TeamPool(model_scores={"qwen3.5:4b (no-think)": {"coding": 57, "reasoning": 83, "context": 80},
+                                  "llama3.2:3b": {"coding": 50, "reasoning": 50, "context": 50}})
+    assert pool.skills_for("qwen3.5:4b") == {"coding": 57, "reasoning": 83, "context": 80}
+    assert pool.skills_for("qwen3.5:4b (no-think)")["reasoning"] == 83
+    assert pool.skills_for("llama3.2:3b")["coding"] == 50
+    assert pool.skills_for("qwen3.5:9b")["coding"] == 60          # başka boyut: ölçülmedi
+    pool.touch("mahmut", "qwen3.5:4b")
+    m = pool.snapshot()["members"][0]
+    assert m["measured"] and m["skills"]["reasoning"] == 83
+    pool.touch("okan", "mistral:7b")
+    assert not {x["name"]: x for x in pool.snapshot()["members"]}["okan"]["measured"]
+
+
+def test_ajanlar_dusunme_modunu_kapatir_desteklemeyen_model_yine_calisir(monkeypatch):
+    import task_runner
+    import llm_client
+    sent = []
+
+    class R:
+        def __init__(self, code, body): self.status_code, self.text, self._b = code, body, body
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(self.text)
+        def json(self): return {"response": "ok"}
+
+    def post(url, json=None, timeout=None):
+        sent.append(dict(json))
+        if "think" in json and json["model"].startswith("gemma"):
+            return R(400, '{"error":"\\"gemma3:4b\\" does not support thinking"}')
+        return R(200, "")
+    monkeypatch.setattr(llm_client.requests, "post", post)
+    factory = task_runner.ollama_llm_factory("http://127.0.0.1:11434")
+    assert factory("qwen3.5:4b").generate("x", json_mode=False) == "ok"
+    assert sent[-1]["think"] is False                               # düşünme kapalı
+    gemma = factory("gemma3:4b")
+    assert gemma.generate("x", json_mode=False) == "ok"             # alansız tekrar denendi
+    assert "think" not in sent[-1]
+    gemma.generate("y", json_mode=False)
+    assert "think" not in sent[-1] and len(sent) == 4               # bir daha gönderilmedi
+
+
+def test_inceleme_raporu_gereksinim_metnini_ezmez(tmp_path):
+    """S4-04'te rapor 'text' değişkenine okunuyordu; panelin başlığında gereksinim yerine
+    '# Kod incelemesi: database **Sonuç:** ...' görünüyordu (yalnızca gerçek modelle)."""
+    from progress import requirement_progress
+    db_path = tmp_path / "agents.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript((DB_DIR / "schema.sql").read_text(encoding="utf-8"))
+        seed_agents(conn)
+        conn.execute("INSERT INTO requirements (requirement_text) VALUES ('bir market uygulaması')")
+        conn.execute("""INSERT INTO tasks (task_id, requirement_id, category, title, description, status)
+                        VALUES ('t1', 1, 'database', 'Şema', 'x', 'done')""")
+        conn.execute("""INSERT INTO code_reviews (review_id, task_id, round, status, report)
+                        VALUES ('r1', 1, 1, 'approved', '# Kod incelemesi: database\n**Sonuç:** ✅')""")
+        p = requirement_progress(conn, 1)
+    assert p["requirement"]["text"] == "bir market uygulaması"
+    assert any(f["path"] == "review/database.md" for f in p["steps"][0]["files"])
+
+
+def test_ekibi_ekip_secen_kurar_acik_ekipler_bulunur(master):
+    """Master, sağ üstten 'Ekip'i seçen kişidir. 'Ekibe katıl' kartı ağdaki açık ekipleri
+    GET /api/pool/info ile bulur; ekip modunda olmayan panel listeye girmez."""
+    center, url, db_path = master                       # bu panel ekip modunda
+    host, port = url.replace("http://", "").split(":")
+    port = int(port)
+    info = requests.get(f"{url}/api/pool/info", timeout=5).json()
+    assert info["team_mode"] is True and info["active"] == 0
+    worker(url, "esra", "m").poll_once()                # ekibe bir bilgisayar katıldı
+    found = pool_worker.find_masters(own_ip=None, port=port, peers=[host, "127.0.0.9"])  # .9: kimse yok
+    assert [m["url"] for m in found] == [url] and found[0]["members"] == 1
+    assert pool_worker.find_masters(own_ip=host, peers=[host], port=port) == []   # kendini yoklamaz
+    center.set_network("local")                         # Ekip'ten çıkan panel Master değildir
+    assert pool_worker.find_masters(peers=[host], port=port) == []
+    assert requests.get(f"{url}/api/pool/info", timeout=5).json()["team_mode"] is False
+
+
+def test_katilma_karti_varsayilan_master(monkeypatch):
+    monkeypatch.setattr(pool_worker, "local_tailscale_ip", lambda: "100.104.232.0")
+    monkeypatch.setattr(pool_worker, "find_ollama", lambda: ("http://127.0.0.1:11434", ["qwen3.5:4b"]))
+    pakim = {"url": "http://100.104.232.0:8000", "ip": "100.104.232.0", "name": "macbookpro",
+             "members": 2, "waiting": 0}
+    monkeypatch.setattr(pool_worker, "find_masters", lambda own_ip=None, **kw: [pakim])
+    d = pool_worker.join_defaults(8000)
+    assert d["default_master"] == pakim["url"] and d["masters"] == [pakim]
+    d = pool_worker.join_defaults(8000, team_mode_here=True)       # Master bu bilgisayar
+    assert d["default_master"] == "http://127.0.0.1:8000" and d["team_mode_here"]
+    monkeypatch.setattr(pool_worker, "find_masters", lambda own_ip=None, **kw: [])
+    assert pool_worker.join_defaults(8000)["default_master"].endswith(":8000")   # config yedeği
+
+
+def test_ayni_kalitede_hizli_bilgisayar_secilir():
+    """Kütüphane denemesi: her backend işi qwen2.5-coder (79) olan Esra'ya gitti, her deneme
+    2-4 dk; gemma3 (76) olan hızlı bilgisayarlar boşta bekledi. 5 puan içi aynı kalite sayılır."""
+    clock = Clock()
+    scores = {"qwen2.5-coder:7b": {"coding": 79, "reasoning": 73, "context": 73},
+              "gemma3:4b": {"coding": 76, "reasoning": 73, "context": 73},
+              "qwen3.5:4b": {"coding": 57, "reasoning": 83, "context": 80}}
+    pool = TeamPool(model_scores=scores, clock=clock)
+    for name, model in (("esra", "qwen2.5-coder:7b"), ("merve", "gemma3:4b"), ("pakim", "qwen3.5:4b")):
+        pool.touch(name, model)
+    backend = lambda tid: {"task_id": tid, "title": tid, "category": "backend",
+                           "weights": {"coding": 1, "reasoning": 0, "context": 0}}
+
+    def alive():                  # bilgisayarlar birkaç saniyede bir soruyor
+        for m in list(pool.members.values()):
+            pool.touch(m["name"], m["model"])
+
+    def run(name, tid, seconds):
+        alive()
+        assert pool.assign(backend(tid)) == name
+        pool.next_for(name)
+        clock.t += seconds
+        pool.complete("ekip/" + name, tid, ok=True)
+    run("esra", "B1", 240)        # süresi bilinmeyenler bir kez denenir: önce en iyi puan
+    run("merve", "B2", 60)        # merve'nin süresi henüz bilinmiyordu
+    run("merve", "B3", 60)        # artık hızlı olan seçilir (79 ile 76 aynı kalite)
+    alive()
+    assert pool.assign(backend("B4")) == "merve"
+    snap = {m["name"]: m for m in pool.snapshot()["members"]}
+    assert snap["esra"]["avg_seconds"] == 240 and snap["merve"]["avg_seconds"] == 60
+    # kalite farkı büyükse hız önemsizdir: pakim (57) backend almaz
+    pool.next_for("merve")
+    assert pool.assign(backend("B5")) == "esra"
+
+
+def test_tek_bilgisayarda_eksik_model_yuklu_modele_duser(tmp_path, monkeypatch):
+    db_path = tmp_path / "agents.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript((DB_DIR / "schema.sql").read_text(encoding="utf-8"))
+        seed_agents(conn)
+    center = ControlCenter(db_path, network="local", projects_dir=tmp_path / "p")
+    try:
+        center._models_cache = (time.monotonic(), ["qwen2.5-coder:7b", "qwen3.5:4b"])
+        assert center._usable_model("gemma3:4b", "agent_merve") == "qwen2.5-coder:7b"
+        assert any("gemma3:4b bu bilgisayarda yüklü değil" in e["message"] for e in center.events.since(0))
+        assert center._usable_model("qwen3.5:4b (no-think)", "Master") == "qwen3.5:4b"
+        center._models_cache = (time.monotonic(), ["llama3.2:latest"])
+        assert center._usable_model("llama3.2", "x") == "llama3.2:latest"
+        center._models_cache = (time.monotonic(), None)                  # Ollama kapalı
+        assert center._usable_model("gemma3:4b", "x") == "gemma3:4b"
+        center.model_override = "qwen3.5:4b"
+        center._models_cache = (time.monotonic(), ["qwen3.5:4b", "qwen2.5-coder:7b"])
+        assert center._usable_model("gemma3:4b", "x") == "qwen3.5:4b"   # --model tercih edilir
+    finally:
+        center.shutdown()
+
+
+def test_duzeltme_ilk_yazana_ya_da_daha_iyi_modele_gider():
+    """Tam deneme: onaylı frontend'in düzeltmesi daha zayıf modele (gemma3) gitti ve bozuldu."""
+    clock = Clock()
+    scores = {"qwen2.5-coder:7b": {"coding": 79, "reasoning": 73, "context": 73},
+              "gemma3:4b": {"coding": 76, "reasoning": 73, "context": 73}}
+    pool = TeamPool(model_scores=scores, clock=clock)
+    pool.touch("esra", "qwen2.5-coder:7b")
+    pool.touch("merve", "gemma3:4b")
+    fix = {"task_id": "F2", "title": "frontend", "category": "frontend",
+           "weights": {"coding": 1}, "context": {"previous_agent": "ekip/esra"}}
+    assert pool.assign(dict(task("X"), weights={"coding": 1})) == "esra"  # esra meşgul
+    pool.next_for("esra")
+    assert pool.assign(fix) is None                     # merve boş ama düzeltme esra'yı bekler
+    assert pool.next_for("merve") == (None, False)      # sıradaki düzeltmeyi merve alamaz
+    pool.complete("ekip/esra", "X", ok=True)
+    assert pool.next_for("esra", busy=False) == (fix, True)
+    # ilk yazan bağlı değilse en az onun kadar iyi model alır; daha zayıfı almaz
+    clock.t += 50   # esra 45 sn'den uzun süredir sormuyor
+    pool.touch("merve", "gemma3:4b")
+    assert pool.assign(dict(fix, task_id="F3")) is None
+    pool.touch("okan", "qwen2.5-coder:7b")
+    assert pool.assign(dict(fix, task_id="F4")) == "okan"
+    # düzeltme olmayan görevler etkilenmez
+    assert pool.assign(dict(task("Y"), weights={"coding": 1})) == "merve"
+
+
+def test_baglantisi_kopti_sanilan_bilgisayarin_gec_sonucu_kabul_edilir(master):
+    """Tam denemede yük altındaki bilgisayar 15 sn soramadı, görevi başkasına verildi; sonucu
+    gelince 409 ile reddedildi. Artık ilk gelen geçerli sonuç kabul edilir, diğerininki yok
+    sayılır ve o bilgisayar boşa çıkar."""
+    center, url, db_path = master
+    center.pool_next("esra", "m")
+    center.pool_next("okan", "m")
+    info = center.run("Basit bir not uygulaması", mode="mock")
+    holder = next(n for n in ("esra", "okan") if center.pool.members[n]["outbox"])
+    other = "okan" if holder == "esra" else "esra"
+    task_msg = center.pool_next(holder, "m")["task"]            # holder görevi aldı
+    wire = task_msg["task_id"]
+    center.pool.members[holder]["last_seen"] = 0                 # Master holder'ı koptu sandı
+    got = center.pool_next(other, "m")["task"]                   # görev other'a verildi
+    assert got["task_id"] == wire
+
+    def result(agent):
+        return protocol.make_task_result(task_id=wire, agent_name="ekip/" + agent, status="done",
+                                         files={"database/schema.sql": "x"}, summary="ok")
+    first = center.handle_result(result(holder))                 # koptu sanılan önce bitirdi
+    assert first["recorded"] and first["agent_name"] == "ekip/" + holder
+    second = center.handle_result(result(other))                 # 409 değil, yok sayılır
+    assert second["recorded"] is False
+    assert center.pool.members[other]["running"] is None         # boşa çıktı
+    assert any("geç gelen sonuç kabul edildi" in e["message"] for e in center.events.since(0))
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("""SELECT a.agent_name FROM task_routing tr JOIN agents a ON a.id = tr.agent_id
+                               JOIN tasks t ON t.id = tr.task_id WHERE t.task_id = ?""",
+                            (wire,)).fetchone()[0] == "ekip/" + holder
+
+
+# ---------------------------------------------------------------- sıradaki görev kime gider
+def _kopan_gorev(clock, pool, kaybeden="esra"):
+    """kaybeden görevi alır, sonra sessiz kalır; görev ortak sıraya döner."""
+    assert pool.assign(task("T1")) == kaybeden
+    pool.next_for(kaybeden)
+    clock.t += 20
+
+
+def test_siradaki_gorev_ilk_sorana_degil_en_uygun_bostakine_gider():
+    clock, events = Clock(), []
+    pool = TeamPool(on_event=lambda *a, **k: events.append(a),
+                    model_scores={**SCORES, "orta-model": {"coding": 70, "reasoning": 60, "context": 60}},
+                    offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)                      # esra görevi aldı ve koptu
+    pool.touch("okan", "zayif-model")
+    pool.touch("melisa", "orta-model")
+    # okan önce soruyor ama melisa'nın modeli bu işe daha uygun
+    assert pool.next_for("okan") == (None, False)
+    assert pool.next_for("melisa") == (task("T1"), False)   # ona ayrılmıştı
+    assert any("en uygun bilgisayara ayrıldı: melisa" in e[1] for e in events)
+
+
+def test_gorev_yalnizca_bir_bilgisayara_verilir():
+    clock = Clock()
+    pool = TeamPool(model_scores={**SCORES, "orta-model": {"coding": 70, "reasoning": 60, "context": 60}},
+                    offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.touch("okan", "zayif-model")
+    pool.touch("melisa", "orta-model")
+    alanlar = []
+    for _ in range(3):                             # herkes birkaç kez soruyor
+        for ad in ("okan", "melisa"):
+            payload, _ = pool.next_for(ad)
+            if payload:
+                alanlar.append(ad)
+    assert alanlar == ["melisa"]                   # tek kişi, bir kez
+    assert pool.snapshot()["waiting"] == 0
+
+
+def test_gorevi_kaybeden_baska_biri_varken_yeniden_secilmez():
+    clock = Clock()
+    pool = TeamPool(model_scores=SCORES, offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.touch("okan", "zayif-model")
+    pool.next_for("okan", busy=True)               # okan meşgul; esra'nın görevi sıraya döner
+    pool.touch("esra", "iyi-model")                # esra geri döndü; modeli daha iyi
+    assert pool.next_for("esra") == (None, False)  # ama görevi bir kez kaybetti
+    assert pool.next_for("okan") == (task("T1"), True)
+
+
+def test_gorevi_kaybeden_tek_basinaysa_yine_alir():
+    clock = Clock()
+    pool = TeamPool(model_scores=SCORES, offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.next_for("kimse")                         # yoklama: esra'nın görevi sıraya döner
+    pool.touch("esra", "iyi-model")                # ekipte başka kimse yok
+    assert pool.next_for("esra") == (task("T1"), True)
+
+
+def test_esit_puanda_daha_az_is_yapan_secilir():
+    clock = Clock()
+    pool = TeamPool(model_scores=SCORES, offline_after=15, clock=clock)
+    pool.touch("esra", "iyi-model")
+    _kopan_gorev(clock, pool)
+    pool.touch("okan", "iyi-model")
+    pool.touch("melisa", "iyi-model")
+    pool.members["okan"]["done"] = 3               # okan daha çok iş yapmış
+    assert pool.next_for("okan") == (None, False)
+    assert pool.next_for("melisa") == (task("T1"), False)

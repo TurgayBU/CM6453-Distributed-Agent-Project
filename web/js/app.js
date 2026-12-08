@@ -51,42 +51,37 @@ function updateConnectionBadge(info) {
     if (!badge) return;
 
     if (info.isMock) {
-        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/30 cursor-pointer hover:bg-amber-500/20 transition-all";
-        badge.title = "Şu anda Mock modundasınız. Gerçek API'ye geçmek için tıklayın.";
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/30";
+        badge.title = "Panel sunucusuna bağlı değil; örnek veri gösteriliyor.";
         badge.innerHTML = `
             <span class="relative flex h-2 w-2">
                 <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
             </span>
-            <span class="text-xs text-amber-300 font-medium">Mock Modu</span>
+            <span class="text-xs text-amber-300 font-medium">Örnek veri</span>
         `;
     } else if (info.isConnected) {
-        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 cursor-pointer hover:bg-emerald-500/20 transition-all";
-        badge.title = "Gerçek Agent API ve SQLite DB'ye bağlı. Mock moduna geçmek için tıklayın.";
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30";
+        badge.title = "Panel sunucusuna ve veritabanına bağlı.";
         badge.innerHTML = `
             <span class="relative flex h-2 w-2">
                 <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                 <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
             </span>
-            <span class="text-xs text-emerald-300 font-medium">Canlı API (8000)</span>
+            <span class="text-xs text-emerald-300 font-medium">Bağlı</span>
         `;
     } else {
-        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-500/10 border border-rose-500/30 cursor-pointer hover:bg-rose-500/20 transition-all";
-        badge.title = `API çevrimdışı (${info.lastError || "bağlantı yok"}). Yeniden denemek için tıklayın.`;
+        badge.className = "flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-500/10 border border-rose-500/30";
+        badge.title = `Panel sunucusuna ulaşılamıyor (${info.lastError || "bağlantı yok"}); start.py çalışıyor mu?`;
         badge.innerHTML = `
             <span class="relative flex h-2 w-2">
                 <span class="relative inline-flex rounded-full h-2 w-2 bg-rose-400"></span>
             </span>
-            <span class="text-xs text-rose-300 font-medium">API Çevrimdışı (Mock)</span>
+            <span class="text-xs text-rose-300 font-medium">Bağlantı yok</span>
         `;
     }
 }
 
-function toggleApiMockMode() {
-    const currentMock = ApiService.isMockMode();
-    ApiService.setMockMode(!currentMock);
-    refreshData();
-}
 
 // ====== AUTO REFRESH (ANLIK İZLEME) ======
 function startAutoRefresh() {
@@ -118,11 +113,6 @@ function toggleAutoRefresh() {
 // ====== TEMA (açık varsayılan, koyu isteğe bağlı) ======
 function applyTheme(dark) {
     document.documentElement.classList.toggle("dark", dark);
-    // Gereksinim sayfası (iframe) aynı adreste; temasını da eşitle
-    const frame = document.getElementById("requirements-frame");
-    try {
-        frame?.contentDocument?.documentElement.classList.toggle("dark", dark);
-    } catch (e) { /* farklı origin ise yok say */ }
     const btn = document.getElementById("theme-toggle");
     if (btn) {
         btn.innerHTML = `<i data-lucide="${dark ? "sun" : "moon"}" class="w-4 h-4"></i>`;
@@ -156,7 +146,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 // ====== VIEW SWITCHING ======
 function switchView(view) {
     currentView = view;
-    const views = ["dashboard", "tasks", "requirements"];
+    const views = ["dashboard", "tasks"];
     views.forEach((v) => {
         const el = document.getElementById(`view-${v}`);
         if (el) el.classList.toggle("hidden", v !== view);
@@ -173,7 +163,6 @@ function switchView(view) {
     // Load data for the view
     if (view === "dashboard") loadDashboard();
     if (view === "tasks") loadTasks();
-    if (view === "requirements") loadRequirementsFrame();
 
     renderIcons();
 }
@@ -194,28 +183,6 @@ async function loadDashboard(isSilent = false) {
         const agents = await ApiService.getAgents();
         const tasks = await ApiService.getTasks();
         const activities = await ApiService.getActivities();
-
-        // Update KPIs
-        const total = agents.length;
-        const onlineCount = agents.filter((a) => a.status === "online").length;
-        const busyCount = agents.filter((a) => a.status === "busy").length;
-        const offlineCount = agents.filter((a) => a.status === "offline").length;
-
-        const totalEl = document.getElementById("kpi-total-agents");
-        const onlineEl = document.getElementById("kpi-online");
-        const busyEl = document.getElementById("kpi-tasks");
-        const offlineEl = document.getElementById("kpi-completed");
-
-        if (totalEl) totalEl.textContent = total;
-        if (onlineEl) onlineEl.textContent = `${onlineCount + busyCount}`;
-        if (busyEl) busyEl.textContent = `${busyCount}`;
-        if (offlineEl) offlineEl.textContent = `${offlineCount}`;
-
-        // Header badges
-        const countBadge = document.getElementById("agent-count-badge");
-        if (countBadge) {
-            countBadge.textContent = `${onlineCount + busyCount}/${total} Çevrimiçi`;
-        }
 
         const timeBadge = document.getElementById("last-update-time");
         if (timeBadge) {
@@ -270,11 +237,24 @@ function renderAgentCards(agents) {
     // Ekip modunda: Master + "Ekibe katıl" ile katılan bilgisayarlar
     const members = ((net.pool && net.pool.members) || []).map((m) => ({
         pool: true, category: "team", role: "Ekip bilgisayarı", agent_name: m.name,
-        model_name: m.model, status: m.status, skills: m.skills || {}, ip: m.ip,
-        current: m.current_task, done: m.done, failed: m.failed,
+        // ölçülmemiş modelde puanlar ortalama (60): kartta belirtilir
+        model_name: m.measured === false ? `${m.model} · ölçülmemiş model, ortalama puan` : m.model,
+        status: m.status, skills: m.skills || {}, ip: m.ip,
+        current: m.current_task, done: m.done, failed: m.failed, avg: m.avg_seconds,
         last_heartbeat: m.last_seen_seconds != null ? new Date(Date.now() - m.last_seen_seconds * 1000).toISOString() : null,
     }));
-    const shown = teamMode ? [...agents.filter((a) => a.category === "master"), ...members] : agents;
+    // Ekip modunda bilgisayarlar en üstteki "Ekip bilgisayarları" kartında; sayaçlar ve bu bölüm
+    // gizlenen sabit ajanları saydığı için tekrar ve yanıltıcıydı
+    // Kartlar yalnızca ekip modunda: Master her bilgisayarı (model, durum, görev) takip eder.
+    // Yerel modda sabit ajan kartları ve sayaçlar işe yaramadığı için kaldırıldı.
+    document.getElementById("agents-section")?.classList.toggle("hidden", !teamMode);
+    if (!teamMode) return;
+    const shown = [...agents.filter((a) => a.category === "master"), ...members];
+    const badge = document.getElementById("agent-count-badge");
+    if (badge) {
+        const up = members.filter((m) => m.status !== "offline").length;
+        badge.textContent = `${up}/${members.length} bilgisayar bağlı`;
+    }
     const teamNote = teamMode && !members.length ? `
         <div class="sm:col-span-2 lg:col-span-2 glass-card rounded-xl p-5 flex items-start gap-3 text-sm text-gray-400">
             <i data-lucide="users" class="w-5 h-5 text-accent-purple shrink-0 mt-0.5"></i>
@@ -310,6 +290,7 @@ function renderAgentCards(agents) {
             }
 
             const skillBars = Object.entries(skillsObj)
+                .filter(([, val]) => typeof val === "number")   // ölçülmemiş puan çizilmez
                 .map(([skill, val]) => {
                     const skillName = {
                         coding: "Coding",
@@ -388,7 +369,7 @@ function renderAgentCards(agents) {
                     </div>
 
                     <!-- Skorlar & Yetenekler -->
-                    <div class="space-y-1.5 mb-4">${skillBars}</div>
+                    <div class="space-y-1.5 mb-4">${skillBars || '<p class="text-[10px] text-gray-500">Bu model için puan ölçülmedi</p>'}</div>
 
                     <!-- Alt Bilgi & Hızlı Durum Yönetimi -->
                     <div class="pt-3 border-t border-surface-600/40 flex flex-col gap-2">
@@ -425,7 +406,7 @@ function agentControlRow(agent, agentIdentifier, manualStatusRow) {
             ? `<span class="text-amber-400 truncate" title="${escapeHtml(title)}">${escapeHtml(text)}</span>`
             : `<span>${agent.status === "offline" ? "Bağlı değil" : "Boşta, görev bekliyor"}</span>`;
         return `<div class="flex items-center justify-between gap-2 pt-1 text-[10px] text-gray-500">
-            ${work}<span class="font-mono shrink-0">${escapeHtml(agent.ip || "")} · ${agent.done} bitti${agent.failed ? `, ${agent.failed} hata` : ""}</span></div>`;
+            ${work}<span class="font-mono shrink-0">${escapeHtml(agent.ip || "")} · ${agent.done} bitti${agent.failed ? `, ${agent.failed} hata` : ""}${agent.avg != null ? ` · ort. ${agent.avg >= 60 ? (agent.avg / 60).toFixed(1) + " dk" : Math.round(agent.avg) + " sn"}` : ""}</span></div>`;
     }
     if (agent.managed === undefined) return manualStatusRow();
     if (agent.category === "master") {
@@ -495,21 +476,6 @@ function renderActivities(activities) {
 
     renderIcons();
 }
-
-// ====== REQUIREMENTS (S1-04) ======
-function loadRequirementsFrame() {
-    const frame = document.getElementById("requirements-frame");
-    if (frame && !frame.getAttribute("src")) frame.src = frame.dataset.src;
-}
-
-window.addEventListener("message", (event) => {
-    const data = event.data;
-    if (!data || data.type !== "requirements:height") return;
-    const frame = document.getElementById("requirements-frame");
-    if (frame && event.source === frame.contentWindow) {
-        frame.style.height = Math.max(400, Math.ceil(data.height)) + "px";
-    }
-});
 
 // ====== TASKS ======
 async function loadTasks() {

@@ -47,7 +47,7 @@ ROOT = COMMON.parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(COMMON))
 
-from shared import protocol  # noqa: E402
+from shared import config, protocol  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,10 @@ DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MOCK_DELAY = 2.0      # sn; sahte modda panelde "Devam ediyor" görünsün
 DELIVERY_RETRIES = 5          # Master'a ulaşılamazsa kaç kez daha denensin (1+2+4+8+16 sn)
 DELIVERY_TIMEOUT = 30         # sn; Master sonucu kaydedip sıradaki görevleri gönderene kadar bekler
-LLM_TIMEOUT = 300             # sn; 4 GB VRAM'li makinelerde bir cevap 30-90 sn sürebilir
+LLM_TIMEOUT = 600             # sn; bir cevap yavaş makinede 30-300 sn sürebilir. Aynı Ollama'yı
+                              # paylaşan ajanlarda (tek bilgisayar, tam_deneme) istek sırada da
+                              # bekler: 300 sn'de frontend/testing boşuna zaman aşımına düşüyordu.
+                              # Görevin toplam sınırı config.TASK_TIMEOUT (15 dk) ayrıca geçerli.
 RESULT_KEYS = {"status", "files", "summary", "error", "attempts", "output"}
 
 
@@ -145,7 +148,10 @@ def ollama_llm_factory(base_url: str, timeout: float = LLM_TIMEOUT) -> Callable:
             raise ValueError("ajanın modeli tanımlı değil (agent_server.py --model)")
         sys.path.insert(0, str(ROOT / "master-agent"))
         from llm_client import OllamaClient
-        return OllamaClient(model=model, base_url=base_url, timeout=timeout)
+        # Master gibi: qwen3.5 gibi modellerde düşünme modu kapalı (config.OLLAMA_THINK).
+        # Açıkken her görev dakikalar sürer; model puanları da düşünme kapalıyken ölçüldü.
+        return OllamaClient(model=model, base_url=base_url, timeout=timeout,
+                            think=getattr(config, "OLLAMA_THINK", None))
     return factory
 
 
@@ -197,7 +203,10 @@ class TaskRunner:
                 else:
                     if self.llm_factory is None:
                         raise RuntimeError("LLM istemcisi tanımlı değil")
-                    out = run_role(role, task, context, self.llm_factory(self.agent.model_name))
+                    llm = self.llm_factory(self.agent.model_name)
+                    out = run_role(role, task, context, llm)
+                    if callable(getattr(llm, "usage", None)) and isinstance(out, dict):
+                        out["llm_usage"] = llm.usage()  # token sayıları ve süreler (rapor)
         except Exception as exc:  # rol ya da LLM hatası ajanı durdurmasın
             logger.exception("%s görevi çalıştırılamadı: %s", self.agent.name, task["task_id"])
             out = {"status": "failed", "files": {}, "summary": "",

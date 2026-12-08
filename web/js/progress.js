@@ -101,7 +101,7 @@ function renderProgress(force) {
     }
 
     // Değişmeyen kısımları her yoklamada yeniden çizme (seçim, kaydırma bozulmasın)
-    const key = JSON.stringify([p.steps.map((s) => [s.task_id, s.status, s.agent, s.reassigned_from, s.reassigned_to, s.summary, s.error, s.files.length, s.attempts, s.details, s.review]), p.conflicts || []]);
+    const key = JSON.stringify([p.steps.map((s) => [s.task_id, s.status, s.agent, s.reassigned_from, s.reassigned_to, s.summary, s.error, s.files.length, s.attempts, s.details, s.review]), p.conflicts || [], p.plan || null]);
     if (!force && key === progressState.renderedKey) {
         tickProgress();
         return;
@@ -288,6 +288,41 @@ function reviewLine(s) {
         title="${escapeHtml(title)}"${open}><i data-lucide="${icon}" class="w-3 h-3 shrink-0 ${r.status === "sent" ? "animate-spin" : ""}"></i>${escapeHtml(text)}</p>`;
 }
 
+// Plan kartı: planı kim yaptı. RAIF DGX'te yapıldıysa iş numarası ve süresi; DGX denendi ama
+// olmadıysa sebebi (Master yerel modelle planladı).
+function planBox(plan) {
+    const where = plan.where || "local";
+    const head = where === "raif" ? "RAIF DGX" : where === "file" ? "Hazır analiz" : "Yerel model";
+    const meta = [
+        plan.model ? `<span class="font-mono">${escapeHtml(plan.model)}</span>` : "",
+        where === "raif" && plan.job ? `iş ${escapeHtml(String(plan.job))}` : "",
+        where === "file" && plan.name ? `<span class="font-mono">${escapeHtml(plan.name)}</span>` : "",
+        plan.total_seconds != null ? `<span class="font-mono tabular-nums">${formatDuration(plan.total_seconds)}</span>` : "",
+    ].filter(Boolean).join(" · ");
+    const what = [
+        (plan.tables || []).length ? `${plan.tables.length} tablo: ${plan.tables.join(", ")}` : "",
+        (plan.parts || []).length ? `${plan.parts.length} parça` : "",
+        plan.endpoints ? `${plan.endpoints} endpoint` : "",
+    ].filter(Boolean).join(" · ");
+    const dgx = where === "raif"
+        ? `<p class="text-[11px] text-purple-400 mt-2 flex items-center gap-1.5"><i data-lucide="cpu" class="w-3 h-3 shrink-0"></i>Analiz üniversitenin DGX Spark'ında${plan.seconds != null ? ` (${Math.round(plan.seconds)} sn)` : ""}</p>`
+        : plan.raif_error
+            ? `<p class="text-[11px] text-amber-400 mt-2 line-clamp-3" title="${escapeHtml(plan.raif_error)}">DGX kullanılamadı, yerel modelle planlandı: ${escapeHtml(plan.raif_error)}</p>`
+            : "";
+    return `
+        <div class="flex flex-col gap-2"><div class="rounded-lg border bg-surface-700/40 p-3 ${STATUS_VIEW.done.box}">
+            <div class="flex items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 text-sm font-semibold text-purple-400">
+                    <i data-lucide="crown" class="w-4 h-4"></i>Plan</span>
+                <span class="text-[10px] font-medium px-2 py-0.5 rounded-full ${STATUS_VIEW.done.pill}">Tamamlandı</span>
+            </div>
+            <p class="text-xs text-gray-300 mt-1.5">Master · ${head}</p>
+            <p class="text-[11px] text-gray-500 mt-0.5">${meta || "&nbsp;"}</p>
+            ${what ? `<p class="text-[11px] text-gray-400 mt-2 line-clamp-3" title="${escapeHtml(what)}">${escapeHtml(what)}</p>` : ""}
+            ${dgx}
+        </div></div>`;
+}
+
 function arrow() {
     return `<div class="flex items-center justify-center text-gray-500 md:px-2" aria-hidden="true">
         <i data-lucide="chevron-right" class="w-4 h-4 hidden md:block"></i>
@@ -303,12 +338,17 @@ function renderPipeline(p) {
     // gelirse ortadaki sütuna eklenir. Integration adımı yoksa (eski yapım) son ok çizilmez.
     const fixed = ["database", "backend", "integration"];
     const middle = Object.keys(by).filter((c) => !fixed.includes(c));
-    let html = col(["database"]) + arrow() + col(["backend"]) + arrow() + col(middle);
+    let html = (p.plan ? planBox(p.plan) + arrow() : "") + col(["database"]) + arrow() + col(["backend"]) + arrow() + col(middle);
     if (by.integration) html += arrow() + col(["integration"]);
     const el = document.getElementById("build-pipeline");
-    // 3 sütun + 2 ok ya da (integration varsa) 4 sütun + 3 ok
-    el.classList.toggle("md:grid-cols-[1fr_auto_1fr_auto_1fr]", !by.integration);
-    el.classList.toggle("md:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr]", !!by.integration);
+    // sütun sayısı: (plan) + database + backend + orta + (integration); aralarda oklar
+    const cols = 3 + (p.plan ? 1 : 0) + (by.integration ? 1 : 0);
+    const GRID = {
+        3: "md:grid-cols-[1fr_auto_1fr_auto_1fr]",
+        4: "md:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr]",
+        5: "md:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr_auto_1fr]",
+    };
+    Object.entries(GRID).forEach(([n, cls]) => el.classList.toggle(cls, Number(n) === cols));
     el.innerHTML = html;
 }
 

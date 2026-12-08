@@ -16,6 +16,7 @@ Yalnızca Python standart kütüphanesi kullanır (pip install gerekmez).
 - POST /api/network         ağ modu: {"mode": "local" | "team" | "tailscale"} (ajanlar nerede çalışıyor)
 - POST /api/pool/next       ekip modu: katılan bilgisayar "bana iş var mı?" diye sorar
 - POST /api/pool/leave      ekip modu: bilgisayar ekipten ayrılır
+- GET  /api/pool/info       ekip modu açık mı, kaç bilgisayar bağlı (ağdaki kartlar açık ekipleri bulur)
 - GET  /api/pool/local      "Ekibe katıl" kartı: bu bilgisayarın IP'si, modelleri, durumu
 - POST /api/pool/local/start|stop  bu bilgisayarı bir Master'ın ekibine kat / ayır
 - GET  /api/github/status   GitHub oturumu (yalnızca bu bilgisayardan, panelin kendi sayfasından)
@@ -174,14 +175,14 @@ def fetch_agents_list(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
                 "category": cat,
                 "status": r["status"] or "offline",
                 "model_name": r["model_name"] or "llama3.2",
-                "coding_score": r["coding_score"] or 0,
-                "reasoning_score": r["reasoning_score"] or 0,
-                "context_score": r["context_score"] or 0,
-                "skills": {
-                    "coding": r["coding_score"] or 0,
-                    "reasoning": r["reasoning_score"] or 0,
-                    "context": r["context_score"] or 0,
-                },
+                # Ölçülmemiş puan 0 değil, boş kalır: panel "puan ölçülmedi" der (0 "çok kötü
+                # model" gibi okunuyordu; qwen3.5:9b-q8_0'ın model_eval sonucu yoktu)
+                "coding_score": r["coding_score"],
+                "reasoning_score": r["reasoning_score"],
+                "context_score": r["context_score"],
+                "skills": {k: v for k, v in (("coding", r["coding_score"]),
+                                             ("reasoning", r["reasoning_score"]),
+                                             ("context", r["context_score"])) if v is not None},
                 "evaluated_at": r["evaluated_at"],
                 "last_heartbeat": heartbeat,
                 "current_task": curr_task,
@@ -276,6 +277,11 @@ class RequirementHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/system":
             return self._send_json(HTTPStatus.OK, self._system_info())
+
+        if path == "/api/pool/info":  # açık ekip var mı? (ağdan sorulur, yalnızca özet bilgi)
+            if self.control is None:
+                return self._send_json(HTTPStatus.OK, {"team_mode": False})
+            return self._send_json(HTTPStatus.OK, self.control.pool_info())
 
         if path == "/api/pool/local":
             if not self._private_request():
@@ -636,7 +642,10 @@ class RequirementHandler(SimpleHTTPRequestHandler):
                                "açık ve bağlı mı? Uzak ajanlar sonuç gönderemez.")
         elif info["mode"] == "tailscale" and not info["reachable"]:
             info["warning"] = "Panel Tailscale adresinde açılamadı; olay akışındaki hataya bakın."
-        elif info["tailscale_ip"] and info["tailscale_ip"] != info["configured_ip"]:
+        elif info["mode"] != "team" and info["tailscale_ip"] and \
+                info["tailscale_ip"] != info["configured_ip"]:
+            # Ekip modunda Master, "Ekip"i seçen bilgisayardır; config'teki adres yalnızca
+            # eski (--tailscale) yöntem ve hiç açık ekip bulunamazsa varsayılan içindir
             info["warning"] = (f"Bu bilgisayarın Tailscale IP'si {info['tailscale_ip']}, "
                                f"config'te {info['configured_ip']} yazıyor. Komutlarda doğru "
                                "adres kullanılıyor; config.PANEL_TAILSCALE_IP'yi güncelleyin.")
@@ -649,7 +658,8 @@ class RequirementHandler(SimpleHTTPRequestHandler):
         try:
             if path == "/api/run":
                 data = self._read_json()
-                result = self.control.run(data.get("requirement", ""), data.get("llm", "mock"))
+                result = self.control.run(data.get("requirement", ""), data.get("llm", "mock"),
+                                          data.get("build_mode") or None)
                 return self._send_json(HTTPStatus.OK, result)
             if path == "/api/reset":
                 return self._send_json(HTTPStatus.OK, self.control.reset())

@@ -39,6 +39,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "worker-agents" / "common"))
 
+import plan_parts  # noqa: E402
+import importlib.util as _ilu  # noqa: E402
+
+_fs_spec = _ilu.spec_from_file_location("frontend_scaffold", Path(__file__).resolve().parent / "frontend_scaffold.py")
+frontend_scaffold = _ilu.module_from_spec(_fs_spec)
+_fs_spec.loader.exec_module(frontend_scaffold)
 from codegen import FENCE_RE, GREEDY_FENCE_RE, compile_error  # noqa: E402
 
 CATEGORY = "frontend"
@@ -78,7 +84,10 @@ TEMPLATE = """
         headers: {"Content-Type": "application/json"},
         body: body ? JSON.stringify(body) : undefined,
       });
-      return res.json();
+      const text = await res.text();            // a 204 or empty answer has no JSON body
+      const data = text ? JSON.parse(text) : null;
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      return data;
     }
     // e.g. api("GET", "/api/<table>").then(rows => ...render rows...)
   </script>
@@ -191,7 +200,8 @@ def endpoint_prefix(path: str) -> str:
 
 
 # ---------------------------------------------------------------- prompt
-def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None) -> str:
+def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None,
+                 previous_code: Optional[str] = None, focus: Optional[str] = None) -> str:
     """Modele gidecek talimat. Modeller İngilizce talimata daha iyi uyduğu için
     talimat İngilizce; gereksinim ve görev metni olduğu gibi eklenir."""
     context = context or {}
@@ -208,6 +218,7 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         f"Project requirement:\n{requirement}" if requirement else "",
         f"Your task: {title}" + (f" - {description}" if description else ""),
         "",
+        *plan_parts.spec_block(context, CATEGORY),
     ]
     if endpoints:
         parts += [f"The backend agent already built a JSON REST API running at {base}. "
@@ -236,9 +247,22 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
         "endpoints in tables or lists, and give a form for every POST endpoint. "
         "Refresh the list after a change.",
         "4. Show a short error message on the page when a request fails (use try/catch); "
-        "never use alert() for every result.",
+        "never use alert() for every result. Call the backend only through the api() helper "
+        "of the template: it also handles answers without a body (e.g. after DELETE).",
         "5. Close every tag you open; the file must be valid HTML.",
         "6. Reply with exactly one ```html code block and nothing else.",
+    ]
+    if focus:
+        # Parça parça yapım: bu adımda sayfaya yalnızca bir parça eklenir
+        parts += ["", focus]
+        if previous_code and not previous_error:
+            parts += ["", "Current page (the earlier features are finished and work):",
+                      "```html", previous_code.strip()[:16000], "```",
+                      "Add ONLY the new feature to this page (a new section, form, button or "
+                      "column). Keep everything that is already there exactly as it is and send "
+                      "the complete file."]
+            return "\n".join(p for p in parts if p is not None)
+    parts += [
         "",
         "Start from this template and complete it:",
         "```html", TEMPLATE.strip().replace(DEFAULT_API_BASE, base), "```",
@@ -250,7 +274,14 @@ def build_prompt(task: dict, context: dict, previous_error: Optional[str] = None
             if isinstance(content, str):
                 parts += [str(path), content[:12000]]
         parts += ["Return the complete corrected file, not a diff."]
-    if previous_error:
+    if previous_error and previous_code:
+        # Hedefli düzeltme: sıfırdan yazınca her denemede başka bir yer bozuluyordu
+        # (tam deneme: 3 denemede 3 farklı bozuk HTML)
+        parts += ["", "Your previous file:", "```html", previous_code.strip()[:16000], "```",
+                  f"It was rejected because: {previous_error}",
+                  "Fix ONLY this problem. Keep everything else exactly as it is and send the "
+                  "complete corrected file."]
+    elif previous_error:
         parts += ["", f"Your previous answer was rejected because: {previous_error}",
                   "Fix this problem and send the complete file again."]
     return "\n".join(p for p in parts if p is not None)
@@ -418,15 +449,25 @@ def validate(code: str, context: Optional[dict] = None) -> Validation:
 
 
 # ---------------------------------------------------------------- çalıştırma
-def _generate(llm: Any, prompt: str) -> str:
-    """Kod üretirken JSON zorlaması kapalı olmalı; istemci destekliyorsa kapatılır."""
+# Bir parçanın fonksiyonları bu kadar token'ı geçmez; geçerse model döngüdedir.
+PART_MAX_TOKENS = 800
+TRUNCATED_NOTE = (" (cevap uzunluk sınırında kesildi: açıklama ve tekrar yazma, yalnızca istenen "
+                  "kodu kısa yaz)")
+
+
+def _generate(llm: Any, prompt: str, max_tokens: Optional[int] = None) -> str:
+    """Kod üretirken JSON zorlaması kapalı olmalı; istemci destekliyorsa kapatılır. max_tokens:
+    çıktı sınırı (istemci destekliyorsa; döngüye giren model zaman aşımına kadar yazmasın)."""
     try:
         params = inspect.signature(llm.generate).parameters
     except (TypeError, ValueError):
         params = {}
+    kwargs = {}
     if "json_mode" in params:
-        return llm.generate(prompt, json_mode=False)
-    return llm.generate(prompt)
+        kwargs["json_mode"] = False
+    if max_tokens and "max_tokens" in params:
+        kwargs["max_tokens"] = max_tokens
+    return llm.generate(prompt, **kwargs)
 
 
 def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
@@ -436,11 +477,20 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
         {"status": "done" | "failed", "files": {"frontend/index.html": "..."},
          "endpoints_used": [...], "attempts": n, "error": "...", "summary": "..."}
     """
+    contract = ((context or {}).get("plan") or {}).get("contract")
+    if contract and (context or {}).get("build_mode") == "parca" and \
+            context.get("frontend_style", "fonksiyon") == "fonksiyon":
+        feedback = ((context.get("review") or {}).get("feedback") or
+                    str(task.get("description") or "").partition("S4-07 REVISION:")[2]).strip()
+        return run_page_functions(task, context, llm, contract, feedback=feedback)
+    if plan_parts.incremental(context):
+        return run_parts(task, context, llm)
     previous_error = None
     code = ""
+    previous_code = None
     for attempt in range(1, max_attempts + 1):
         try:
-            raw = _generate(llm, build_prompt(task, context, previous_error))
+            raw = _generate(llm, build_prompt(task, context, previous_error, previous_code))
         except Exception as exc:  # Ollama kapalı / zaman aşımı: tekrar denemek fayda etmez
             return {"status": "failed", "files": {}, "endpoints_used": [], "attempts": attempt,
                     "error": f"LLM çağrısı başarısız: {exc}", "summary": ""}
@@ -458,10 +508,176 @@ def run(task: dict, context: dict, llm: Any, max_attempts: int = 3) -> dict:
                 **check.details,
             }
         previous_error = check.reason
+        previous_code = code if code and code.strip() else previous_code
     return {"status": "failed", "files": {OUTPUT_FILE: code} if code else {}, "endpoints_used": [],
             "attempts": max_attempts,
             "error": f"{max_attempts} denemede geçerli arayüz üretilemedi; son sebep: {previous_error}",
             "summary": ""}
+
+
+def run_page_functions(task: dict, context: dict, llm: Any, contract: dict, tries_per_part: int = 3,
+                       feedback: str = "") -> dict:
+    """İskelet + fonksiyon yazımı (Sprint 5): sayfayı, tasarımı ve bütün istekleri sözleşmeden
+    kod yazar; model her parçada yalnızca o parçanın küçük fonksiyonlarını (bir kaydı kartta
+    gösterme, formu okuma, ayrıntı görünümü) yazar. Fonksiyon gerektirmeyen parça (ör. silme:
+    düğmesi ve isteği iskelette) model çağrısı yapmaz. Fonksiyonlar ayrı bir <script>'te
+    durduğu için bir hata sayfayı düşürmez; iskelet varsayılan görünümle çalışmaya devam eder."""
+    reasons, log, known = [], [], []
+    have = _backend_keys(context)
+    if have:   # backend'in ekleyemediği parçanın ekranı kurulmaz (tam deneme 123805: sayfa olmayan
+        # /api/loans adreslerini çağırdı, entegrasyon başarısız oldu)
+        missing = [e for e in contract["endpoints"] if plan_parts.endpoint_key(e) not in have]
+        if missing:
+            known.append("backend'de olmadığı için ekranda yok: " +
+                         ", ".join(f"{e['method']} {e['path']}" for e in missing))
+            contract = {**contract, "endpoints": [e for e in contract["endpoints"] if e not in missing]}
+    specs = frontend_scaffold.function_specs(contract)
+    done_code, done_names = [], []
+    attempts = 0
+    for part in contract["parts"]:
+        names = [sp["name"] for sp in specs if sp["part"] == part["id"]]
+        if not names:
+            log.append({"no": part["no"], "name": part["name"], "status": "iskelet", "attempts": 0})
+            continue
+        prompt = frontend_scaffold.prompt_part(contract, part["id"], done_names)
+        if feedback:
+            prompt += ("\n\nThe review of the earlier version found these problems; make sure your "
+                       "functions do not have them:\n" + feedback[:2000])
+        error, previous, accepted = None, None, False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            text = prompt
+            if error:
+                text += ("\n\nYour previous answer:\n```javascript\n" + (previous or "")[:4000] +
+                         f"\n```\nIt was rejected because: {error}\nFix ONLY this problem.")
+            try:
+                raw = _generate(llm, text, max_tokens=PART_MAX_TOKENS)
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                error = f"LLM çağrısı başarısız: {exc}"
+                break
+            funcs, problem = frontend_scaffold.extract_functions(raw, names)
+            if problem is None:
+                check = validate(frontend_scaffold.assemble(contract, "\n\n".join(done_code + [funcs])), context)
+                problem = None if check.ok else check.reason
+            if problem is None:
+                done_code.append(funcs)
+                done_names += names
+                accepted = True
+                log.append({"no": part["no"], "name": part["name"], "status": "tamam", "attempts": attempt,
+                            "lines": len(funcs.splitlines())})
+                break
+            if problem and getattr(llm, "last_truncated", False) is True:
+                problem += TRUNCATED_NOTE
+            reasons.append(f"{part['no']}. parça ({part['name']}), {attempt}. deneme: {problem}")
+            error, previous = problem, funcs or raw
+        if not accepted:
+            known.append(f"{part['no']}. parça ({part['name']}) varsayılan görünümle kaldı: {error}")
+            log.append({"no": part["no"], "name": part["name"], "status": "varsayılan", "attempts": tries_per_part})
+    page = frontend_scaffold.assemble(contract, "\n\n".join(done_code))
+    # Backend henüz yoksa (frontend onu beklemeden yazılır; yapım 13) kullanılan endpoint'ler
+    # sözleşmeden sayılır: özette '-' görünüyordu, entegrasyon 9/9 çağrıyı doğrulamıştı
+    check = validate(page, context if backend_endpoints(context) else {**(context or {}),
+                                                                       "endpoints": contract["endpoints"]})
+    if not check.ok:  # iskeletin kendisi geçmiyorsa bu bir sistem hatasıdır, gizlenmesin
+        return {"status": "failed", "files": {OUTPUT_FILE: page}, "attempts": attempts, "parts": log,
+                "error": f"sayfa iskeleti kontrolden geçmedi: {check.reason}", "summary": "",
+                **({"attempt_errors": reasons} if reasons else {})}
+    written = sum(p.get("lines", 0) for p in log)
+    return {
+        "status": "done", "files": {OUTPUT_FILE: page}, "attempts": max(1, attempts), "error": "",
+        "parts": log, "build_mode": "parca", "frontend_style": "fonksiyon",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"index.html ({check.details['lines']} satır), kullanılan endpoint'ler: "
+                   f"{', '.join(check.details['endpoints_used']) or '-'} · iskelet + fonksiyon: modelin yazdığı "
+                   f"{written} satır",
+        **check.details,
+    }
+
+
+def _backend_keys(context: dict) -> set:
+    return {plan_parts.endpoint_key(ep) for ep in backend_endpoints(context)}
+
+
+def _part_wanted(context: dict, upto: int) -> list:
+    """Planın upto. parçaya kadarki endpoint'lerinden backend'de gerçekten olanlar (backend'in
+    eksik kalan parçası için frontend'den olmayan adresi çağırması istenmez)."""
+    have = _backend_keys(context)
+    found = {plan_parts.endpoint_key(ep): ep for ep in backend_endpoints(context)}
+    return [found[key] for key in plan_parts.planned_endpoints(context, upto=upto) if key in have]
+
+
+def run_parts(task: dict, context: dict, llm: Any, tries_per_part: int = 3) -> dict:
+    """Parça parça yapım (Sprint 5): sayfa her parçada bir bölüm büyür. Eklenen sayfa hemen
+    kontrol edilir (geçerli HTML, script, fetch) ve o ana kadarki parçaların endpoint'lerini
+    hâlâ kullanıyor mu diye bakılır. Geçmeyen parça önceki bölümleri bozmadan düzeltilir;
+    düzelmezse son çalışan sayfa korunur ve parça 'bilinen sorun' olarak raporlanır."""
+    parts = plan_parts.parts(context)
+    total = len(parts)
+    code, last_check = None, None
+    reasons, log, known = [], [], []
+    attempts = 0
+    for part in parts:
+        if not (plan_parts.part_endpoints(part) or part.get("ui")):
+            continue
+        wanted = _part_wanted(context, part.get("no"))
+        focus = "\n".join([
+            f"This page is built feature by feature. Now add feature {part.get('no')} of {total}.",
+            plan_parts.part_text(part),
+            *(["", "After this step the page must call these endpoints (earlier features + this one):",
+               *[f"- {ep['method']} {ep['path']}" for ep in wanted]] if wanted else []),
+            "Do NOT build later features yet.",
+        ])
+        previous_error, attempt_code, accepted = None, None, False
+        for attempt in range(1, tries_per_part + 1):
+            attempts += 1
+            base = attempt_code if previous_error and attempt_code else code
+            try:
+                raw = _generate(llm, build_prompt(task, context, previous_error, base, focus=focus))
+            except Exception as exc:  # Ollama kapalı / zaman aşımı
+                previous_error = f"LLM çağrısı başarısız: {exc}"
+                break
+            new = extract_html(raw)
+            check = validate(new, context)
+            problem = None if check.ok else check.reason
+            if problem is None:
+                missing = [f"{ep['method']} {ep['path']}" for ep in wanted
+                           if not used_endpoints(new, [ep])]
+                if missing:
+                    problem = ("sayfa şu endpoint'leri kullanmıyor: " + ", ".join(missing) +
+                               ". Bu parçanın bölümünü ekle, önceki bölümleri koru")
+            if problem is None:
+                code, last_check, accepted = new, check, True
+                log.append({"no": part.get("no"), "name": part.get("name"), "status": "tamam",
+                            "attempts": attempt})
+                break
+            reasons.append(f"{part.get('no')}. parça ({part.get('name')}), {attempt}. deneme: {problem}")
+            previous_error = problem
+            attempt_code = new if new and new.strip() else attempt_code
+        if not accepted:
+            known.append(f"{part.get('no')}. parça ({part.get('name')}) eklenemedi: {previous_error}")
+            log.append({"no": part.get("no"), "name": part.get("name"), "status": "eksik",
+                        "attempts": tries_per_part})
+    if code is None:
+        return {"status": "failed", "files": {}, "endpoints_used": [], "attempts": attempts,
+                "error": "parça parça yapımda sayfanın hiçbir parçası çalışır hale gelmedi; son sebep: "
+                         + (known[-1] if known else "plan boş"),
+                "attempt_errors": reasons, "parts": log, "summary": ""}
+    used = last_check.details["endpoints_used"]
+    done = sum(1 for p in log if p["status"] == "tamam")
+    return {
+        "status": "done",
+        "files": {OUTPUT_FILE: code},
+        "attempts": attempts,
+        "error": "",
+        "parts": log,
+        "build_mode": "parca",
+        **({"known_issues": known} if known else {}),
+        **({"attempt_errors": reasons} if reasons else {}),
+        "summary": f"index.html ({last_check.details['lines']} satır), kullanılan endpoint'ler: "
+                   f"{', '.join(used) or '-'} · parça parça: {done}/{len(log)} parça",
+        **last_check.details,
+    }
 
 
 def main(argv=None) -> int:
