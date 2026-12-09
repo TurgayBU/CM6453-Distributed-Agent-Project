@@ -74,6 +74,7 @@ class TeamPool:
         self._clock = clock
         self.members: dict = {}          # ad -> bilgi
         self.waiting: list = []          # hiçbir bilgisayara verilemeyen görevler (payload)
+        self.reserved_from_queue: set = set()  # sıradan başka bilgisayara ayrılan görevler (task_id)
         self.lost_by: dict = {}          # task_id -> görevi kaybeden bilgisayarlar (bağlantı koptu,
                                          #            sonucu ulaşmadı); yeniden seçilmezler
 
@@ -312,6 +313,8 @@ class TeamPool:
                 if m["running"] is None and not busy:
                     if m["outbox"]:
                         payload = m["outbox"].pop(0)
+                        # sıradan ona ayrılmış görevse Master atamayı veritabanında güncellemeli
+                        from_queue = self._was_reserved(payload)
                     else:
                         payload, reserved = self._from_queue(m)
                         from_queue = payload is not None
@@ -344,8 +347,20 @@ class TeamPool:
             if best == m["name"]:
                 return task, reserved
             self.members[best]["outbox"].append(task)
+            if task.get("task_id"):
+                self.reserved_from_queue.add(task["task_id"])
             reserved.append((task.get("title"), best))
         return None, reserved
+
+    def _was_reserved(self, payload: dict) -> bool:
+        """Görev sıradan bu bilgisayara ayrılmışsa True (kilit tutulurken çağrılır). Böyle bir
+        görev Master'ın ilk atamasından farklı bir bilgisayara gider; Master atamayı
+        güncellemezse yeni bilgisayarın sonucu "görev sana atanmadı" diye reddedilir."""
+        task_id = payload.get("task_id")
+        if task_id in self.reserved_from_queue:
+            self.reserved_from_queue.discard(task_id)
+            return True
+        return False
 
     def complete(self, name: str, task_id: str, ok: bool) -> None:
         name = clean_name(name.replace(MEMBER_PREFIX, "", 1))

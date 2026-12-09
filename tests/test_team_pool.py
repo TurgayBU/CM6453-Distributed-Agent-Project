@@ -1,5 +1,6 @@
 """Ekip modu: ekip arkadaşları kendi panellerinden "Ekibe katıl" ile bilgisayarlarını ekler,
 Master görevleri o an boşta olan ve modeli göreve en uygun bilgisayara verir."""
+import json
 import socket
 import sqlite3
 import sys
@@ -723,7 +724,8 @@ def test_siradaki_gorev_ilk_sorana_degil_en_uygun_bostakine_gider():
     pool.touch("melisa", "orta-model")
     # okan önce soruyor ama melisa'nın modeli bu işe daha uygun
     assert pool.next_for("okan") == (None, False)
-    assert pool.next_for("melisa") == (task("T1"), False)   # ona ayrılmıştı
+    # ona sıradan ayrılmıştı: True, Master atamayı veritabanında melisa'ya çevirsin
+    assert pool.next_for("melisa") == (task("T1"), True)
     assert any("en uygun bilgisayara ayrıldı: melisa" in e[1] for e in events)
 
 
@@ -776,4 +778,67 @@ def test_esit_puanda_daha_az_is_yapan_secilir():
     pool.touch("melisa", "iyi-model")
     pool.members["okan"]["done"] = 3               # okan daha çok iş yapmış
     assert pool.next_for("okan") == (None, False)
-    assert pool.next_for("melisa") == (task("T1"), False)
+    assert pool.next_for("melisa") == (task("T1"), True)
+
+
+def test_uctan_uca_kopan_bilgisayarin_gorevi_en_uygun_tek_bilgisayara_gider(master):
+    """Uçtan uca (gerçek panel, HTTP, 3 bilgisayar): backend görevini alan bilgisayarın
+    bağlantısı görev ortasında kopar (ayrılma mesajı göndermeden susar). Görev boştaki iki
+    bilgisayardan model puanı göreve en uygun olana, yalnızca ona ve bir kez gider; kopan
+    bilgisayar görevi bir daha almaz ve zincir tamamlanır."""
+    from types import SimpleNamespace
+    center, url, db_path = master
+    kim_yapti = []                       # backend'i çalıştıran bilgisayarlar, sırayla
+    birak = threading.Event()
+
+    def rol_yukleyici(ad):
+        def yukle(category):
+            def run(t, ctx, llm):
+                if category == "backend":
+                    kim_yapti.append(ad)
+                    if len(kim_yapti) == 1:      # ilk alan görevin ortasında kopacak
+                        birak.wait(30)
+                        return {"status": "failed", "error": "eski deneme"}
+                return {"status": "done", "files": {f"{category}/{ad}.txt": "ok"}}
+            return SimpleNamespace(run=run)
+        return yukle
+
+    modeller = {"esra": "qwen2.5-coder:7b", "melisa": "gemma3:4b", "okan": "qwen3.5:4b"}
+    workers = {ad: worker(url, ad, model) for ad, model in modeller.items()}
+    for ad, w in workers.items():
+        w.runner.role_loader = rol_yukleyici(ad)
+        w.start()
+    try:
+        assert wait_for(lambda: center.pool.snapshot()["active"] == 3)
+        center.pool.offline_after = 5.0          # testte 45 sn yerine
+        req_id = center.run("Basit bir not uygulaması", mode="ollama_yok")["requirement_id"]
+
+        assert wait_for(lambda: len(kim_yapti) == 1, 30), center.events.since(0)[-10:]
+        kopan = kim_yapti[0]
+        workers[kopan]._stop.set()               # ayrılma mesajı yok: bağlantı koptu
+        workers[kopan]._thread.join(timeout=5)
+
+        def durumlar():
+            with sqlite3.connect(db_path) as conn:
+                return dict(conn.execute("SELECT category, status FROM tasks WHERE requirement_id = ?",
+                                         (req_id,)).fetchall())
+        assert wait_for(lambda: set(durumlar().values()) == {"done"}, 40), (durumlar(), kim_yapti,
+                                                                  [e["message"] for e in center.events.since(0)][-8:])
+
+        # görev bir kez ve kopmayanlardan birine gitti
+        assert len(kim_yapti) == 2 and kim_yapti[1] != kopan, kim_yapti
+        # giden bilgisayar, kalan ikisi içinde backend için puanı en yüksek olan
+        with sqlite3.connect(db_path) as conn:
+            payload = json.loads(conn.execute(
+                """SELECT tr.payload FROM task_routing tr JOIN tasks t ON t.id = tr.task_id
+                   WHERE t.requirement_id = ? AND t.category = 'backend' ORDER BY tr.id""",
+                (req_id,)).fetchone()[0])
+        kalanlar = [ad for ad in modeller if ad != kopan]
+        puan = {ad: center.pool._score(center.pool.skills_for(modeller[ad]), payload.get("weights"))
+                for ad in kalanlar}
+        assert kim_yapti[1] == max(kalanlar, key=puan.get), (kopan, puan, kim_yapti)
+        assert center.pool.snapshot()["waiting"] == 0
+    finally:
+        birak.set()
+        for w in workers.values():
+            w.stop()
