@@ -1425,6 +1425,25 @@ class ControlCenter:
         from main import MockLLM
         return MockLLM()
 
+    # Görev bölme yalnızca beş ajanın görev başlıklarını yazar; parça yapımında işin ayrıntısını plan
+    # belirler. Uzun bir gereksinim belgesini (SLMS, ~9 KB) yerel 7B modele böldürmek 120 sn'yi aştı
+    # ("Ollama zaman aşımına uğradı", 11 Ara): uzun belgede ya da model başarısız olursa standart görevler.
+    LONG_REQUIREMENT = 1500
+
+    def _break_down(self, llm, text: str, short: str, build_mode: str) -> list:
+        from main import MockLLM
+        if build_mode == "parca" and len(short) > self.LONG_REQUIREMENT and not isinstance(llm, MockLLM):
+            self.events.add("run", "Uzun gereksinim belgesi: görevler standart beş ajana bölündü, "
+                                   "ayrıntıyı plan belirleyecek")
+            return break_down(MockLLM(), text)
+        try:
+            return break_down(llm, text)
+        except Exception as exc:  # noqa: BLE001  zaman aşımı / geçersiz cevap
+            if isinstance(llm, MockLLM):
+                raise
+            self.events.add("error", f"Görev bölme modelle yapılamadı ({exc}); standart görevler kullanılıyor")
+            return break_down(MockLLM(), text)
+
     # ---------- görev dağıtımı ----------
     def run(self, requirement: str, mode: str = "mock", build_mode: Optional[str] = None) -> dict:
         """Gereksinimi böler, ajanlara dağıtır, sonucu döndürür.
@@ -1433,21 +1452,24 @@ class ControlCenter:
         build_mode = build_mode or getattr(config, "BUILD_MODE", "tek")
         if build_mode not in BUILD_MODES:
             raise ValueError(f"Bilinmeyen yapım biçimi: {build_mode} (tek / parca)")
-        text = " ".join(str(requirement or "").split())
-        if len(text) < getattr(config, "MIN_REQUIREMENT_LENGTH", 10):
+        # Satır yapısı korunur: gereksinim belgesindeki başlıklar ve tablolar (sayfalar, kabul testleri)
+        # satırlardan okunur; tek satıra indirilince SLMS belgesinde hiçbiri bulunamıyordu (11 Ara)
+        text = "\n".join(line.rstrip() for line in str(requirement or "").replace("\r\n", "\n").split("\n")).strip()
+        short = " ".join(text.split())
+        if len(short) < getattr(config, "MIN_REQUIREMENT_LENGTH", 10):
             raise ValueError("Gereksinim en az 10 karakter olmalı.")
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("Şu anda başka bir gereksinim işleniyor, biraz bekleyin.")
         started = time.monotonic()
         try:
             llm_label = "Ollama" if mode == "ollama" else "sahte LLM"
-            self.events.add("run", f"Yeni gereksinim alındı ({llm_label}): {text[:80]}")
+            self.events.add("run", f"Yeni gereksinim alındı ({llm_label}): {short[:80]}")
             team = self.network == "team"
             if team and not self.pool.has_active():
                 raise RuntimeError("Ekipte aktif bilgisayar yok. Ekip arkadaşları kendi panellerindeki "
                                    "'Ekibe katıl' kartından modellerini seçip Aktif et'e basmalı.")
             llm = self._make_llm(mode)
-            tasks = break_down(llm, text)
+            tasks = self._break_down(llm, text, short, build_mode)
             self.events.add("run", f"Gereksinim {len(tasks)} alt göreve bölündü")
             # S3-05: ajan görevi çalıştırırken gereksinimi ve LLM modunu bilsin
             shared_context = {"requirement": text, "llm": mode}
