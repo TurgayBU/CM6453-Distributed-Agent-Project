@@ -59,7 +59,15 @@ EXAMPLE = {"TEXT": "\"Example\"", "INTEGER": "1", "REAL": "1.5", "BOOLEAN": "tru
            "DATE": "\"2026-01-31\"", "DATETIME": "\"2026-01-31 10:00:00\""}
 
 
+# "-ies" ile biten ama tekili "-ie" olan sözcükler (movies → movie, 'movy' değil; 11 Ara film listesi denemesi)
+IE_WORDS = ("movie", "cookie", "zombie", "rookie", "pie", "tie", "lie", "selfie", "calorie", "smoothie",
+            "goalie", "newbie", "freebie", "genie", "hoodie", "brownie", "prairie", "sortie", "auntie", "bootie")
+
+
 def singular(name: str) -> str:
+    for word in IE_WORDS:
+        if name == word + "s" or name.endswith("_" + word + "s"):
+            return name[:-1]
     for suffix, repl in (("ies", "y"), ("sses", "ss"), ("ches", "ch"), ("shes", "sh"), ("xes", "x"), ("s", "")):
         if name.endswith(suffix) and len(name) > len(suffix) + 1:
             return name[: -len(suffix)] + repl

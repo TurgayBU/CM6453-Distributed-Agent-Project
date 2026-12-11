@@ -2430,3 +2430,9 @@ def test_benzer_ikinci_belge_de_okunur():
     assert src["test_AC_2"].count("full_name='Alan Turing'") == 2 and "409" in src["test_AC_2"]
     assert "full_name='Ada Lovelace'" in src["test_AC_3"] and "assertEqual(len(rows), 1" in src["test_AC_3"]
     assert "skipTest" not in "".join(src.values())
+
+
+def test_tekil_isim_ie_ile_biten_sozcukler():
+    """11 Ara film listesi belgesi: 'movies' → 'movy' oluyordu (create_movy, 'Add movy')."""
+    assert [spec_docs.singular(n) for n in ("movies", "cookies", "user_movies", "categories", "cities", "books")] == \
+        ["movie", "cookie", "user_movie", "category", "city", "book"]
