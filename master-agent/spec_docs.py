@@ -109,21 +109,23 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
             continue
         for f in ent["fields"]:
             lbl = label(f["name"])
+            given = f.get("messages") or {}   # gereksinimde birebir yazan mesajlar (build_plan.exact_message)
             if f["type"] == "TEXT":
                 if f["required"]:
                     ids.append(error(f"{ent['name']}.{f['name']}.required", 400,
                                      f"`{f['name']}` is missing, not text, or empty after trimming spaces",
-                                     f"{lbl} is required", field=f["name"], check="required"))
+                                     given.get("required") or f"{lbl} is required", field=f["name"],
+                                     check="required"))
                 ids.append(error(f"{ent['name']}.{f['name']}.max", 400,
                                  f"`{f['name']}` is longer than {f['max_length']} characters",
-                                 f"{lbl} must be at most {f['max_length']} characters", field=f["name"],
-                                 check="max", limit=f["max_length"]))
+                                 given.get("too_long") or f"{lbl} must be at most {f['max_length']} characters",
+                                 field=f["name"], check="max", limit=f["max_length"]))
             else:
                 ids.append(error(f"{ent['name']}.{f['name']}.type", 400,
                                  f"`{f['name']}` is " + ("missing or " if f["required"] else "")
                                  + f"not {TYPE_CHECK.get(f['type'], 'valid')}",
-                                 f"{lbl} must be {TYPE_CHECK.get(f['type'], 'valid')}", field=f["name"],
-                                 check="type", type=f["type"]))
+                                 given.get("invalid") or f"{lbl} must be {TYPE_CHECK.get(f['type'], 'valid')}",
+                                 field=f["name"], check="type", type=f["type"]))
             if f.get("references"):
                 ids.append(error(f"{ent['name']}.{f['name']}.ref", 400,
                                  f"no {singular(f['references'])} has this `{f['name']}`",
@@ -156,7 +158,18 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
         for action in part["actions"]:
             base = f"/api/{ent['name']}"
             rule_ids = [r["error_id"] for r in rules if r["entity"] == ent["name"] and r["action"] == action]
-            if action == "list":
+            shape = (analysis.get("list_options") or {}).get(ent["name"]) or {}
+            if action == "list" and shape:
+                # Gereksinim liste ucunu ayrıntılı tarif ediyor (örnek belge SLMS): arama parametresi,
+                # sıralama, {"count", "books"} cevabı. Bunları iskelet kodla uygular.
+                texts = [f["name"] for f in ent["fields"] if f["type"] == "TEXT" and not f.get("references")]
+                ep = {"method": "GET", "path": base, "errors": [],
+                      "shape": {"param": shape.get("param"), "fields": texts, "order": shape.get("order") or ["id", "desc"],
+                                "limit": None, "wrap": shape.get("wrap")}}
+                ep["ok"] = _list_ok(ent, ep["shape"])
+                if shape.get("param") and texts:
+                    ep["search"] = texts
+            elif action == "list":
                 ep = {"method": "GET", "path": base, "ok": "200, an **array** of "
                       f"{label(ent['singular'])} objects, newest first (`id` descending); `[]` when empty",
                       "errors": []}
@@ -184,6 +197,16 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
             endpoints.append(ep)
             e_ids[(ent["name"], action)] = ep["id"]
             eps.append(ep["id"])
+            for x in (shape.get("extra") or []) if action == "list" else []:
+                # aynı tablonun başka bir liste adresi (ör. /api/books/recent): aynı liste fonksiyonu,
+                # iskelet en yeni önce sıralayıp sınırlar
+                sub = {"order": ["id", "desc"], "limit": x.get("limit"), "wrap": shape.get("wrap"),
+                       "param": None, "fields": []}
+                extra = {"method": "GET", "path": f"{base}/{x['path']}", "errors": [], "shape": sub,
+                         "ok": _list_ok(ent, sub), "reuse": ep["id"],
+                         "id": f"E{len(endpoints) + 1}", "part": pid, "entity": ent["name"], "action": "list"}
+                endpoints.append(extra)
+                eps.append(extra["id"])
         part_rows.append({"id": pid, "no": no, "name": part["name"], "entity": ent["name"],
                           "actions": list(part["actions"]), "endpoints": eps,
                           "ui": " ".join(o.get("ui", "") for o in analysis["operations"]
@@ -516,7 +539,8 @@ def render_frontend(c: dict) -> str:
                                  f"`api(\"GET\", \"/api/{ent['name']}?q=\" + encodeURIComponent(text))`.")
             elif action == "create":
                 req = [f for f in ent["fields"] if f["required"] and f["type"] == "TEXT"]
-                msg = next((e["message"] for e in c["errors"] if req and e["message"] == f"{label(req[0]['name'])} is required"), "")
+                msg = next((e["message"] for e in c["errors"] if req and e.get("field") == req[0]["name"]
+                            and e.get("check") == "required"), "")
                 lines += [f"- `#{s}-form` submit: `preventDefault`; "
                           + (f"if `#{s}-{kebab(req[0]['name'])}` is empty show `{msg}` without a request; " if req else "")
                           + f"`api(\"POST\", \"/api/{ent['name']}\", {{{', '.join(f['name'] for f in ent['fields'])}}})` "
@@ -544,19 +568,46 @@ def render_frontend(c: dict) -> str:
     return "\n".join(lines)
 
 
+def _list_ok(ent: dict, shape: dict) -> str:
+    """Liste ucunun sözleşmedeki cevap tarifi (seçenekleriyle)."""
+    one = label(ent["singular"])
+    field, direction = shape.get("order") or ["id", "desc"]
+    order = "newest first (`id` descending)" if field == "id" else f"sorted by `{field}` alphabetically (A–Z, case-insensitive)"
+    if shape.get("wrap"):
+        count, items = shape["wrap"]
+        text = f'200, `{{"{count}": <number of {one} objects>, "{items}": [<{one} objects>]}}`'
+    else:
+        text = f"200, an **array** of {one} objects"
+    text += f", {order}"
+    if shape.get("limit"):
+        text += f", at most {shape['limit']}"
+    if shape.get("param") and shape.get("fields"):
+        text += (f"; with `?{shape['param']}=<text>` only the records whose "
+                 f"{' or '.join('`' + t + '`' for t in shape['fields'])} contains the text (case-insensitive, "
+                 "spaces around it ignored); missing or empty → all records")
+    return text
+
+
 def test_rows(c: dict) -> list:
     """Sözleşmedeki testler: [(ad, parça, kimlik, beklenen)] (testing belgesi ve test iskeleti)."""
     rows = []
     for ep in c["endpoints"]:
         ent = next(e for e in c["entities"] if e["name"] == ep["entity"])
         if ep["action"] == "list":
-            rows.append((f"test_{ep['id']}_returns_array", ep["part"], ep["id"], "200 and a `list`"))
+            shape = ep.get("shape") or {}
+            wrap = shape.get("wrap")
+            rows.append((f"test_{ep['id']}_returns_array", ep["part"], ep["id"],
+                         f"200 and `{{\"{wrap[0]}\": n, \"{wrap[1]}\": [...]}}` with n = number of records"
+                         if wrap else "200 and a `list`"))
+            alpha = (ep.get("shape") or {}).get("order", ["id"])[0] != "id"
             if any(e["action"] == "create" and e["entity"] == ep["entity"] for e in c["endpoints"]):
-                rows.append((f"test_{ep['id']}_newest_first", ep["part"], ep["id"],
+                rows.append((f"test_{ep['id']}_sorted", ep["part"], ep["id"],
+                             "records come in alphabetical order") if alpha else
+                            (f"test_{ep['id']}_newest_first", ep["part"], ep["id"],
                              "after creating two records the second id comes first"))
             if ep.get("search"):
                 rows.append((f"test_{ep['id']}_search", ep["part"], ep["id"],
-                             "`?q=` with a unique word returns only the matching record"))
+                             f"`?{shape.get('param') or 'q'}=` with a unique word returns only the matching record"))
         elif ep["action"] == "create":
             rows.append((f"test_{ep['id']}_creates", ep["part"], ep["id"],
                          f"201; keys `id`, {', '.join('`' + f['name'] + '`' for f in ent['fields'])}, `created_at`"))

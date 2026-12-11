@@ -342,3 +342,53 @@ document.addEventListener("DOMContentLoaded", () => {
     setInterval(loadSystem, SYSTEM_POLL_MS);
     setInterval(pollEvents, EVENT_POLL_MS);
 });
+
+
+/* Gereksinim belgesi yükleme (.md, .txt): içerik kutuya gelir, kullanıcı görüp düzenleyebilir.
+   Sürükle-bırak da çalışır. Büyük ya da metin olmayan dosyalar reddedilir. */
+const REQUIREMENT_MAX_BYTES = 200 * 1024;
+async function loadRequirementFile(file) {
+    const upload = document.getElementById("requirement-upload");
+    if (!file) return;
+    const name = file.name || "belge";
+    if (!/\.(md|markdown|txt)$/i.test(name) && !/^text\//.test(file.type || "")) {
+        showRunError(`${name}: yalnızca .md ve .txt belgeleri yüklenebilir.`);
+        if (upload) upload.value = "";
+        return;
+    }
+    if (file.size > REQUIREMENT_MAX_BYTES) {
+        showRunError(`${name} çok büyük (${Math.round(file.size / 1024)} KB); en fazla 200 KB.`);
+        if (upload) upload.value = "";
+        return;
+    }
+    const text = (await file.text()).replace(/\r\n/g, "\n").trim();
+    const input = document.getElementById("requirement-input");
+    input.value = text;
+    input.rows = Math.min(18, Math.max(3, text.split("\n").length));
+    const tag = document.getElementById("requirement-file");
+    tag.textContent = `${name} · ${text.length.toLocaleString("tr-TR")} karakter`;
+    tag.title = name;
+    tag.classList.remove("hidden");
+    showRunError("");
+    if (upload) upload.value = "";   // aynı dosya yeniden seçilebilsin
+}
+
+(function setupRequirementDrop() {
+    const input = document.getElementById("requirement-input");
+    if (!input) return;
+    ["dragenter", "dragover"].forEach(ev => input.addEventListener(ev, e => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+            e.preventDefault();
+            input.classList.add("border-accent-purple");
+        }
+    }));
+    ["dragleave", "drop"].forEach(ev => input.addEventListener(ev, () => input.classList.remove("border-accent-purple")));
+    input.addEventListener("drop", e => {
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) { e.preventDefault(); loadRequirementFile(file); }
+    });
+    input.addEventListener("input", () => {   // elle değiştirilince dosya etiketi artık geçerli değil
+        const tag = document.getElementById("requirement-file");
+        if (tag && !tag.classList.contains("hidden")) tag.textContent = tag.title + " · düzenlendi";
+    });
+})();

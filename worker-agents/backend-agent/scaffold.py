@@ -27,7 +27,7 @@ PORT = 9000
 ARGS = {"list": ["conn", "query"], "create": ["conn", "data"], "view": ["conn", "id"],
         "update": ["conn", "id", "data"], "delete": ["conn", "id"]}
 FRAMEWORK = ("db", "fail", "row_to_dict", "Handler", "ROUTES", "ENDPOINTS", "SCHEMA", "DB",
-             "MESSAGES", "check_body", "VALIDATION", "now")
+             "MESSAGES", "check_body", "VALIDATION", "now", "shape_list", "LIST_SHAPES", "Connection")
 # Alan denetimleri sözleşmede alan + kontrol türüyle yazılı; iskelet bunları kodla yapar.
 # Tam deneme 20261204-152631 (DGX planı + qwen2.5-coder:7b): model 'Name is required' yerine
 # 'Name cannot be empty' yazdı, 3 denemede de düzeltemedi; 39 testten 2'si bu yüzden düştü.
@@ -50,13 +50,20 @@ def function_specs(contract: dict) -> list:
     ents = {e["name"]: e for e in contract["entities"]}
     out = []
     for ep in contract["endpoints"]:
+        if ep.get("reuse"):
+            continue   # aynı tablonun ek liste adresi: aynı liste fonksiyonu kullanılır (iskelet yönlendirir)
         ent = ents[ep["entity"]]
         name = function_name(ep, ent)
         cols = "id, " + ", ".join(f["name"] for f in ent["fields"]) + ", created_at"
         lines = [f"{ep['id']} {ep['method']} {ep['path']} -> {ep['ok'].replace('**', '')}"]
         handled = {contract.get("json_error"), contract.get("server_error"), contract.get("unknown_error")}
         checks = [_err(contract, h) for h in ep["errors"] if h not in handled]
-        if ep["action"] == "list":
+        if ep["action"] == "list" and ep.get("shape"):
+            lines = [f"{ep['id']} {ep['method']} {ep['path']}: return ALL rows; the framework then searches, "
+                     "sorts, limits and shapes the answer as the contract says.",
+                     f"Return 200, [row_to_dict(r) for r in rows] of SELECT {cols} FROM {ent['name']} "
+                     "ORDER BY id DESC (no WHERE, no LIMIT)."]
+        elif ep["action"] == "list":
             lines.append(f"Return 200, [row_to_dict(r) for r in rows] of SELECT {cols} FROM {ent['name']} "
                          "ORDER BY id DESC.")
             if ep.get("search"):
@@ -283,12 +290,23 @@ def assemble(contract: dict, upto: Optional[str], functions: str) -> str:
     written = {n.name for n in ast.walk(ast.parse(functions or "")) if isinstance(n, ast.FunctionDef)} \
         if functions and functions.strip() else set()
     specs = [s for s in function_specs(contract) if s["part"] in allowed and s["name"] in written]
-    eps = [s["endpoint"] for s in specs]
+    # ek liste adresleri (ör. /api/books/recent) ana liste fonksiyonu yazıldıysa yönlendirilir
+    base_fn = {s["endpoint"]["id"]: s["name"] for s in specs}
+    routed = [(s["endpoint"], s["name"]) for s in specs]
+    for ep in contract["endpoints"]:
+        if ep.get("reuse") in base_fn:
+            routed.append((ep, base_fn[ep["reuse"]]))
+    routed.sort(key=lambda r: int(r[0]["id"][1:]))
+    eps = [e for e, _ in routed]
     endpoints = ",\n".join(f'    {{"method": "{e["method"]}", "path": "{e["path"]}", '
                            f'"description": "{e["action"]} {e["entity"]} ({e["id"]})"}}' for e in eps)
-    routes = ",\n".join(f'    ("{s["endpoint"]["method"]}", "{s["entity"]}", '
-                        f'{"<id>" in s["endpoint"]["path"]}, "{s["endpoint"]["action"]}", "{s["name"]}")'
-                        for s in specs)
+
+    def sub(path):   # /api/books/recent -> "recent"; /api/books ve /api/books/<id> -> ""
+        rest = [p for p in path.split("/")[3:] if p != "<id>"]
+        return rest[0] if rest else ""
+    routes = ",\n".join(f'    ("{e["method"]}", "{e["entity"]}", "{sub(e["path"])}", '
+                        f'{"<id>" in e["path"]}, "{e["action"]}", "{name}")' for e, name in routed)
+    shapes = {f'{e["entity"]}/{sub(e["path"])}'.rstrip("/"): e["shape"] for e in eps if e.get("shape")}
     msg = {e["id"]: e["message"] for e in contract["errors"]}
     # sözleşmedeki alan türleri: tablo "return_date TEXT" yazsa da canlı deneme doğru biçimle denesin
     field_types = {e["name"]: {f["name"]: f["type"] for f in e["fields"]} for e in contract["entities"]}
@@ -320,6 +338,7 @@ MESSAGES = {json.dumps(messages, ensure_ascii=False)}
 FIELD_TYPES = {json.dumps(field_types, ensure_ascii=False)}
 FIELD_LIMITS = {json.dumps(field_limits, ensure_ascii=False)}
 VALIDATION = {json.dumps(validation, ensure_ascii=False)}  # "METHOD table": [field, check, type, limit, query for the linked record, message]
+LIST_SHAPES = {shapes!r}  # "table[/sub]": search param, order, limit, answer shape
 
 
 class Connection(sqlite3.Connection):
@@ -413,7 +432,23 @@ def check_body(conn, method, table, data):
 # ==== END FEATURES ====
 
 
-ROUTES = [  # (method, table, with id, action, function)
+def shape_list(rows, shape, query):
+    """The contract's list options: search parameter, order, limit and the answer's shape."""
+    text = str(query.get(shape["param"]) or "").strip().lower() if shape.get("param") else ""
+    if text:
+        rows = [r for r in rows if any(text in str(r.get(f) or "").lower() for f in shape.get("fields") or [])]
+    field, direction = shape.get("order") or ["id", "desc"]
+    rows = sorted(rows, key=lambda r: (r.get(field) is None, str(r.get(field) or "").lower()
+                                      if field != "id" else int(r.get("id") or 0)),
+                  reverse=(direction == "desc"))
+    if shape.get("limit"):
+        rows = rows[:int(shape["limit"])]
+    if shape.get("wrap"):
+        return {{shape["wrap"][0]: len(rows), shape["wrap"][1]: rows}}
+    return rows
+
+
+ROUTES = [  # (method, table, sub path, with id, action, function)
 {routes},
 ]
 
@@ -449,14 +484,18 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip("/").split("/")
         query = {{k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}}
-        for route_method, table, with_id, action, name in ROUTES:
-            if route_method != method or len(parts) != (3 if with_id else 2) or parts[:2] != ["api", table]:
+        for route_method, table, sub, with_id, action, name in ROUTES:
+            head = ["api", table] + ([sub] if sub else [])
+            if route_method != method or len(parts) != len(head) + (1 if with_id else 0) or parts[:len(head)] != head:
                 continue
+            if with_id and not sub and not parts[2].isdigit() and any(
+                    r[1] == table and r[2] == parts[2] and r[0] == method for r in ROUTES):
+                continue   # /api/books/recent bir alt yol, id değil
             args, data = [], None
             if with_id:
-                if not parts[2].isdigit():
+                if not parts[-1].isdigit():
                     return self.send_json(404, {{"error": MESSAGES["not_found"].get(table, MESSAGES["unknown"])}})
-                args.append(int(parts[2]))
+                args.append(int(parts[-1]))
             if method in ("POST", "PUT"):
                 data = self.read_json()
                 if data is None:
@@ -473,6 +512,9 @@ class Handler(BaseHTTPRequestHandler):
                     result = globals()[name](conn, *args)
                 status, body = result
                 status = int(status)
+                shape = LIST_SHAPES.get((table + "/" + sub).rstrip("/")) if action == "list" else None
+                if shape and status == 200 and isinstance(body, list):
+                    body = shape_list(body, shape, query)
                 if status < 400:
                     conn.commit()
                 else:
