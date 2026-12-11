@@ -60,6 +60,8 @@ def function_specs(contract: dict) -> list:
     msg = _messages(contract)
     out = []
     for ep in contract["endpoints"]:
+        if ep.get("reuse"):
+            continue   # ek liste adresi (ör. /recent): sayfa ana listeyi kullanır
         ent = next(e for e in contract["entities"] if e["name"] == ep["entity"])
         c = camel(ent["singular"])
         fields = ", ".join(f"{f['name']} ({f['type']}{', required' if f.get('required') else ''})"
@@ -297,7 +299,12 @@ def _entity_js(ent: dict, contract: dict) -> str:
     s, n, c, cs = kebab(ent["singular"]), kebab(ent["name"]), camel(ent["name"]), camel(ent["singular"])
     acts = _actions(contract, ent["name"])
     base = f"/api/{ent['name']}"
-    search = any(e.get("search") for e in contract["endpoints"] if e["entity"] == ent["name"])
+    main_list = next((e for e in contract["endpoints"] if e["entity"] == ent["name"] and e["action"] == "list"
+                      and not e.get("reuse")), {})
+    search = bool(main_list.get("search"))
+    shape = main_list.get("shape") or {}
+    param = shape.get("param") or "q"
+    unwrap = f'["{shape["wrap"][1]}"]' if shape.get("wrap") else ""
     one = label(ent["singular"])
     plural = ent["name"].replace("_", " ")
     out = []
@@ -314,11 +321,11 @@ def _entity_js(ent: dict, contract: dict) -> str:
         "aria-label": "Delete", onclick: (event) => confirmThen(event.currentTarget, () => delete{cs}(item.id))}},
         svgIcon("trash")));''')
         # Arama backend'de varsa ?q= ile, yoksa yüklenen kayıtlar içinde (her listede filtre var)
-        q = (f' + (document.getElementById("{n}-search").value.trim() ? "?q=" + '
+        q = (f' + (document.getElementById("{n}-search").value.trim() ? "?{param}=" + '
              f'encodeURIComponent(document.getElementById("{n}-search").value.trim()) : "")') if search else ""
         out.append(f'''async function load{c}() {{
   try {{
-    const items = await api("GET", "{base}"{q});
+    const items = (await api("GET", "{base}"{q})){unwrap};
     LOADED["{ent['name']}"] = items;
     refreshChoices("{ent['name']}", items);
     document.getElementById("{n}-count").textContent = items.length;

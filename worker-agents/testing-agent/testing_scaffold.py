@@ -42,7 +42,7 @@ def creatable(contract: dict) -> list:
     return [e for e in contract["entities"] if e["name"] in tables]
 
 
-RECORD_TESTS = ("_newest_first", "_search", "_returns_record", "_updates", "_deletes", "_creates")
+RECORD_TESTS = ("_newest_first", "_sorted", "_search", "_returns_record", "_updates", "_deletes", "_creates")
 
 
 def unwritable_tests(contract: dict) -> list:
@@ -153,27 +153,47 @@ def _base(path: str) -> str:
     return path.split("/<")[0]
 
 
+def _rows(shape: dict) -> str:
+    """Liste cevabından kayıt listesi: sarmalanmışsa {"count": n, "books": [...]} içinden."""
+    if shape.get("wrap"):
+        count, items = shape["wrap"]
+        return (f'    self.assertEqual(data["{count}"], len(data["{items}"]))\n'
+                f'    data = data["{items}"]\n')
+    return ""
+
+
 def _endpoint_test(name: str, ep: dict, ent: dict, can_create: bool) -> str:
-    s, base = ent["singular"], _base(ep["path"])
+    s, path = ent["singular"], ep["path"]
+    base = _base(path) if "<id>" in path else path
     texts = [f["name"] for f in ent["fields"] if f["type"] == "TEXT" and not f.get("references")]
+    shape = ep.get("shape") or {}
     head = f"def {name}(self):\n"
+    get = f'    status, data = self.request("GET", "{base}")\n    self.assertEqual(status, 200)\n' + _rows(shape)
     if name.endswith("_returns_array"):
-        return head + (f'    status, data = self.request("GET", "{base}")\n'
-                       "    self.assertEqual(status, 200)\n    self.assertIsInstance(data, list)")
+        limit = f'    self.assertLessEqual(len(data), {shape["limit"]})\n' if shape.get("limit") else ""
+        return head + (get + "    self.assertIsInstance(data, list)\n" + limit).rstrip()
     if not can_create:
         return None
     if name.endswith("_newest_first"):
-        return head + (f"    first = self.create_{s}()\n    second = self.create_{s}()\n"
-                       f'    status, data = self.request("GET", "{base}")\n    self.assertEqual(status, 200)\n'
+        return head + (f"    first = self.create_{s}()\n    second = self.create_{s}()\n" + get +
                        '    ids = [r["id"] for r in data]\n'
                        '    self.assertLess(ids.index(second["id"]), ids.index(first["id"]))')
+    if name.endswith("_sorted") and shape.get("order"):
+        field = shape["order"][0]
+        return head + (f'    tag = str(TestAPI.counter + 1)\n'
+                       f'    later = self.create_{s}({field}="Zz sort " + tag)\n'
+                       f'    earlier = self.create_{s}({field}="Aa sort " + tag)\n' + get +
+                       '    ids = [r["id"] for r in data]\n'
+                       '    self.assertLess(ids.index(earlier["id"]), ids.index(later["id"]))\n'
+                       f'    values = [str(r["{field}"]).lower() for r in data]\n'
+                       '    self.assertEqual(values, sorted(values))')
     if name.endswith("_search") and ep.get("search"):
-        field = ep["search"][0]
+        field, param = ep["search"][0], shape.get("param") or "q"
         return head + (f'    word = "Zq" + str(TestAPI.counter + 1) + "uniq"\n'
                        f'    record = self.create_{s}({field}=word)\n'
                        f"    self.create_{s}()\n"
-                       f'    status, data = self.request("GET", "{base}?q=" + word.lower())\n'
-                       "    self.assertEqual(status, 200)\n"
+                       f'    status, data = self.request("GET", "{base}?{param}=" + word.lower())\n'
+                       "    self.assertEqual(status, 200)\n" + _rows(shape) +
                        '    self.assertEqual([r["id"] for r in data], [record["id"]])')
     if name.endswith("_creates"):
         keys = ["id"] + [f["name"] for f in ent["fields"]] + ["created_at"]

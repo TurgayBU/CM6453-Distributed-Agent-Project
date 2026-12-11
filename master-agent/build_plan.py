@@ -290,7 +290,12 @@ def analysis_prompt(requirement: str) -> str:
         "appointment = delete, searching = list, marking as done = update). title: short English "
         "name; ui: one short sentence about this part of the page; source: the words of the "
         "requirement that ask for THIS action on THIS table, copied exactly (not the words about "
-        "another table). An action no words ask for is not written.",
+        "another table). An action no words ask for is not written. For a list, only when the "
+        "requirement fixes these API details, also write: query_param (the URL parameter used for "
+        "searching, e.g. search in ?search=), sort_by (a field name for alphabetical order, or newest), "
+        "count_key and items_key (when the list answer is an object such as {\"count\": 2, \"<items>\": "
+        "[...]}), extra_lists (other list addresses of this table, e.g. [{\"path\": \"recent\", "
+        "\"limit\": 3}] for /api/<table>/recent). Leave them out otherwise.",
         "4. rules: every restriction the requirement states (look for words like no, not, only, "
         "never, same, twice, at most, cannot, olmasın, verilmesin, sadece, en fazla, aynı). rule: "
         "the restriction in English; source: the words of the requirement, copied exactly; "
@@ -529,6 +534,44 @@ def exact_message(message, requirement: str) -> str:
     return msg[:-1] if msg.endswith(".") and msg[:-1] in req else ""
 
 
+def _said(token: str, requirement: str, *forms: str) -> bool:
+    """Belirteç gereksinimde bu biçimlerden biriyle geçiyor mu (ör. '?search=', '"count"', '/recent')."""
+    t, req = str(token or "").strip(), _plain(requirement).lower()
+    return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,30}", t)) and any(f.format(t.lower()) in req for f in forms)
+
+
+def list_options(op: dict, fields: list, requirement: str) -> dict:
+    """Liste ucunun gereksinimde açıkça yazan ayrıntıları; her biri gereksinimde geçmeli.
+    Örnek belge (SLMS): GET /api/books?search=<text> alfabetik, {"count", "books"} döner;
+    GET /api/books/recent son 3 kitabı döner. Önceden hepsi düz dizi ve en yeni önceydi."""
+    out = {}
+    param = op.get("query_param")
+    if _said(param, requirement, "?{}=", "&{}=", "`{}`"):
+        out["param"] = str(param).strip()
+    sort = ident(op.get("sort_by"))
+    names = {f["name"] for f in fields}
+    low = _plain(requirement).lower()
+    if sort in names and any(k in low for k in ("alphabetic", "alfabetik", "sorted by", "a-z", "a–z")):
+        out["order"] = [sort, "asc"]
+    count_key, items_key = op.get("count_key"), op.get("items_key")
+    if _said(count_key, requirement, '"{}"') and _said(items_key, requirement, '"{}"') and count_key != items_key:
+        out["wrap"] = [str(count_key).strip(), str(items_key).strip()]
+    extra = []
+    for x in op.get("extra_lists") or []:
+        if not isinstance(x, dict):
+            continue
+        path = str(x.get("path") or "").strip().strip("/").split("/")[-1]
+        try:
+            limit = int(x.get("limit"))
+        except (TypeError, ValueError):
+            limit = 0
+        if _said(path, requirement, "/{}") and path not in {e["path"] for e in extra} and not path.isdigit():
+            extra.append({"path": path, "limit": limit if 1 <= limit <= 100 else None})
+    if extra:
+        out["extra"] = extra
+    return out
+
+
 def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
     data = _json(raw)
     if not data:
@@ -578,13 +621,17 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         sing = ident(ent.get("singular"))
         if sing and sing != name:
             singulars[name] = sing
-    ops = []
+    ops, list_opts = [], {}
     for op in data.get("operations") or []:
         if not isinstance(op, dict):
             continue
         entity, action = ident(op.get("entity")), str(op.get("action") or "").lower().strip()
         if requirement and not requested(requirement, action, str(op.get("source") or "")):
             continue
+        if action == "list" and entity in entities and requirement:
+            opts = list_options(op, entities[entity], requirement)
+            if opts:
+                list_opts[entity] = opts
         if entity in entities and action in ACTIONS and (entity, action) not in {(o["entity"], o["action"]) for o in ops}:
             title = " ".join(str(op.get("title") or "").split())[:80]
             ops.append({"entity": entity, "action": action,
@@ -643,7 +690,8 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
                           or " ".join(str(r.get("error") or "Not allowed").split())[:120]})
     app = " ".join(str(data.get("app_name") or "").split())[:40]
     return {"entities": entities, "operations": ops, "rules": rules[:5], "app_name": app,
-            "singulars": singulars, "sources": {e: sources.get(e, "") for e in entities}}
+            "singulars": singulars, "sources": {e: sources.get(e, "") for e in entities},
+            "list_options": {e: o for e, o in list_opts.items() if (e, "list") in {(x["entity"], x["action"]) for x in ops}}}
 
 
 def features_from(analysis: dict, max_features: int = MAX_FEATURES) -> list:

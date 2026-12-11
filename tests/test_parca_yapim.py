@@ -2124,6 +2124,11 @@ SLMS = json.dumps({"app_name": "Simple Library", "entities": [
                "source": "If a book with the same name already exists (case-insensitive comparison), it shall not be saved",
                "error": "This book already exists"}]})
 
+SLMS_WITH_LIST = json.dumps({**json.loads(SLMS), "operations": [
+    json.loads(SLMS)["operations"][0],
+    {**json.loads(SLMS)["operations"][1], "query_param": "search", "sort_by": "title", "count_key": "count",
+     "items_key": "books", "extra_lists": [{"path": "recent", "limit": 3}, {"path": "popular", "limit": 9}]}]})
+
 
 def test_belgedeki_mesajlar_birebir_sozlesmeye_ve_backende_gecer(tmp_path):
     """Hocanın örnek belgesi (SLMS): kabul testleri "Book name cannot be empty." gibi mesajları
@@ -2160,3 +2165,78 @@ def create_book(conn, data):
     import testing_scaffold as ts
     tests = ts.assemble(c, [])
     assert "Book name cannot be empty." in tests and "Title is required" not in tests
+
+
+SLMS_FUNCS = r'''
+def list_books(conn, query):
+    rows = conn.execute("SELECT id, title, created_at FROM books ORDER BY id DESC").fetchall()
+    return 200, [row_to_dict(r) for r in rows]
+
+
+def create_book(conn, data):
+    title = data["title"]
+    if conn.execute("SELECT 1 FROM books WHERE lower(title) = lower(?)", (title,)).fetchone():
+        return fail(409, "This book already exists.")
+    conn.execute("INSERT INTO books (title) VALUES (?)", (title,))
+    row = conn.execute("SELECT id, title, created_at FROM books WHERE id = ?", (conn.lastrowid,)).fetchone()
+    return 201, row_to_dict(row)
+'''
+
+
+def test_belgedeki_liste_ucu_arama_siralama_sarmalayici_ve_son_kayitlar(tmp_path):
+    """Örnek belge (SLMS) 5.2–5.3: GET /api/books?search= alfabetik ve {"count", "books"} döner;
+    GET /api/books/recent son 3 kitabı döner. Önceden düz dizi, en yeni önce, /recent yoktu."""
+    import socket
+    import subprocess
+    import time
+    import urllib.request
+    plan = build_plan.make_plan(LayeredLLM(SLMS_WITH_LIST, '{"missing": []}'), SLMS_SPEC)
+    c = plan["contract"]
+    lists = [e for e in c["endpoints"] if e["action"] == "list"]
+    assert [e["path"] for e in lists] == ["/api/books", "/api/books/recent"]
+    assert lists[0]["shape"] == {"param": "search", "fields": ["title"], "order": ["title", "asc"],
+                                 "limit": None, "wrap": ["count", "books"]}
+    assert lists[1]["reuse"] == lists[0]["id"] and lists[1]["shape"]["limit"] == 3
+    assert '"count"' in lists[0]["ok"] and "?search=" in lists[0]["ok"]
+    code = backend.scaffold.assemble(c, None, SLMS_FUNCS)
+    assert backend.validate(code, {"plan": plan, "build_mode": "parca"}).ok
+    for part in c["parts"]:
+        assert backend._contract_test_failures(c, part["id"], code) == {}, part["id"]
+    (tmp_path / "app.py").write_text(code, encoding="utf-8")
+    port = backend._free_port()
+    proc = subprocess.Popen([sys.executable, "-I", "-c", backend._LAUNCHER, str(tmp_path / "app.py"), str(port)],
+                            cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        for t in ("Clean Code", "Dune", "Clean Architecture", "Zebra Stripes"):
+            assert call("POST", "/api/books", {"title": "  " + t + "  "})[0] == 201
+        assert call("POST", "/api/books", {"title": "clean code"}) == (409, {"error": "This book already exists."})
+        assert call("POST", "/api/books", {"title": ""}) == (400, {"error": "Book name cannot be empty."})
+        status, data = call("GET", "/api/books?search=%20CLEAN%20")
+        assert status == 200 and data["count"] == 2
+        assert [b["title"] for b in data["books"]] == ["Clean Architecture", "Clean Code"]   # AC-6/AC-7
+        assert call("GET", "/api/books?search=xyz123")[1] == {"count": 0, "books": []}        # AC-8
+        assert call("GET", "/api/books")[1]["count"] == 4                                      # 5.2 boş arama
+        status, data = call("GET", "/api/books/recent")
+        assert status == 200 and [b["title"] for b in data["books"]] == ["Zebra Stripes", "Clean Architecture", "Dune"]
+        assert call("GET", "/api/books/1")[0] == 404     # tek kitap adresi yok
+    finally:
+        proc.terminate()
+        proc.wait(5)
+    page = frontend.frontend_scaffold.assemble(c, "")
+    assert '(await api("GET", "/api/books" + (' in page and '?search=' in page and '["books"]' in page

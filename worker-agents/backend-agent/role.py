@@ -582,6 +582,14 @@ def _ref_ids(port: int, code: str, table: str, posts: set) -> dict:
     return refs
 
 
+def _rows(value):
+    """Liste cevabındaki kayıtlar: düz dizi ya da sözleşmenin sarmalayıcısı ({"count": n, "books": [...]})."""
+    if isinstance(value, dict):
+        lists = [v for v in value.values() if isinstance(v, list)]
+        return lists[0] if len(lists) == 1 else []
+    return value
+
+
 def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
     """Eklenen kayıt listede görünüyor mu? Tam denemede (belge setiyle ilk tur) POST 201 döndü
     ama liste boş kaldı: kayıt bir bağlantıyla eklenip commit başka bir bağlantıda yapılmıştı
@@ -626,7 +634,7 @@ def _check_roundtrip(port: int, code: str, endpoints: list) -> Optional[str]:
                     "cur = conn.execute(INSERT ...); sonra conn.execute(\"SELECT ... WHERE id = ?\", "
                     "(cur.lastrowid,)).fetchone() ile kaydı al ve row_to_dict ile döndür")
         try:
-            n_before, n_after = len(json.loads(before[1] or b"[]")), len(json.loads(after[1] or b"[]"))
+            n_before, n_after = len(_rows(json.loads(before[1] or b"[]"))), len(_rows(json.loads(after[1] or b"[]")))
         except (ValueError, TypeError):
             continue
         if n_after <= n_before:
