@@ -389,7 +389,7 @@ def _acc_plan(row: dict, target: dict, contract: dict, done: dict) -> dict:
     low, exp_low = steps.lower(), expected.lower()
     same = re.search(r"same result as\s+(\S+?)[\s.(]", expected + " ", re.I)
     base = done.get(same.group(1).rstrip(".,;")) if same else None
-    search_at = re.search(r"\bsearch\b", low)
+    search_at = re.search(r"\b(?:search|find|look up|ara|bul)\b", low)
     values = _acc_values(steps)
     adds = [v for pos, v in values if not search_at or pos < search_at.start()]
     search = None
@@ -401,6 +401,8 @@ def _acc_plan(row: dict, target: dict, contract: dict, done: dict) -> dict:
             search = ""
         elif "for it" in low and adds:
             search = adds[-1]
+    if adds and re.search(r"\b(twice|two times|iki kez|iki kere)\b", low[: search_at.start() if search_at else None]):
+        adds.append(adds[-1])   # "Add "Alan Turing" twice"
     long = re.search(r"(\d+)\s*-?\s*character", low)
     if long:
         adds.append("x" * int(long.group(1)))
@@ -451,6 +453,20 @@ def _acc_plan(row: dict, target: dict, contract: dict, done: dict) -> dict:
                             "(checked in the browser)"}
     if not plan["expect"] or (plan["search"] is not None and target["main"] is None):
         return {"skip": "checked in the browser: " + expected}
+    # Arama satırı kendi kaydını eklemiyor ama sonuç bekliyorsa belge önceki satırların verisine
+    # dayanıyordur (AC-3 'Find "ada"' → AC-1'de eklenen "Ada Lovelace"): önceki satırlarda başarıyla
+    # eklenenler bu testte de eklenir (her test boş veritabanıyla başlar).
+    wants = any(e[0] == "count" and e[1] > 0 for e in plan["expect"]) or \
+        any(e[0] in ("values", "still_listed") for e in plan["expect"])
+    if plan["search"] is not None and not plan["adds"] and wants and not plan["restart"]:
+        seen, carried = set(), []
+        for prev in done.values():
+            ok = prev["adds"][:-1] if any(e[0] == "error" for e in prev["expect"]) else prev["adds"]
+            for value in ok:
+                if value.strip().lower() not in seen:
+                    seen.add(value.strip().lower())
+                    carried.append(value)
+        plan["adds"] = carried
     return plan
 
 
