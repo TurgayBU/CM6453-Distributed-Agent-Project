@@ -4,6 +4,17 @@ CM6453 Software Processes Term Project — Distributed Agent System
 
 A Master Agent takes a software requirement, breaks it into subtasks and sends each subtask over the network to the best-suited local LLM agent (database, backend, frontend, testing), chosen by measured model skills. The agents write the code; a Code Review Agent reviews each step for security holes and missing error handling (sending serious problems back to the author agent), an Integration Agent checks that the pieces fit together, and the result is a runnable project that can be downloaded or published to GitHub.
 
+## 🎬 Demo Videos
+
+Both runs were built live from a requirement document uploaded in the control panel ("Belge yükle"); the plan was made on the university's RAIF DGX Spark (qwen3:30b-a3b) and the parts were written by the team's computers.
+
+| Demo | Requirement document | Video |
+|------|----------------------|-------|
+| Simple Library Management System (instructor's sample) | [`tests/data/slms_spec.md`](tests/data/slms_spec.md) | [library_system_demo.mp4](https://github.com/TurgayBU/CM6453-Distributed-Agent-Project/releases/download/v1.1/library_system_demo.mp4) |
+| Simple Movie Watchlist (similar document, different wording) | [`tests/data/movie_watchlist_spec.md`](tests/data/movie_watchlist_spec.md) | [movie_watchlist_demo.mp4](https://github.com/TurgayBU/CM6453-Distributed-Agent-Project/releases/download/v1.1/movie_watchlist_demo.mp4) |
+
+The videos are attached to the [v1.1 release](https://github.com/TurgayBU/CM6453-Distributed-Agent-Project/releases/tag/v1.1) (GitHub does not keep files over 50 MB in the repository itself).
+
 ## 🗓 Sprint Status
 
 | Sprint | Topic | Status | Report |
