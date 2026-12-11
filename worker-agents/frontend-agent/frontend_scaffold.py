@@ -212,6 +212,24 @@ button:focus-visible, .tab:focus-visible { outline: 3px solid var(--accent-line)
   background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); font-weight: 550; }
 .toast.error { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
 .toast.ok { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+.pages-nav { gap: 6px; padding-bottom: 12px; }
+.page-link { padding: 8px 14px; border-radius: 999px; color: var(--muted); font-weight: 600; text-decoration: none;
+  white-space: nowrap; }
+.page-link:hover { color: var(--ink); background: var(--row); }
+.page-link[aria-current=page] { color: var(--accent-ink); background: var(--accent); }
+.page-link:focus-visible { outline: 3px solid var(--accent-line); outline-offset: 2px; }
+.page { display: grid; gap: 20px; max-width: 720px; }
+.page > h2 { margin: 0; font-size: 24px; font-weight: 750; letter-spacing: -.015em; }
+.search-form { grid-template-columns: 1fr auto; align-items: end; }
+.message { margin: 0; min-height: 1.55em; font-weight: 600; }
+.message.ok { color: var(--ok); }
+.message.error { color: var(--danger); }
+.plain-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.plain-list li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 2px;
+  border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.plain-list li:first-child { border-top: 0; }
+.plain-list h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.block-title { margin: 0 0 6px; font-size: 15px; font-weight: 700; }
 @keyframes fresh { from { background: var(--accent-soft); } to { background: transparent; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media (max-width: 860px) { .panel { grid-template-columns: 1fr; } .side { position: static; }
@@ -437,6 +455,180 @@ document.getElementById("{s}-form").addEventListener("submit", async (event) => 
     return "\n\n".join(out)
 
 
+# ------------------------------------------------------------------ sayfa düzeni (belge sayfaları tarif ettiyse)
+# Örnek belge (SLMS): iki sayfa ve menü, kök adres ilk sayfa, menüde geçerli sayfa vurgulu, sayfa
+# başlıkları/etiketler/düğmeler ve "Book saved.", "3 books found", "No books found." metinleri belgedeki
+# gibi. Sayfalar aynı dosyada; adres #sayfa ile değişir (sayfa yeniden yüklenmez).
+def _endpoint(contract: dict, eid: str) -> dict:
+    return next(e for e in contract["endpoints"] if e["id"] == eid)
+
+
+def live_pages(contract: dict) -> list:
+    """Sözleşmedeki sayfalardan uçları hâlâ olan bloklar (backend bir ucu yazamadıysa o blok düşer);
+    ikiden az sayfa kalırsa sayfa düzeni kurulmaz, tek sayfa (sekmeli) kurulur."""
+    have = {e["id"] for e in contract.get("endpoints") or []}
+    out = []
+    for page in contract.get("pages") or []:
+        blocks = [b for b in page["blocks"] if b["endpoint"] in have]
+        if any(b["kind"] in ("form", "search") for b in blocks):
+            out.append({**page, "blocks": blocks})
+    return out if len(out) >= 2 else []
+
+
+def _esc(text) -> str:
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _pages_html(contract: dict) -> tuple:
+    nav = "".join(f'<a class="page-link" href="#{p["id"]}" data-page="{p["id"]}">{_esc(p["title"])}</a>'
+                  for p in contract["pages"])
+    body = []
+    for p in contract["pages"]:
+        pid = p["id"]
+        lines = [f'  <section class="page" id="page-{pid}" data-page="{pid}" aria-labelledby="{pid}-heading" hidden>',
+                 f'    <h2 id="{pid}-heading">{_esc(p["heading"])}</h2>']
+        for b in p["blocks"]:
+            ep = _endpoint(contract, b["endpoint"])
+            ent = next(e for e in contract["entities"] if e["name"] == ep["entity"])
+            s = kebab(ent["singular"])
+            if b["kind"] == "form":
+                lines.append(f'    <form id="{s}-form" class="card" novalidate>')
+                for f in ent["fields"]:
+                    html = _input_html(ent, f, contract)
+                    if b["labels"].get(f["name"]):
+                        text = _esc(b["labels"][f["name"]])
+                        html = re.sub(r">[^<]*</label>", lambda m: f">{text}</label>", html, count=1)
+                    lines.append(html)
+                lines.append(f'      <div class="form-actions"><button id="{s}-submit" class="primary" '
+                             f'type="submit">{_esc(b["button"])}</button></div>')
+                lines.append(f'      <p id="{pid}-message" class="message" role="status" aria-live="polite"></p>')
+                lines.append("    </form>")
+            elif b["kind"] == "recent":
+                lines += ['    <div class="card">',
+                          '      <h3 class="block-title">Recently added</h3>',
+                          f'      <ul id="{pid}-recent" class="plain-list"></ul>',
+                          f'      <p id="{pid}-recent-empty" class="meta" hidden>Nothing saved yet.</p>',
+                          "    </div>"]
+            elif b["kind"] == "search":
+                lines += [f'    <form id="{pid}-form" class="card search-form" role="search" novalidate>',
+                          f'      <div class="field"><label for="{pid}-text">{_esc(b["label"])}</label>'
+                          f'<input id="{pid}-text" type="search" maxlength="200"></div>',
+                          f'      <button id="{pid}-submit" class="primary" type="submit">{_esc(b["button"])}</button>',
+                          "    </form>",
+                          '    <div class="card">',
+                          f'      <p id="{pid}-count" class="message" role="status" aria-live="polite"></p>',
+                          f'      <ul id="{pid}-results" class="plain-list"></ul>',
+                          "    </div>"]
+        lines.append("  </section>")
+        body.append("\n".join(lines))
+    return nav, "\n".join(body)
+
+
+PAGES_COMMON = """const SERVER_ERROR = %(server)s;
+const PAGES = %(pages)s;
+async function pageApi(method, path, body) {   // sunucuya ulaşılamazsa belgedeki metin
+  try { return await api(method, path, body); }
+  catch (err) { if (err instanceof TypeError) throw new Error(SERVER_ERROR); throw err; }
+}
+function say(id, text, kind) {
+  const box = document.getElementById(id);
+  box.textContent = text; box.className = "message" + (kind ? " " + kind : "");
+}
+function itemsOf(data, key) { return Array.isArray(data) ? data : (data && Array.isArray(data[key]) ? data[key] : []); }
+function lineFor(table, item, render) {
+  const li = el("li", {"data-id": item.id});
+  const custom = typeof window[render] === "function";   // modelin yazdığı görünüm varsa o
+  li.append(call(render, [item], () => el("span", {text: titleOf(table, item)})));
+  if (!custom && item.created_at) li.append(el("span", {class: "when", text: formatDate(item.created_at)}));
+  return li;
+}
+function showPage() {
+  const asked = decodeURIComponent(location.hash.slice(1));
+  const page = PAGES.includes(asked) ? asked : PAGES[0];
+  for (const section of document.querySelectorAll(".page")) section.hidden = section.dataset.page !== page;
+  for (const link of document.querySelectorAll(".page-link")) {
+    if (link.dataset.page === page) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+  }
+  const heading = document.getElementById(page + "-heading");
+  document.title = (heading ? heading.textContent + " · " : "") + APP_NAME;
+}
+addEventListener("hashchange", showPage);"""
+
+RECENT_JS = """async function loadRecent%(fn)s() {
+  try {
+    const items = itemsOf(await pageApi("GET", %(path)s), %(key)s)
+      .sort((a, b) => b.id - a.id).slice(0, %(limit)d);   // en yeni önce
+    document.getElementById("%(pid)s-recent").replaceChildren(...items.map((item) => lineFor(%(table)s, item, "render%(cs)s")));
+    document.getElementById("%(pid)s-recent-empty").hidden = items.length > 0;
+  } catch (err) { say("%(pid)s-message", err.message, "error"); }
+}"""
+
+FORM_JS = """document.getElementById("%(s)s-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target, button = document.getElementById("%(s)s-submit");
+  let data;
+  try { data = call("read%(cs)sForm", [], () => ({%(read)s})); }
+  catch (err) { markEmpty(form); say("%(pid)s-message", err.message, "error"); return; }
+  button.disabled = true;
+  try {
+    await pageApi("POST", %(path)s, data);
+    form.reset();
+    say("%(pid)s-message", %(saved)s, "ok");
+    form.querySelector("input, textarea, select")?.focus();
+    %(after)s
+  } catch (err) { say("%(pid)s-message", err.message, "error"); }
+  finally { button.disabled = false; }
+});"""
+
+SEARCH_JS = """document.getElementById("%(pid)s-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = document.getElementById("%(pid)s-text").value.trim();
+  const results = document.getElementById("%(pid)s-results");
+%(empty)s  try {
+    const items = itemsOf(await pageApi("GET", %(path)s + (text ? "?%(param)s=" + encodeURIComponent(text) : "")), %(key)s);
+    results.replaceChildren(...items.map((item) => lineFor(%(table)s, item, "render%(cs)s")));
+    const found = %(found)s.replace("{n}", items.length);
+    say("%(pid)s-count", !items.length ? %(none)s :
+        items.length === 1 ? found.replace(/^1 (\\S+?)s\\b/, "1 $1") : found);   // "1 book found"
+  } catch (err) { results.replaceChildren(); say("%(pid)s-count", err.message, "error"); }
+});"""
+
+
+def _pages_js(contract: dict) -> str:
+    server = (contract.get("texts") or {}).get("server_error") or "Cannot reach the server"
+    out = [PAGES_COMMON % {"server": json.dumps(server), "pages": json.dumps([p["id"] for p in contract["pages"]])}]
+    loaders = []
+    for p in contract["pages"]:
+        pid = p["id"]
+        fn = camel(pid.replace("-", "_"))
+        recent = any(b["kind"] == "recent" for b in p["blocks"])
+        for b in p["blocks"]:
+            ep = _endpoint(contract, b["endpoint"])
+            ent = next(e for e in contract["entities"] if e["name"] == ep["entity"])
+            shape = ep.get("shape") or {}
+            v = {"pid": pid, "fn": fn, "s": kebab(ent["singular"]), "cs": camel(ent["singular"]),
+                 "table": json.dumps(ent["name"]), "path": json.dumps(ep["path"]),
+                 "key": json.dumps(shape["wrap"][1] if shape.get("wrap") else "")}
+            if b["kind"] == "recent":
+                loaders.append(f"loadRecent{fn}")
+                out.append(RECENT_JS % dict(v, limit=int(b["limit"])))
+            elif b["kind"] == "form":
+                read = ", ".join(f'"{f["name"]}": readField("{v["s"]}-{kebab(f["name"])}", "{f["type"]}")'
+                                 for f in ent["fields"])
+                saved = b.get("saved") or f"{label(ent['singular'])} saved."
+                out.append(FORM_JS % dict(v, read=read, saved=json.dumps(saved),
+                                          after=f"await loadRecent{fn}();" if recent else ""))
+            elif b["kind"] == "search":
+                empty = (f'  if (!text) {{ results.replaceChildren(); say("{pid}-count", ""); return; }}   '
+                         "// belge: boş aramada hiçbir kayıt listelenmez\n") if b.get("empty_none") else ""
+                out.append(SEARCH_JS % dict(v, param=shape.get("param") or "q", empty=empty,
+                                            found=json.dumps(b.get("found") or "{n} found"),
+                                            none=json.dumps(b.get("none") or "Nothing found.")))
+    out.append("showPage();\ndocument.addEventListener(\"DOMContentLoaded\", () => { "
+               + " ".join(f"{fn}();" for fn in loaders) + " });")
+    return "\n\n".join(out)
+
+
 def assemble(contract: dict, functions: str = "") -> str:
     app = str(contract.get("app_name") or "App").replace("_", " ").strip() or "App"
     if app == app.lower():
@@ -476,6 +668,12 @@ def assemble(contract: dict, functions: str = "") -> str:
         + "</button>" for e in entities)
     body = "\n".join(_entity_html(e, contract) for e in entities)
     entity_js = "\n\n".join(_entity_js(e, contract) for e in entities)
+    paged = bool(live_pages(contract))
+    if paged:
+        contract = {**contract, "pages": live_pages(contract)}
+        tabs, body = _pages_html(contract)
+        entity_js = _pages_js(contract)
+        loads, draws, later, tabbed = [], [], set(), False
     css = CSS % {"hue": hue(app)}
     return f'''<!DOCTYPE html>
 <html lang="en">
@@ -489,7 +687,8 @@ def assemble(contract: dict, functions: str = "") -> str:
 <header class="appbar"><div class="wrap">
   <div class="top"><div class="logo" aria-hidden="true">{app[:1].upper()}</div><h1>{app}</h1>
     <button id="theme-toggle" class="ghost theme" type="button" aria-label="Switch light or dark theme" title="Theme">{icon("moon")}</button></div>
-  <nav class="tabs" role="tablist" aria-label="Sections"{"" if tabbed else " hidden"}>{tabs}</nav>
+  {f'<nav class="tabs pages-nav" aria-label="Pages">{tabs}</nav>' if paged else
+   f'<nav class="tabs" role="tablist" aria-label="Sections"{"" if tabbed else " hidden"}>{tabs}</nav>'}
 </div></header>
 <main class="wrap{" tabbed" if tabbed else ""}">
 {body}
@@ -505,6 +704,7 @@ def assemble(contract: dict, functions: str = "") -> str:
 </script>
 <script>
 const API_BASE = "{API_BASE}";
+const APP_NAME = {json.dumps(app)};
 const REFERENCES = {json.dumps(refs)};
 const NAMES = {json.dumps(names)};
 const REF_FIELDS = {json.dumps(ref_fields)};
@@ -731,7 +931,7 @@ document.addEventListener("keydown", (event) => {{   // '/' görünen listenin f
 
 {entity_js}
 
-document.addEventListener("DOMContentLoaded", reloadAll);
+{"" if paged else 'document.addEventListener("DOMContentLoaded", reloadAll);'}
 </script>
 </body>
 </html>

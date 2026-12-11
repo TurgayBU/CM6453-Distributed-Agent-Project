@@ -341,6 +341,258 @@ def helper_lines(contract: dict) -> list:
     return lines
 
 
+# ------------------------------------------------------------------ kabul testleri (belgedeki AC tablosu)
+# Örnek belge (SLMS) §7: "The testing agent shall turn these into automated tests." Her satır KODLA
+# bir API testine çevrilir: adımlardaki tırnaklı değerler eklenir/aranır, beklenen sonuçtaki belge
+# mesajları (sözleşmenin hata mesajları, "Book saved.", "2 books found", "No books found.") denetlenir.
+# Her test boş bir veritabanıyla başlar (belgedeki sayılar başka testlerin kayıtlarından etkilenmesin).
+# API'den denetlenemeyen satır (menü, vurgu) tarayıcıda denetlenir diye atlanır (skip), sebebiyle.
+VALUE = re.compile(r'"([^"]*)"|`([^`]*)`')
+
+
+def _acc_target(contract: dict) -> Optional[dict]:
+    """Kabul testlerinin kaydı: sayfadaki formun tablosu, yoksa eklenebilen tek tablo."""
+    pages = contract.get("pages") or []
+    form = next((b for p in pages for b in p["blocks"] if b["kind"] == "form"), None)
+    eps = contract.get("endpoints") or []
+    create = next((e for e in eps if e["id"] == form["endpoint"]), None) if form else None
+    ok = creatable(contract)
+    if create is None:
+        if len(ok) != 1:
+            return None
+        create = next(e for e in eps if e["entity"] == ok[0]["name"] and e["action"] == "create")
+    ent = next(e for e in contract["entities"] if e["name"] == create["entity"])
+    if ent["name"] not in {e["name"] for e in ok}:
+        return None
+    field = next((f["name"] for f in ent["fields"] if f["type"] == "TEXT" and f.get("required")
+                  and not f.get("references")), None)
+    lists = [e for e in eps if e["entity"] == ent["name"] and e["action"] == "list"]
+    main = next((e for e in lists if not e.get("reuse")), None)
+    recent = next((e for e in lists if e.get("reuse")), None)
+    texts = {"saved": None, "found": None, "none": None, "empty_none": False}
+    for p in pages:
+        for b in p["blocks"]:
+            if b["kind"] == "form" and b.get("saved"):
+                texts["saved"] = b["saved"]
+            if b["kind"] == "search":
+                texts.update({k: b.get(k) for k in ("found", "none")}, empty_none=bool(b.get("empty_none")))
+    return {"ent": ent, "field": field, "create": create, "main": main, "recent": recent, **texts}
+
+
+def _acc_values(text: str) -> list:
+    return [(m.start(), m.group(1) if m.group(1) is not None else m.group(2)) for m in VALUE.finditer(text)]
+
+
+def _acc_plan(row: dict, target: dict, contract: dict, done: dict) -> dict:
+    """{adds, search, restart, expect: [...]} ya da {"skip": sebep}."""
+    steps, expected = row["steps"], row["expected"]
+    low, exp_low = steps.lower(), expected.lower()
+    same = re.search(r"same result as\s+(\S+?)[\s.(]", expected + " ", re.I)
+    base = done.get(same.group(1).rstrip(".,;")) if same else None
+    search_at = re.search(r"\bsearch\b", low)
+    values = _acc_values(steps)
+    adds = [v for pos, v in values if not search_at or pos < search_at.start()]
+    search = None
+    if search_at:
+        after = [v for pos, v in values if pos > search_at.start()]
+        if after:
+            search = after[0]
+        elif re.search(r"empty field|empty box|nothing", low[search_at.start():]):
+            search = ""
+        elif "for it" in low and adds:
+            search = adds[-1]
+    long = re.search(r"(\d+)\s*-?\s*character", low)
+    if long:
+        adds.append("x" * int(long.group(1)))
+    if not adds and not search_at and re.search(r"\bempty\b", low):
+        adds.append("")
+    plan = {"adds": adds, "search": search, "restart": "restart" in low, "expect": []}
+    if base:
+        plan["adds"] = plan["adds"] or base["adds"]
+        plan["expect"] += [e for e in base["expect"] if e[0] in ("count", "sorted", "values")]
+    messages = {e["message"]: e for e in contract.get("errors") or [] if e.get("message")}
+    for msg, err in messages.items():
+        if msg in expected and plan["adds"]:
+            plan["expect"].append(("error", err["status"], msg))
+            if "nothing is saved" in exp_low or "not saved" in exp_low:
+                plan["expect"].append(("nothing_saved",))
+    quoted = [v for _p, v in _acc_values(expected)]
+    if target["saved"] and target["saved"] in expected and plan["adds"]:
+        plan["expect"].append(("created",))
+    m = re.search(r'saved as\s+"([^"]+)"', expected, re.I)
+    if m:
+        plan["expect"].append(("saved_as", m.group(1)))
+    m = re.search(r'"([^"]+)"\s+is at the top of the recent', expected, re.I)
+    if m and (target["recent"] or target["main"]):
+        plan["expect"].append(("top_recent", m.group(1)))
+    if search is not None:
+        n = None
+        if target["found"]:
+            pattern = re.escape(target["found"]).replace(re.escape("{n}"), r"(\d+)")
+            hit = next((re.fullmatch(pattern, q) for q in quoted if re.fullmatch(pattern, q)), None)
+            n = int(hit.group(1)) if hit else None
+        if n is None and re.search(r"\b(both|all)\b[^.;]*listed", exp_low):
+            n = len(plan["adds"])
+        if n is not None:
+            plan["expect"].append(("count", n))
+        if "alphabetic" in exp_low:
+            plan["expect"].append(("sorted",))
+        if target["none"] and target["none"] in expected:
+            plan["expect"].append(("count", 0))
+        if "literally" in exp_low and plan["adds"]:
+            plan["expect"].append(("values", [plan["adds"][-1]]))
+        if "still listed" in exp_low:
+            plan["expect"].append(("still_listed",))
+        if search == "" and re.search(r"\bno\b[^.;]*\b(listed|shown)", exp_low) and target["empty_none"]:
+            return {"skip": "the page lists nothing for an empty search; the API returns every record "
+                            "(checked in the browser)"}
+    if not plan["expect"] or (plan["search"] is not None and target["main"] is None):
+        return {"skip": "checked in the browser: " + expected}
+    return plan
+
+
+def _acc_source(name: str, plan: dict, target: dict) -> str:
+    s, field = target["ent"]["singular"], target["field"]
+    path = target["create"]["path"]
+    lines = [f"def {name}(self):"]
+    if "skip" in plan:
+        return "\n".join(lines + [f"    self.skipTest({plan['skip']!r})"])
+    main = target["main"]
+    wrap = (main.get("shape") or {}).get("wrap") if main else None
+    param = ((main.get("shape") or {}).get("param") or "q") if main else "q"
+    lines.append(f"    answers = []")
+    if any(e[0] == "nothing_saved" for e in plan["expect"]) and main:
+        lines.append(f'    before = self.rows(self.request("GET", {main["path"]!r})[1])')
+    if plan["restart"]:
+        lines.append(f'    kept = self.create_{s}()')
+        lines.append("    self.restart()")
+    for value in plan["adds"]:
+        lines.append(f"    answers.append(self.request(\"POST\", {path!r}, self.valid_{s}({field}={value!r})))")
+    errors = [e for e in plan["expect"] if e[0] == "error"]
+    if plan["adds"]:
+        if not errors:
+            lines.append("    for status, data in answers:")
+            lines.append("        self.assertEqual(status, 201, data)")
+        else:
+            lines.append("    for status, data in answers[:-1]:")
+            lines.append("        self.assertEqual(status, 201, data)")
+    for e in plan["expect"]:
+        if e[0] == "error":
+            lines.append(f"    self.assertEqual(answers[-1][0], {e[1]}, answers[-1][1])")
+            lines.append(f'    self.assertEqual((answers[-1][1] or {{}}).get("error"), {e[2]!r})')
+        elif e[0] == "nothing_saved":
+            lines.append(f'    after = self.rows(self.request("GET", {main["path"]!r})[1])')
+            lines.append("    self.assertEqual(len(after), len(before))")
+        elif e[0] == "created":
+            lines.append(f'    self.assertEqual(answers[-1][0], 201, answers[-1][1])')
+        elif e[0] == "saved_as":
+            lines.append(f'    self.assertEqual(answers[-1][1]["{field}"], {e[1]!r})')
+        elif e[0] == "top_recent":
+            rec = target["recent"] or main
+            lines.append(f'    status, data = self.request("GET", {rec["path"]!r})')
+            lines.append("    self.assertEqual(status, 200)")
+            lines.append(f'    self.assertEqual(sorted(self.rows(data), key=lambda r: -r["id"])[0]["{field}"], {e[1]!r})'
+                         if not target["recent"] else
+                         f'    self.assertEqual(self.rows(data)[0]["{field}"], {e[1]!r})')
+    if plan["search"] is not None and main:
+        query = f'"?{param}=" + urllib.parse.quote({plan["search"]!r})' if plan["search"] else '""'
+        lines.append(f'    status, data = self.request("GET", {main["path"]!r} + {query})')
+        lines.append("    self.assertEqual(status, 200, data)")
+        if wrap:
+            lines.append(f'    self.assertEqual(data["{wrap[0]}"], len(data["{wrap[1]}"]))')
+        lines.append("    rows = self.rows(data)")
+        for e in plan["expect"]:
+            if e[0] == "count":
+                lines.append(f"    self.assertEqual(len(rows), {e[1]}, rows)")
+            elif e[0] == "sorted":
+                lines.append(f'    values = [str(r["{field}"]) for r in rows]')
+                lines.append("    self.assertEqual(values, sorted(values, key=str.lower))")
+            elif e[0] == "values":
+                lines.append(f'    self.assertIn({e[1][0]!r}, [r["{field}"] for r in rows])')
+            elif e[0] == "still_listed":
+                lines.append('    self.assertIn(kept["id"], [r["id"] for r in rows])')
+    return "\n".join(lines)
+
+
+def acceptance_methods(contract: dict) -> list:
+    """[(ad, kaynak)] — belgedeki her kabul satırı için bir test (test_AC_1 …)."""
+    rows = contract.get("acceptance") or []
+    target = _acc_target(contract) if rows else None
+    if not rows or target is None or not target["field"]:
+        return []
+    out, done = [], {}
+    for row in rows:
+        name = "test_" + re.sub(r"\W+", "_", row["id"]).strip("_")
+        plan = _acc_plan(row, target, contract, done)
+        if "skip" not in plan:
+            done[row["id"]] = plan
+        note = re.sub(r"\s+", " ", f'# {row["id"]}: {row["steps"]} -> {row["expected"]}')
+        out.append((name, note, _acc_source(name, plan, target)))
+    return out
+
+
+def acceptance_class(contract: dict) -> str:
+    methods = acceptance_methods(contract)
+    if not methods:
+        return ""
+    target = _acc_target(contract)
+    wrap = ((target["main"] or {}).get("shape") or {}).get("wrap")
+    rows = f'data["{wrap[1]}"] if isinstance(data, dict) else data' if wrap else "data"
+    s = target["ent"]["singular"]
+    body = []
+    for name, doc, src in methods:
+        body.append(textwrap.indent(doc + "\n" + src, "    "))
+    return f'''
+
+class TestAcceptance(unittest.TestCase):
+    """Acceptance criteria of the requirement document, checked through the API. Every test starts
+    with an empty database."""
+    counter = 0
+    request_raw = TestAPI.request_raw
+    request = TestAPI.request
+    valid_{s} = TestAPI.valid_{s}
+    create_{s} = TestAPI.create_{s}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.mkdtemp()
+        cls.original_db = getattr(app, "DB", "app.db")
+        cls.start()
+
+    @classmethod
+    def start(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), app.Handler)
+        cls.port = cls.server.server_address[1]
+        cls.base = f"http://127.0.0.1:{{cls.port}}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        app.DB = cls.original_db
+        shutil.rmtree(cls.folder, ignore_errors=True)
+
+    def setUp(self):
+        TestAcceptance.counter += 1
+        app.DB = os.path.join(self.folder, f"acceptance{{TestAcceptance.counter}}.db")
+        with sqlite3.connect(app.DB) as conn:
+            conn.executescript(getattr(app, "SCHEMA", ""))
+
+    def restart(self):
+        """Stops the server and starts it again on the same database (the data must stay)."""
+        type(self).server.shutdown()
+        type(self).server.server_close()
+        type(self).start()
+
+    @staticmethod
+    def rows(data):
+        return {rows}
+
+{chr(10).join(body)}
+'''
+
+
 def assemble(contract: dict, methods: list, available=None) -> str:
     body = "\n\n".join(textwrap.indent(textwrap.dedent(m).strip(), "    ") for m in methods if m.strip())
     fixed = "\n\n".join(textwrap.indent(m, "    ") for m in fixed_methods(contract, available))
@@ -349,10 +601,14 @@ def assemble(contract: dict, methods: list, available=None) -> str:
 from the contract; the test methods are written by the testing agent."""
 import http.client
 import json
+import os
+import shutil
 import sqlite3
+import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import HTTPServer
 
@@ -419,7 +675,7 @@ class TestAPI(unittest.TestCase):
 {body}
 
     # ==== END TESTS ====
-
+{acceptance_class(contract)}
 
 if __name__ == "__main__":
     unittest.main()
