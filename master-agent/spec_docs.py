@@ -109,21 +109,23 @@ def build_contract(analysis: dict, parts: list, requirement: str = "") -> dict:
             continue
         for f in ent["fields"]:
             lbl = label(f["name"])
+            given = f.get("messages") or {}   # gereksinimde birebir yazan mesajlar (build_plan.exact_message)
             if f["type"] == "TEXT":
                 if f["required"]:
                     ids.append(error(f"{ent['name']}.{f['name']}.required", 400,
                                      f"`{f['name']}` is missing, not text, or empty after trimming spaces",
-                                     f"{lbl} is required", field=f["name"], check="required"))
+                                     given.get("required") or f"{lbl} is required", field=f["name"],
+                                     check="required"))
                 ids.append(error(f"{ent['name']}.{f['name']}.max", 400,
                                  f"`{f['name']}` is longer than {f['max_length']} characters",
-                                 f"{lbl} must be at most {f['max_length']} characters", field=f["name"],
-                                 check="max", limit=f["max_length"]))
+                                 given.get("too_long") or f"{lbl} must be at most {f['max_length']} characters",
+                                 field=f["name"], check="max", limit=f["max_length"]))
             else:
                 ids.append(error(f"{ent['name']}.{f['name']}.type", 400,
                                  f"`{f['name']}` is " + ("missing or " if f["required"] else "")
                                  + f"not {TYPE_CHECK.get(f['type'], 'valid')}",
-                                 f"{lbl} must be {TYPE_CHECK.get(f['type'], 'valid')}", field=f["name"],
-                                 check="type", type=f["type"]))
+                                 given.get("invalid") or f"{lbl} must be {TYPE_CHECK.get(f['type'], 'valid')}",
+                                 field=f["name"], check="type", type=f["type"]))
             if f.get("references"):
                 ids.append(error(f"{ent['name']}.{f['name']}.ref", 400,
                                  f"no {singular(f['references'])} has this `{f['name']}`",
@@ -516,7 +518,8 @@ def render_frontend(c: dict) -> str:
                                  f"`api(\"GET\", \"/api/{ent['name']}?q=\" + encodeURIComponent(text))`.")
             elif action == "create":
                 req = [f for f in ent["fields"] if f["required"] and f["type"] == "TEXT"]
-                msg = next((e["message"] for e in c["errors"] if req and e["message"] == f"{label(req[0]['name'])} is required"), "")
+                msg = next((e["message"] for e in c["errors"] if req and e.get("field") == req[0]["name"]
+                            and e.get("check") == "required"), "")
                 lines += [f"- `#{s}-form` submit: `preventDefault`; "
                           + (f"if `#{s}-{kebab(req[0]['name'])}` is empty show `{msg}` without a request; " if req else "")
                           + f"`api(\"POST\", \"/api/{ent['name']}\", {{{', '.join(f['name'] for f in ent['fields'])}}})` "

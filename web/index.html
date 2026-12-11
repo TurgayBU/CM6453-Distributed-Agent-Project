@@ -310,9 +310,20 @@
                     <div id="run-disabled-note" class="hidden mb-4 text-sm text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-4 py-3">
                         Panel tek başına açılmış. Görev vermek için proje klasöründe <code class="font-mono">python3 start.py</code> çalıştırın.
                     </div>
-                    <label for="requirement-input" class="block text-xs text-gray-400 mb-1.5">Gereksinim</label>
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                        <label for="requirement-input" class="block text-xs text-gray-400">Gereksinim</label>
+                        <div class="flex items-center gap-2">
+                            <span id="requirement-file" class="hidden text-[11px] text-gray-400 font-mono truncate max-w-[16rem]"></span>
+                            <input id="requirement-upload" type="file" accept=".md,.markdown,.txt,text/plain,text/markdown" class="sr-only" onchange="loadRequirementFile(this.files[0])">
+                            <label for="requirement-upload" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}"
+                                   class="flex items-center gap-1.5 text-xs text-gray-300 hover:text-white px-2.5 py-1 rounded-lg bg-surface-700 hover:bg-surface-600 cursor-pointer transition-colors"
+                                   title="Gereksinim belgesini (.md, .txt) yükle; kutuya sürükleyip bırakabilirsiniz de">
+                                <i data-lucide="upload" class="w-3.5 h-3.5"></i>Belge yükle
+                            </label>
+                        </div>
+                    </div>
                     <textarea id="requirement-input" rows="3" class="w-full rounded-lg bg-surface-800 border border-surface-600 focus:border-accent-purple focus:outline-none px-3 py-2.5 text-sm text-gray-100 placeholder-gray-500 resize-y" placeholder="Örn. Library app: add, list and delete books; add and list members; lend a book and return it.">Gym app: add, list and delete members; add, list and update classes; enroll a member in a class and cancel an enrollment.</textarea>
-                    <p class="mt-1 text-[11px] text-gray-500">İngilizce yazmak en güvenlisi. Kayıt tutan uygulamalar: tablolar, ekle / listele / güncelle / sil, tablolar arası bağlar, basit kurallar.</p>
+                    <p class="mt-1 text-[11px] text-gray-500">İngilizce yazmak en güvenlisi. Kısa bir cümle ya da gereksinim belgesi (.md, .txt) olabilir: tablolar, ekle / listele / güncelle / sil, bağlar, kurallar, mesajlar.</p>
                     <p id="run-error" class="hidden mt-1.5 text-xs text-rose-400"></p>
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-3">
                         <div class="flex flex-wrap items-center gap-3 text-xs text-gray-300" role="radiogroup" aria-label="Görev bölme için LLM">

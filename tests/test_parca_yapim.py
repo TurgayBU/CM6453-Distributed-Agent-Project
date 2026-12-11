@@ -2107,3 +2107,56 @@ def test_iskelet_baglantisi_lastrowid_ve_rowcount_destekler(tmp_path):
     conn.execute("DELETE FROM t WHERE id = ?", (1,))
     assert conn.rowcount == 1
     conn.close()
+
+
+SLMS_SPEC = (ROOT / "tests" / "data" / "slms_spec.md").read_text(encoding="utf-8")
+SLMS = json.dumps({"app_name": "Simple Library", "entities": [
+    {"name": "books", "singular": "book", "source": "books", "fields": [
+        {"name": "title", "type": "TEXT", "required": True, "max_length": 200,
+         "messages": {"required": "Book name cannot be empty", "too_long": "Book name must be 200 characters or fewer.",
+                      "invalid": "Book name is wrong"}}]}],      # son mesaj belgede yok: atılmalı
+    "operations": [
+        {"entity": "books", "action": "create", "title": "Add Book", "ui": "Add a book",
+         "source": "the system shall save the book name"},
+        {"entity": "books", "action": "list", "title": "Search Books", "ui": "Search books",
+         "source": "The search shall return every book whose name contains the search text"}],
+    "rules": [{"entity": "books", "action": "create", "rule": "Titles are unique (case-insensitive)",
+               "source": "If a book with the same name already exists (case-insensitive comparison), it shall not be saved",
+               "error": "This book already exists"}]})
+
+
+def test_belgedeki_mesajlar_birebir_sozlesmeye_ve_backende_gecer(tmp_path):
+    """Hocanın örnek belgesi (SLMS): kabul testleri "Book name cannot be empty." gibi mesajları
+    birebir arıyor; sistem önceden "Title is required" üretiyordu."""
+    plan = build_plan.make_plan(LayeredLLM(SLMS, '{"missing": []}'), SLMS_SPEC)
+    c = plan["contract"]
+    msgs = {e["message"] for e in c["errors"]}
+    assert {"Book name cannot be empty.", "Book name must be 200 characters or fewer.",
+            "This book already exists."} <= msgs
+    assert "Book name is wrong" not in msgs and "Title is required" not in msgs
+    app = backend.scaffold.assemble(c, None, r'''
+def list_books(conn, query):
+    rows = conn.execute("SELECT * FROM books ORDER BY id DESC").fetchall()
+    return 200, [dict(r) for r in rows]
+
+
+def create_book(conn, data):
+    title = data["title"].strip()
+    if conn.execute("SELECT 1 FROM books WHERE lower(title) = lower(?)", (title,)).fetchone():
+        return fail(409, "This book already exists.")
+    cur = conn.execute("INSERT INTO books (title) VALUES (?)", (title,))
+    return 201, dict(conn.execute("SELECT * FROM books WHERE id = ?", (cur.lastrowid,)).fetchone())
+''')
+    ns = {"__name__": "slms_app"}
+    exec(compile(app, "app.py", "exec"), ns)
+    ns["DB"] = str(tmp_path / "t.db")
+    conn = ns["db"]()
+    conn.executescript(ns["SCHEMA"])
+    assert ns["check_body"](conn, "POST", "books", {"title": "   "}) == (400, {"error": "Book name cannot be empty."})
+    assert ns["check_body"](conn, "POST", "books", {"title": "x" * 201}) == \
+        (400, {"error": "Book name must be 200 characters or fewer."})
+    conn.close()
+    # sözleşme testleri (kodla yazılan) aynı mesajları bekler
+    import testing_scaffold as ts
+    tests = ts.assemble(c, [])
+    assert "Book name cannot be empty." in tests and "Title is required" not in tests
