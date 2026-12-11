@@ -237,3 +237,39 @@ def test_master_modeli_panelden_secilir(db_path, monkeypatch):
         assert any("Master modeli değişti" in str(e) for e in cc.events.since(0))
     finally:
         cc.shutdown()
+
+
+def test_uzun_belge_satirlariyla_plana_gider_ve_gorev_bolme_zaman_asiminda_durmaz(db_path, monkeypatch):
+    """11 Ara: SLMS belgesi yüklenince 'Ollama zaman aşımına uğradı.' — yerel 7B model ~9 KB belgeyi
+    görevlere bölerken 120 sn'yi aştı. Ayrıca run() belgeyi tek satıra indiriyordu: başlıklar ve
+    tablolar (sayfalar, kabul testleri) okunamıyordu."""
+    import control_center
+    from llm_client import LLMError
+
+    spec = (Path(__file__).parent / "data" / "slms_spec.md").read_text(encoding="utf-8")
+    cc = ControlCenter(db_path)
+    calls = []
+
+    class Yavas:
+        def generate(self, prompt, **kwargs):
+            calls.append(prompt)
+            raise LLMError("Ollama zaman aşımına uğradı.")
+
+    # uzun belge: model hiç çağrılmaz, standart görevler
+    tasks = cc._break_down(Yavas(), spec, " ".join(spec.split()), "parca")
+    assert {t["category"] for t in tasks} >= {"database", "backend", "frontend", "testing"} and calls == []
+    # kısa gereksinimde model denenir; zaman aşımında standart görevlere düşülür
+    tasks = cc._break_down(Yavas(), "Basit not uygulaması", "Basit not uygulaması", "parca")
+    assert calls and {t["category"] for t in tasks} >= {"backend", "frontend"}
+    assert any("standart görevler" in e["message"] for e in cc.events.since(0))
+
+    seen = {}
+
+    def plan(llm, text, **kwargs):
+        seen["text"] = text
+        raise RuntimeError("dur")
+    monkeypatch.setattr(control_center, "make_plan", plan)
+    cc._llm_factory = lambda mode: Yavas()
+    with pytest.raises(RuntimeError, match="dur"):
+        cc.run("\r\n" + spec.replace("\n", "\r\n"), mode="ollama", build_mode="parca")
+    assert seen["text"] == "\n".join(line.rstrip() for line in spec.split("\n")).strip() and "\n### 3.2 Page 1: Add Book" in seen["text"]
