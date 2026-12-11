@@ -572,6 +572,27 @@ def list_options(op: dict, fields: list, requirement: str) -> dict:
     return out
 
 
+REAL_RULE = re.compile(r"already exist|duplicate|unique|\bsame\b|twice|zaten|aynı|tekrar|at most \d+ (?!char)|"
+                       r"en fazla \d+ (?!karakter)", re.I)
+FIELD_CHECK = re.compile(r"leading|trailing|\btrim|spaces? (?:shall|should|are|is) (?:be )?removed|"
+                         r"empty (?:\w+ ){0,3}(?:name|title|field|text|value)|"
+                         r"(?:name|title|field|text|value)[^.;]{0,30}\b(?:empty|blank|required|missing)\b|"
+                         r"only spaces|boş|(?:longer|more) than \d+ (?:characters|chars)|\d+ characters|"
+                         r"characters or fewer|max(?:imum)? length|\d+ karakter", re.I)
+
+
+def restates_field_check(rule: dict, entity_fields: list) -> bool:
+    """Kural yalnızca alan denetimini mi tekrarlıyor (boş olamaz, en fazla 200 karakter, boşluklar
+    kırpılır)? Bunları iskelet alanlardan zaten 400 ile yapar. 11 Ara (SLMS, DGX qwen3:30b-a3b): üç
+    alan denetimi bir de 409'lu kural olarak yazıldı; testler boş ad için 409 bekledi, backend
+    belgedeki gibi 400 döndü ve entegrasyon başarısız göründü. 'Zaten var' gibi gerçek kural kalır."""
+    text = " ".join(str(rule.get(k) or "") for k in ("rule", "source"))
+    if REAL_RULE.search(text):
+        return False
+    messages = {m for f in entity_fields for m in (f.get("messages") or {}).values()}
+    return bool(FIELD_CHECK.search(text)) or (bool(rule.get("error")) and str(rule["error"]).strip() in messages)
+
+
 def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
     data = _json(raw)
     if not data:
@@ -684,6 +705,8 @@ def parse_analysis(raw, requirement: str = "") -> Optional[dict]:
         text = " ".join(str(r.get("rule") or "").split())[:200]
         if requirement and not restriction_quote(r.get("source"), requirement):
             continue   # kanıtı olmayan kural: gereksinimde böyle bir kısıtlama yazmıyor
+        if entity in entities and restates_field_check(r, entities[entity]):
+            continue   # alan denetimi (boş, uzunluk, kırpma): iskelet 400 ile yapar
         if (entity, action) in have and action != "list" and text:
             rules.append({"entity": entity, "action": action, "rule": text,
                           "error": exact_message(r.get("error"), requirement)

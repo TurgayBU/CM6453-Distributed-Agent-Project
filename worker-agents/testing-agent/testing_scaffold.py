@@ -410,7 +410,10 @@ def _acc_plan(row: dict, target: dict, contract: dict, done: dict) -> dict:
     if base:
         plan["adds"] = plan["adds"] or base["adds"]
         plan["expect"] += [e for e in base["expect"] if e[0] in ("count", "sorted", "values")]
-    messages = {e["message"]: e for e in contract.get("errors") or [] if e.get("message")}
+    messages = {}
+    for e in contract.get("errors") or []:   # aynı mesaj iki kodda: önce yazılan (alan denetimi, 400)
+        if e.get("message"):
+            messages.setdefault(e["message"], e)
     for msg, err in messages.items():
         if msg in expected and plan["adds"]:
             plan["expect"].append(("error", err["status"], msg))

@@ -2388,3 +2388,20 @@ def test_sayfalar_tarayicida_kabul_adimlarini_gecer(tmp_path):
             browser.close()
     finally:
         proc.terminate()
+
+
+def test_alan_denetimini_tekrarlayan_kural_atilir():
+    """11 Ara panel denemesi (SLMS, DGX qwen3:30b-a3b): boş ad, 200 karakter ve boşluk kırpma bir de
+    409'lu kural olarak yazıldı (H4–H6); testler 409 bekledi, backend belgedeki gibi 400 döndü."""
+    data = json.loads(SLMS_WITH_LIST)
+    data["rules"] = [
+        {"entity": "books", "action": "create", "rule": r, "source": r, "error": e} for r, e in (
+            ("Leading and trailing spaces shall be removed from the book name before saving.", "Not allowed"),
+            ("An empty book name (or one with only spaces) shall not be saved.", "Book name cannot be empty."),
+            ("A book name longer than 200 characters shall not be saved.", "Book name must be 200 characters or fewer."),
+            ("If a book with the same name already exists (case-insensitive comparison), it shall not be saved.",
+             "This book already exists."))]
+    got = build_plan.parse_analysis(json.dumps(data), SLMS_SPEC)
+    assert [r["error"] for r in got["rules"]] == ["This book already exists."]
+    c = build_plan.make_plan(LayeredLLM(json.dumps(data), '{"missing": []}'), SLMS_SPEC)["contract"]
+    assert [(e["status"], e["message"]) for e in c["errors"] if e["status"] == 409] == [(409, "This book already exists.")]
