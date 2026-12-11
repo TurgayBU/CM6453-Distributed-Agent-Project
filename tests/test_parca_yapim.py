@@ -2238,5 +2238,153 @@ def test_belgedeki_liste_ucu_arama_siralama_sarmalayici_ve_son_kayitlar(tmp_path
     finally:
         proc.terminate()
         proc.wait(5)
-    page = frontend.frontend_scaffold.assemble(c, "")
+    page = frontend.frontend_scaffold.assemble({**c, "pages": []}, "")   # sekmeli (sayfasız) düzen
     assert '(await api("GET", "/api/books" + (' in page and '?search=' in page and '["books"]' in page
+
+
+def _slms_contract():
+    return build_plan.make_plan(LayeredLLM(SLMS_WITH_LIST, '{"missing": []}'), SLMS_SPEC)["contract"]
+
+
+def test_belgedeki_sayfalar_metinler_ve_kabul_testleri_okunur():
+    """SLMS §3, §6, §7: iki sayfa ve menü, belgedeki metinler, AC tablosu (kod okur, model değil)."""
+    import page_spec
+    c = _slms_contract()
+    assert [(p["id"], p["heading"]) for p in c["pages"]] == [("add-book", "Add a Book"), ("search-books", "Search Books")]
+    form, recent = c["pages"][0]["blocks"]
+    assert form["labels"] == {"title": "Book name"} and form["button"] == "Save" and form["saved"] == "Book saved."
+    assert recent["kind"] == "recent" and recent["limit"] == 10
+    search = c["pages"][1]["blocks"][0]
+    assert (search["found"], search["none"], search["empty_none"]) == ("{n} books found", "No books found.", True)
+    assert c["texts"]["server_error"] == "Server error, please try again."
+    assert [a["id"] for a in c["acceptance"]] == [f"AC-{i}" for i in range(1, 13)]
+    assert '"  Dune  "' in c["acceptance"][4]["steps"]          # tırnak içi boşluk korunur
+    # sayfa tarif etmeyen belge: eski tek sayfa
+    assert page_spec.pages_from("Basit bir not uygulaması: not ekle, listele, sil") == []
+
+
+def test_sayfa_duzeni_menu_ve_belgedeki_metinlerle_kurulur():
+    c = _slms_contract()
+    fs = frontend.frontend_scaffold
+    page = fs.assemble(c, "")
+    for text in ('class="page-link" href="#add-book"', '>Search Books</a>', '>Book name</label>', '>Save</button>',
+                 '"Book saved."', '"{n} books found"', '"No books found."', '"Server error, please try again."',
+                 'id="search-books-text" type="search"'):
+        assert text in page, text
+    assert fs.syntax_error(page.split("<script>")[-1].split("</script>")[0]) is None
+    assert frontend.validate(page, {"endpoints": c["endpoints"]}).ok
+    # backend ekleme ucunu yazamadıysa sayfa düzeni kurulmaz (çökme yok)
+    without = {**c, "endpoints": [e for e in c["endpoints"] if e["action"] != "create"]}
+    assert fs.live_pages(without) == [] and 'class="page-link"' not in fs.assemble(without, "")
+
+
+def _slms_files(tmp_path, funcs=None):
+    c = _slms_contract()
+    (tmp_path / "app.py").write_text(backend.scaffold.assemble(c, None, funcs or SLMS_FUNCS), encoding="utf-8")
+    (tmp_path / "test_app.py").write_text(testing.test_scaffold.assemble(c, []), encoding="utf-8")
+    return c
+
+
+def _run_unittest(folder):
+    import subprocess
+    out = subprocess.run([sys.executable, "-m", "unittest", "test_app"], cwd=folder, capture_output=True,
+                         text=True, timeout=60)
+    return out.returncode, out.stderr
+
+
+def test_kabul_testleri_kodla_yazilir_ve_backende_karsi_gecer(tmp_path):
+    c = _slms_files(tmp_path)
+    names = [n for n, _d, _s in testing.test_scaffold.acceptance_methods(c)]
+    assert names == [f"test_AC_{i}" for i in range(1, 13)]
+    src = (tmp_path / "test_app.py").read_text()
+    assert "self.skipTest('checked in the browser" in src            # AC-12 menü
+    assert "'  Dune  '" in src and "self.restart()" in src
+    code, err = _run_unittest(tmp_path)
+    assert code == 0, err[-1500:]
+    assert "OK (skipped=2)" in err
+
+
+def test_kabul_testi_bozuk_backendi_yakalar(tmp_path):
+    """Tekrar denetimi büyük/küçük harfe duyarlıysa AC-3 düşer."""
+    _slms_files(tmp_path, SLMS_FUNCS.replace("WHERE lower(title) = lower(?)", "WHERE title = ?"))
+    code, err = _run_unittest(tmp_path)
+    assert code != 0 and "FAIL: test_AC_3" in err
+
+
+def test_sayfalar_tarayicida_kabul_adimlarini_gecer(tmp_path):
+    """AC-1…AC-12'nin arayüz adımları gerçek tarayıcıda (Playwright yoksa atlanır)."""
+    pw = pytest.importorskip("playwright.sync_api")
+    import socket
+    import subprocess
+    import time
+    c = _slms_files(tmp_path)
+    (tmp_path / "index.html").write_text(frontend.frontend_scaffold.assemble(c, ""), encoding="utf-8")
+    port = 9000
+    try:
+        socket.create_connection(("127.0.0.1", port), 0.2).close()
+        pytest.skip("9000 portu dolu")
+    except OSError:
+        pass
+    proc = subprocess.Popen([sys.executable, "-I", "-c", backend._LAUNCHER, str(tmp_path / "app.py"), str(port)],
+                            cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        with pw.sync_playwright() as p:
+            try:
+                browser = p.chromium.launch()
+            except Exception as exc:   # tarayıcı kurulu değil
+                pytest.skip(f"chromium yok: {exc}")
+            pg = browser.new_page()
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.goto((tmp_path / "index.html").as_uri())
+            text = lambda sel: pg.inner_text(sel)   # noqa: E731
+
+            def save(value, enter=False):
+                pg.fill("#book-title", value)
+                (pg.press("#book-title", "Enter") if enter else pg.click("#book-submit"))
+                pg.wait_for_function("!document.getElementById('book-submit').disabled")
+                pg.wait_for_timeout(150)
+            assert pg.is_visible("#add-book-heading") and text("label[for=book-title]") == "Book name"   # FR-3
+            save("Clean Code")
+            assert text("#add-book-message") == "Book saved."                                          # AC-1
+            assert text("#add-book-recent li:first-child").startswith("Clean Code")
+            save("")
+            assert text("#add-book-message") == "Book name cannot be empty."                           # AC-2
+            save("clean code", enter=True)
+            assert text("#add-book-message") == "This book already exists."                            # AC-3
+            for value in ("  Dune  ", "Clean Architecture", "<script>alert(1)</script>"):
+                save(value)
+            assert text("#add-book-recent li:nth-child(3)").startswith("Dune")                         # AC-5
+            pg.click("a[data-page=search-books]")
+            pg.wait_for_selector("#search-books-heading", state="visible")
+            assert pg.get_attribute("a[data-page=search-books]", "aria-current") == "page"              # AC-12
+            assert not pg.is_visible("#add-book-heading")
+
+            def search(value):
+                pg.fill("#search-books-text", value)
+                pg.click("#search-books-submit")
+                pg.wait_for_timeout(250)
+                return pg.locator("#search-books-results li span:first-child").all_inner_texts()
+            assert search("clean") == ["Clean Architecture", "Clean Code"]                             # AC-6
+            assert text("#search-books-count") == "2 books found"
+            assert search(" CLEAN ") == ["Clean Architecture", "Clean Code"]                          # AC-7
+            search("xyz123")
+            assert text("#search-books-count") == "No books found."                                    # AC-8
+            assert search("") == []                                                                    # AC-9
+            assert search("script") == ["<script>alert(1)</script>"] and not errors                    # AC-10
+            assert text("#search-books-count") == "1 book found"
+            proc.terminate()
+            proc.wait(5)
+            pg.click("a[data-page=add-book]")
+            pg.wait_for_selector("#book-title", state="visible")
+            save("Offline")
+            assert text("#add-book-message") == "Server error, please try again."                      # NFR-6
+            browser.close()
+    finally:
+        proc.terminate()
