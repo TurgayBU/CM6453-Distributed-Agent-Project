@@ -74,7 +74,8 @@ def pages_from(requirement: str) -> list:
             ex = re.search(r'(?:for example|e\.g\.|örne[gğ]in)\s*,?\s*"(\d+)\s+([^"]+)"', text, re.I)
             if ex:
                 page["found"] = "{n} " + ex.group(2).strip()
-            if re.search(r"\bno\b[^|]{0,40}\bmatch", low) or "eşleşme" in low:
+            if re.search(r"\b(?:no|nothing|none)\b[^|]{0,40}\bmatch|\bno results?\b|\bnot found\b", low) \
+                    or "eşleşme" in low or "bulunamaz" in low:
                 page["none"] = quotes[-1]
         pages.append(page)
     return pages if len(pages) >= 2 else []

@@ -2405,3 +2405,28 @@ def test_alan_denetimini_tekrarlayan_kural_atilir():
     assert [r["error"] for r in got["rules"]] == ["This book already exists."]
     c = build_plan.make_plan(LayeredLLM(json.dumps(data), '{"missing": []}'), SLMS_SPEC)["contract"]
     assert [(e["status"], e["message"]) for e in c["errors"] if e["status"] == 409] == [(409, "This book already exists.")]
+
+
+def test_benzer_ikinci_belge_de_okunur():
+    """SLMS'e benzeyen ama ifadesi farklı belge: 'Page title', 'labeled', 'An "Add" button',
+    'If nothing matches', 'Find "ada"' (önceki satırın verisine dayanır), 'Add X twice'."""
+    import page_spec
+    spec = (Path(__file__).parent / "data" / "contacts_spec.md").read_text(encoding="utf-8")
+    pages = page_spec.pages_from(spec)
+    assert [(p["title"], p["heading"], p["button"]) for p in pages] == [
+        ("New Contact", "Add a Contact", "Add"), ("Find Contacts", "Find Contacts", "Find")]
+    assert pages[0]["labels"] == ["Full name"] and pages[0]["recent"] == 5 and pages[0]["saved"] == "Contact added."
+    assert (pages[1]["found"], pages[1]["none"], pages[1]["empty_none"]) == ("{n} contacts found", "No contacts found.", True)
+    assert page_spec.texts_from(spec) == {"server_error": "Cannot connect to server."}
+    an = {"app_name": "Contact Book", "entities": [{"name": "contacts", "source": "contact", "fields": [
+        {"name": "full_name", "type": "TEXT", "required": True, "max_length": 100,
+         "messages": {"required": "Name is required.", "too_long": "Name is too long."}}]}],
+        "operations": [{"entity": "contacts", "action": "create", "title": "Add contact", "source": "Add"},
+                       {"entity": "contacts", "action": "list", "title": "Find contacts", "source": "Find Contacts"}],
+        "rules": [{"entity": "contacts", "action": "create", "rule": "duplicate name",
+                   "source": "A duplicate name (case-insensitive) shall not be saved.", "error": "Contact already exists."}]}
+    c = build_plan.make_plan(LayeredLLM(json.dumps(an), '{"missing": []}'), spec)["contract"]
+    src = {n: s for n, _d, s in testing.test_scaffold.acceptance_methods(c)}
+    assert src["test_AC_2"].count("full_name='Alan Turing'") == 2 and "409" in src["test_AC_2"]
+    assert "full_name='Ada Lovelace'" in src["test_AC_3"] and "assertEqual(len(rows), 1" in src["test_AC_3"]
+    assert "skipTest" not in "".join(src.values())
