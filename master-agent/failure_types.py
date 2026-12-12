@@ -7,6 +7,7 @@ ROLE_ERROR = "role_error"
 INTEGRATION_MISMATCH = "integration_mismatch"  # S4-02: parçalar birbirine uymuyor
 
 TRANSIENT = (LLM_UNREACHABLE, AGENT_OFFLINE, TIMEOUT)
+NO_REASSIGN = (INTEGRATION_MISMATCH,)
 
 HINTS = {
     LLM_UNREACHABLE: "Ollama kapalı görünüyor: ajanın bilgisayarında Ollama'yı başlatın.",
@@ -52,6 +53,10 @@ def _classify(error):
 
 def is_transient(failure_type):
     return failure_type in TRANSIENT
+
+
+def can_reassign(failure_type):
+    return failure_type not in NO_REASSIGN
 
 
 def hint_for(failure_type):

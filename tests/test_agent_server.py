@@ -87,3 +87,38 @@ def test_heartbeat_sender_master_kapaliyken_cokmez():
 
     sender = HeartbeatSender(WorkerAgent("a", "testing"), "http://master:8000", post=bozuk_post)
     assert sender.send_once() is False
+
+
+def test_aktarilan_farkli_kategorideki_gorev_kabul_edilir():
+    with running_agent("agent_okan", "testing") as (_, url):
+        msg = protocol.make_task_assign(
+            "t-reassign", "backend", "API", "Backend API",
+            context={"reassigned_from": "agent_merve"},
+        )
+        r = requests.post(f"{url}/task", json=msg, timeout=3)
+    assert r.status_code == 202
+    assert r.json()["accepted"] is True
+
+
+def test_task_runner_gorev_kategorisine_gore_rol_yukler():
+    from types import SimpleNamespace
+    from task_runner import TaskRunner
+
+    loaded = []
+
+    def loader(category):
+        loaded.append(category)
+        return SimpleNamespace(run=lambda t, ctx, llm: {
+            "status": "done", "files": {f"{category}/app.py": "ok"},
+        })
+
+    agent = WorkerAgent("agent_okan", "testing", model_name="qwen2.5-coder:7b")
+    runner = TaskRunner(agent, role_loader=loader, llm_factory=lambda m: None)
+    msg = protocol.make_task_assign(
+        "t-cross", "backend", "API", "Backend API",
+        context={"reassigned_from": "agent_merve", "llm": "ollama"},
+    )
+    res = runner.execute(msg)
+    assert loaded == ["backend"]
+    assert res["status"] == "done"
+    assert res["files"] == {"backend/app.py": "ok"}

@@ -72,10 +72,11 @@ def distribute(conn, requirement_text: str, tasks: list, send: Callable,
     }
 
 
-def dispatch_ready(conn, send: Callable, requirement_id=None) -> list:
+def dispatch_ready(conn, send: Callable, requirement_id=None,
+                   fail_on_dispatch_error: bool = True) -> list:
     """S3-07: bağımlılıkları 'done' olan bekleyen görevleri ajanlarına gönderir.
     Her göreve bağımlı olduğu görevlerin çıktıları `context` ile eklenir.
-    Döndürür: [{"task_id", "category", "agent_name", "send_status", "error"}]"""
+    Döndürür: [{"task_row_id", "task_id", "category", "agent_name", "send_status", "error"}]"""
     sent = []
     for item in ready_tasks(conn, requirement_id):
         error = None
@@ -86,18 +87,20 @@ def dispatch_ready(conn, send: Callable, requirement_id=None) -> list:
                 error = "Gönderim başarısız oldu"
         except Exception as exc:  # gönderim hatası programı çökertmesin
             ok, error = False, str(exc)
-        mark_dispatched(conn, item["routing_id"], ok, error, payload=item["payload"])
+        mark_dispatched(conn, item["routing_id"], ok, error, payload=item["payload"],
+                        fail_dependents=fail_on_dispatch_error)
         if ok:
             mark_busy(conn, item["agent_name"])
         else:
             logger.warning("Bekleyen görev gönderilemedi (%s): %s", item["category"], error)
-        sent.append({"task_id": item["task_id"], "category": item["category"],
-                     "agent_name": item["agent_name"],
+        sent.append({"task_row_id": item["task_row_id"], "task_id": item["task_id"],
+                     "category": item["category"], "agent_name": item["agent_name"],
                      "send_status": "sent" if ok else "failed", "error": error})
     return sent
 
 
-def handle_result(conn, message: dict, send: Callable, fail_dependents: bool = True) -> dict:
+def handle_result(conn, message: dict, send: Callable, fail_dependents: bool = True,
+                  fail_on_dispatch_error: bool = True) -> dict:
     """S3-07: ajandan gelen TASK_RESULT'ı kaydeder ve sırası gelen görevleri gönderir.
     fail_dependents=False (S4-05): başarısız görev yeniden denenecek, bağımlılar bekler.
     Döndürür: save_result() çıktısı + "dispatched" (dispatch_ready çıktısı)."""
@@ -106,7 +109,11 @@ def handle_result(conn, message: dict, send: Callable, fail_dependents: bool = T
     category = conn.execute("SELECT category FROM tasks WHERE task_id=?", (message["task_id"],)).fetchone()[0]
     if category == "integration":
         plan_resolution(conn, message, saved["requirement_id"])
-    saved["dispatched"] = dispatch_ready(conn, send, saved["requirement_id"])
-    if fail_dependents:
+    saved["dispatched"] = dispatch_ready(conn, send, saved["requirement_id"],
+                                         fail_on_dispatch_error=fail_on_dispatch_error)
+    pending_reassign = (not fail_on_dispatch_error) and any(
+        d["send_status"] == "failed" for d in saved["dispatched"]
+    )
+    if fail_dependents and not pending_reassign:
         finalize_if_stopped(conn, saved["requirement_id"])
     return saved

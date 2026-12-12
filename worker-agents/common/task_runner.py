@@ -194,11 +194,12 @@ class TaskRunner:
                        "summary": "Sahte LLM modu: görev çalıştırılmadı, yalnızca "
                                   "iletişim akışı denendi"}
             else:
-                role = self.role_loader(self.agent.category)
+                role_category = task.get("category") or self.agent.category
+                role = self.role_loader(role_category)
                 if role is None:
                     out = {"status": "failed", "files": {}, "summary": "",
-                           "error": f"{self.agent.category} rolü henüz yazılmadı "
-                                    f"(worker-agents/{self.agent.category}-agent/role.py)"}
+                           "error": f"{role_category} rolü henüz yazılmadı "
+                                    f"(worker-agents/{role_category}-agent/role.py)"}
                 else:
                     if self.llm_factory is None:
                         raise RuntimeError("LLM istemcisi tanımlı değil")

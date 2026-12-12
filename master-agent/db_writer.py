@@ -384,7 +384,7 @@ def ready_tasks(conn, requirement_id=None):
     return items
 
 
-def mark_dispatched(conn, routing_id, ok, error=None, payload=None):
+def mark_dispatched(conn, routing_id, ok, error=None, payload=None, fail_dependents=True):
     """S3-07: Bekleyen bir görevin gönderim sonucunu yazar (dispatch_ready kullanır).
     payload verilirse (context eklenmiş hâli) task_routing.payload güncellenir."""
     sent_at = datetime.now().isoformat(timespec="seconds") if ok else None
@@ -400,6 +400,6 @@ def mark_dispatched(conn, routing_id, ok, error=None, payload=None):
     if row is not None:
         conn.execute("UPDATE tasks SET status = ? WHERE id = ?",
                      ("in_progress" if ok else "failed", row[0]))
-        if not ok:
+        if not ok and fail_dependents:
             _fail_dependents(conn, row[0])
     conn.commit()

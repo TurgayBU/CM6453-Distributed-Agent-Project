@@ -170,6 +170,29 @@ def calculate_weighted_score(skills: dict[str, float], weights: dict[str, float]
     return round(total, 4)
 
 
+def _resolve_weights(task_type: str, config: Any = None, weights: Optional[dict] = None):
+    task_weights = normalize_weights(weights)
+    if task_weights is not None:
+        return task_weights, dominant_skill(task_weights)
+    return get_weights(task_type, config=config), task_type
+
+
+def _score_candidates(candidates: list[dict], weights: dict[str, float]) -> list[dict]:
+    scored = [
+        {
+            "agent_id": cand["agent_id"],
+            "score": calculate_weighted_score(cand["skills"], weights),
+            "skills": cand["skills"],
+            "category": cand["category"],
+            "raw_agent": cand["raw_agent"],
+        }
+        for cand in candidates
+    ]
+    # Deterministik sıralama: en yüksek puan, eşitlikte agent_id alfabetik
+    scored.sort(key=lambda x: (-x["score"], str(x["agent_id"])))
+    return scored
+
+
 def select_agent(
     category: str,
     task_type: str = "coding",
@@ -178,6 +201,7 @@ def select_agent(
     config: Any = None,
     needs: Any = None,
     weights: Optional[dict] = None,
+    exclude: Optional[Any] = None,
 ) -> SelectionResult:
     """Görev kategorisi ve yetenek tipine göre en uygun ajanı seçer.
 
@@ -185,7 +209,7 @@ def select_agent(
     ağırlıkları, ör. {"coding": 0.7, "reasoning": 0.2, "context": 0.1}) puanlama
     doğrudan bu ağırlıklarla yapılır; verilmezse `task_type` baskın yetenek
     kabul edilip config/varsayılan ağırlıklar (0.70 / 0.15 / 0.15) kullanılır.
-    
+
     Akış: ele -> puanla -> sırala -> seç.
     Uygun aday bulunamazsa istisna fırlatmaz; agent_id=None döner.
     """
@@ -193,20 +217,15 @@ def select_agent(
     if candidate_list is None:
         candidate_list = AGENT_PROFILES
 
-    task_weights = normalize_weights(weights)
-    if task_weights is not None:
-        weights = task_weights
-        task_type = dominant_skill(task_weights)
-    else:
-        weights = get_weights(task_type, config=config)
+    weights, task_type = _resolve_weights(task_type, config=config, weights=weights)
+    excluded = {str(x) for x in (exclude or ())}
 
     # 1. Eleme
     valid_candidates = []
     for a in candidate_list:
         info = _extract_agent_info(a)
-        if not info:
+        if not info or info["agent_id"] in excluded:
             continue
-        # Kategori uyumu
         if category and info["category"] and info["category"] != category:
             continue
         valid_candidates.append(info)
@@ -216,22 +235,8 @@ def select_agent(
         logger.warning(reason)
         return SelectionResult(agent_id=None, score=0.0, reason=reason, candidates=[])
 
-    # 2. Puanlama
-    scored_candidates = []
-    for cand in valid_candidates:
-        s = calculate_weighted_score(cand["skills"], weights)
-        scored_candidates.append({
-            "agent_id": cand["agent_id"],
-            "score": s,
-            "skills": cand["skills"],
-            "category": cand["category"],
-            "raw_agent": cand["raw_agent"],
-        })
-
-    # 3. Sıralama (Deterministik: en yüksek puan, eşitlikte agent_id alfabetik)
-    scored_candidates.sort(key=lambda x: (-x["score"], str(x["agent_id"])))
-
-    # 4. Seçim
+    # 2-4. Puanlama, sıralama ve seçim
+    scored_candidates = _score_candidates(valid_candidates, weights)
     best = scored_candidates[0]
     reason = (
         f"{best['agent_id']} seçildi (skor: {best['score']}, "
@@ -244,4 +249,72 @@ def select_agent(
         score=best["score"],
         reason=reason,
         candidates=scored_candidates,
+    )
+
+
+def select_fallback(
+    category: str,
+    task_type: str = "coding",
+    agents: Optional[list] = None,
+    config: Any = None,
+    weights: Optional[dict] = None,
+    exclude: Optional[Any] = None,
+    prefer_same_category: bool = True,
+    allow_cross: bool = True,
+    min_score: float = 0.0,
+) -> SelectionResult:
+    """S4-06: Başarısız görev için daha önce denenmemiş en uygun yedek ajanı seçer.
+
+    Önce aynı kategorideki çevrimiçi adaylara bakar; yoksa ve `allow_cross`
+    True ise diğer kategorilerdeki adayları görevin ağırlıklarına göre puanlar.
+    """
+    candidate_list = agents if agents is not None else AGENT_PROFILES
+
+    if prefer_same_category:
+        same = select_agent(
+            category=category,
+            task_type=task_type,
+            agents=candidate_list,
+            config=config,
+            weights=weights,
+            exclude=exclude,
+        )
+        if same.agent_id is not None:
+            return same
+
+    if not allow_cross:
+        reason = f"'{category}' kategorisi için yedek ajan bulunamadı."
+        logger.warning(reason)
+        return SelectionResult(agent_id=None, score=0.0, reason=reason, candidates=[])
+
+    resolved_weights, task_type = _resolve_weights(task_type, config=config, weights=weights)
+    excluded = {str(x) for x in (exclude or ())}
+
+    cross_candidates = []
+    for a in candidate_list:
+        info = _extract_agent_info(a)
+        if not info or info["agent_id"] in excluded:
+            continue
+        cross_candidates.append(info)
+
+    scored = [
+        c for c in _score_candidates(cross_candidates, resolved_weights)
+        if min_score <= 0 or c["score"] >= min_score
+    ]
+    if not scored:
+        reason = f"'{category}' görevi için aktarılacak uygun yedek ajan bulunamadı."
+        logger.warning(reason)
+        return SelectionResult(agent_id=None, score=0.0, reason=reason, candidates=[])
+
+    best = scored[0]
+    reason = (
+        f"{best['agent_id']} seçildi (kategori dışı: {best['category'] or '?'} → {category}, "
+        f"skor: {best['score']})."
+    )
+    logger.info(reason)
+    return SelectionResult(
+        agent_id=best["agent_id"],
+        score=best["score"],
+        reason=reason,
+        candidates=scored,
     )

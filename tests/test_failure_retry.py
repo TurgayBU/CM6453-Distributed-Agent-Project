@@ -223,6 +223,7 @@ def test_hak_bitince_basarisiz_olur(sistem, db_path):
     cc = sistem
     cc.max_retries = 2
     cc.retry_backoff = 0.1
+    cc.max_reassignments = 0  # S4-05 testi: yeniden atama (S4-06) kapalı
 
     def database_run(task, context, llm):
         raise LLMError("Ollama'ya bağlanılamadı. Ollama açık mı?")

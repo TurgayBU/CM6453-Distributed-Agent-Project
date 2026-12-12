@@ -101,7 +101,7 @@ function renderProgress(force) {
     }
 
     // Değişmeyen kısımları her yoklamada yeniden çizme (seçim, kaydırma bozulmasın)
-    const key = JSON.stringify([p.steps.map((s) => [s.task_id, s.status, s.agent, s.summary, s.error, s.files.length, s.attempts, s.details, s.review]), p.conflicts || [], p.plan || null]);
+    const key = JSON.stringify([p.steps.map((s) => [s.task_id, s.status, s.agent, s.reassigned_from, s.reassigned_to, s.summary, s.error, s.files.length, s.attempts, s.details, s.review]), p.conflicts || [], p.plan || null]);
     if (!force && key === progressState.renderedKey) {
         tickProgress();
         return;
@@ -245,6 +245,10 @@ function stepBox(s) {
     const review = reviewLine(s);
     const meta = [s.agent ? `<span class="font-mono">${escapeHtml(s.agent)}</span>` : "", s.attempts > 1 ? `${s.attempts}. denemede` : "", time]
         .filter(Boolean).join(" · ");
+    const toAgent = s.agent || s.reassigned_to;
+    const reassignedBadge = s.reassigned_from && toAgent
+        ? `<p class="text-[11px] text-cyan-400/90 mt-1 flex items-center gap-1"><i data-lucide="arrow-right-left" class="w-3 h-3 shrink-0"></i><span>${escapeHtml(s.reassigned_from)} → ${escapeHtml(toAgent)} aktarıldı</span></p>`
+        : "";
     return `
         <div class="rounded-lg border bg-surface-700/40 p-3 transition-all duration-300 ${v.box}">
             <div class="flex items-center justify-between gap-2">
@@ -254,7 +258,7 @@ function stepBox(s) {
             </div>
             <p class="text-xs text-gray-300 mt-1.5 truncate" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</p>
             <p class="text-[11px] text-gray-500 mt-0.5">${meta || "&nbsp;"}</p>
-            ${detail}${review}${actions}
+            ${reassignedBadge}${detail}${review}${actions}
         </div>`;
 }
 

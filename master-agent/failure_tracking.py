@@ -75,9 +75,49 @@ def fail_offline(conn, holding, lost_agents):
     return failed
 
 
-def retries_used(conn, task_row):
-    """Bu görev için kaç kez yeniden deneme planlandı (ilk gönderim sayılmaz)."""
-    n = conn.execute("SELECT COUNT(*) FROM task_routing WHERE task_id = ?", (task_row,)).fetchone()[0]
+def _has_column(conn, table, column):
+    return any(r[1] == column for r in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def retries_used(conn, task_row, agent_id=None):
+    """Bu görev için kaç kez yeniden deneme planlandı (ilk gönderim sayılmaz).
+    agent_id verilirse yalnızca o ajandaki denemeler sayılır (S4-06: aktarma
+    satırları yeni ajanın deneme hakkını tüketmez)."""
+    if agent_id is None:
+        n = conn.execute("SELECT COUNT(*) FROM task_routing WHERE task_id = ?", (task_row,)).fetchone()[0]
+    else:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM task_routing WHERE task_id = ? AND agent_id = ?",
+            (task_row, agent_id),
+        ).fetchone()[0]
+    return max(0, n - 1)
+
+
+def tried_agents(conn, task_row):
+    """Bu görevin daha önce yönlendirildiği ajan adları (kronolojik sırada, tekrarsız)."""
+    rows = conn.execute(
+        """SELECT a.agent_name
+           FROM task_routing tr
+           JOIN agents a ON a.id = tr.agent_id
+           WHERE tr.task_id = ?
+           GROUP BY a.agent_name
+           ORDER BY MIN(tr.id)""",
+        (task_row,),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def reassignments_used(conn, task_row):
+    """Bu görev kaç kez başka bir ajana aktarıldı."""
+    if _has_column(conn, "task_routing", "attempt_kind"):
+        return conn.execute(
+            "SELECT COUNT(*) FROM task_routing WHERE task_id = ? AND attempt_kind = 'reassign'",
+            (task_row,),
+        ).fetchone()[0]
+    n = conn.execute(
+        "SELECT COUNT(DISTINCT agent_id) FROM task_routing WHERE task_id = ?",
+        (task_row,),
+    ).fetchone()[0]
     return max(0, n - 1)
 
 
@@ -95,26 +135,86 @@ def schedule_retry(conn, task_row, failure_type, delay, now=None):
                  (routing_id,))
     mark_failure_type(conn, task_row, failure_type)
     retry_at = (now + timedelta(seconds=delay)).isoformat(timespec="seconds")
-    cur = conn.execute(
-        "INSERT INTO task_routing (task_id, agent_id, payload, dispatch_status, retry_at) "
-        "VALUES (?, ?, ?, 'pending', ?)", (task_row, agent_id, payload, retry_at))
+    if _has_column(conn, "task_routing", "attempt_kind"):
+        cur = conn.execute(
+            "INSERT INTO task_routing (task_id, agent_id, payload, dispatch_status, retry_at, attempt_kind) "
+            "VALUES (?, ?, ?, 'pending', ?, 'retry')",
+            (task_row, agent_id, payload, retry_at),
+        )
+    else:
+        cur = conn.execute(
+            "INSERT INTO task_routing (task_id, agent_id, payload, dispatch_status, retry_at) "
+            "VALUES (?, ?, ?, 'pending', ?)", (task_row, agent_id, payload, retry_at))
     conn.execute("UPDATE tasks SET status = 'in_progress' WHERE id = ?", (task_row,))
     return {"routing_id": cur.lastrowid, "retry_at": retry_at}
 
 
+def schedule_reassign(conn, task_row, new_agent_name, failure_type, context_patch=None, now=None):
+    """Son denemeyi 'failed' yapar, en uygun yeni ajana bekleyen yeni bir yönlendirme ekler.
+    Görev 'in_progress' kalır; bağımlılar yeni ajan bitirene kadar bekler."""
+    now = now or datetime.now()
+    last = conn.execute(
+        "SELECT id, agent_id, payload FROM task_routing WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+        (task_row,)).fetchone()
+    if last is None:
+        return None
+    new_row = conn.execute("SELECT id FROM agents WHERE agent_name = ?", (new_agent_name,)).fetchone()
+    if new_row is None:
+        return None
+    routing_id, old_agent_id, raw_payload = last
+    new_agent_id = new_row[0]
+
+    payload = json.loads(raw_payload)
+    if context_patch:
+        ctx = dict(payload.get("context") or {})
+        ctx.update(context_patch)
+        payload["context"] = ctx
+    updated_payload = json.dumps(payload, ensure_ascii=False)
+
+    conn.execute("UPDATE task_routing SET dispatch_status = 'failed', retry_at = NULL WHERE id = ?",
+                 (routing_id,))
+    mark_failure_type(conn, task_row, failure_type)
+    retry_at = now.isoformat(timespec="seconds")
+    if _has_column(conn, "task_routing", "reassigned_from_agent_id") and _has_column(conn, "task_routing", "attempt_kind"):
+        cur = conn.execute(
+            """INSERT INTO task_routing
+               (task_id, agent_id, payload, dispatch_status, retry_at, reassigned_from_agent_id, attempt_kind)
+               VALUES (?, ?, ?, 'pending', ?, ?, 'reassign')""",
+            (task_row, new_agent_id, updated_payload, retry_at, old_agent_id),
+        )
+    else:
+        cur = conn.execute(
+            "INSERT INTO task_routing (task_id, agent_id, payload, dispatch_status, retry_at) "
+            "VALUES (?, ?, ?, 'pending', ?)",
+            (task_row, new_agent_id, updated_payload, retry_at),
+        )
+    conn.execute("UPDATE tasks SET status = 'in_progress' WHERE id = ?", (task_row,))
+    return {
+        "routing_id": cur.lastrowid,
+        "retry_at": retry_at,
+        "from_agent_id": old_agent_id,
+        "to_agent_id": new_agent_id,
+        "to_agent": new_agent_name,
+    }
+
+
 def due_retries(conn, now=None):
-    """Zamanı gelmiş yeniden denemeler (en eskisi önce)."""
+    """Zamanı gelmiş yeniden deneme ve aktarmalar (en eskisi önce)."""
     now = (now or datetime.now()).isoformat(timespec="seconds")
+    has_kind = _has_column(conn, "task_routing", "attempt_kind")
+    kind_col = "COALESCE(tr.attempt_kind, 'retry')" if has_kind else "'retry'"
     rows = conn.execute(
-        """SELECT tr.id, t.id, t.task_id, t.category, t.requirement_id, a.agent_name, tr.payload
-           FROM task_routing tr
-           JOIN tasks t ON t.id = tr.task_id
-           JOIN agents a ON a.id = tr.agent_id
-           WHERE tr.dispatch_status = 'pending' AND tr.retry_at IS NOT NULL
-             AND tr.retry_at <= ? AND t.status = 'in_progress'
-           ORDER BY tr.retry_at, tr.id""", (now,)).fetchall()
+        f"""SELECT tr.id, t.id, t.task_id, t.category, t.requirement_id,
+                   a.agent_name, tr.payload, {kind_col}, tr.agent_id
+            FROM task_routing tr
+            JOIN tasks t ON t.id = tr.task_id
+            JOIN agents a ON a.id = tr.agent_id
+            WHERE tr.dispatch_status = 'pending' AND tr.retry_at IS NOT NULL
+              AND tr.retry_at <= ? AND t.status = 'in_progress'
+            ORDER BY tr.retry_at, tr.id""", (now,)).fetchall()
     return [{"routing_id": r[0], "task_row": r[1], "task_id": r[2], "category": r[3],
-             "requirement_id": r[4], "agent_name": r[5], "payload": json.loads(r[6])}
+             "requirement_id": r[4], "agent_name": r[5], "payload": json.loads(r[6]),
+             "attempt_kind": r[7], "agent_id": r[8]}
             for r in rows]
 
 

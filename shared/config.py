@@ -74,6 +74,16 @@ BUILD_MODE = "parca"  # Sprint 5: plan + parça parça yapım (iskelet + fonksiy
 MAX_TASK_RETRIES = 3        # en fazla kaç kez
 RETRY_BACKOFF_SECONDS = 10  # ilk bekleme; her denemede ikiye katlanır (10, 20, 40 sn)
 
+# S4-06: başarısız görevi en uygun ikinci ajana yeniden atama
+MAX_REASSIGNMENTS = 2               # bir görev en fazla kaç kez başka ajana aktarılır
+ALLOW_CROSS_CATEGORY_REASSIGN = True
+MIN_FALLBACK_SCORE = 0              # 0 = taban puan filtresi kapalı
+
+# S4-06 Loop Guard (devre kesici): sonsuz hata / yeniden üretim döngülerini engeller
+MAX_TOTAL_TASK_ATTEMPTS = 6         # bir görev için toplam gönderim üst sınırı (ilk + retry + reassign)
+MAX_CONSECUTIVE_SAME_FAILURE = 4    # aynı (hata türü + mesaj) art arda kaç kez tekrarlanınca durdurulsun
+MAX_POOL_RECLAIMS = 2               # ekip modunda kopan makineden görevin kuyruğa geri alınma sınırı
+
 # Task queue names
 TASK_QUEUE = "task_queue"
 RESULT_QUEUE = "result_queue"
